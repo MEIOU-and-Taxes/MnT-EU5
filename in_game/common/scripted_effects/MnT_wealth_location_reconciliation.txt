@@ -1,40 +1,66 @@
-﻿# Reconciliation: derives each estate's investment level and modifiers from its invested wealth, drifts wealth
-# toward the power split, and refreshes relative power.
+﻿# Reconciliation: derives each estate's investment level, modifiers and building cap from its invested wealth,
+# drifts free cash toward the power split, and refreshes relative power.
 
-# Reconciliation: derive the outcomes from the accumulators. Two-yearly for slow, yearly for medium, monthly for fast.
-# When a census is scheduled it follows this, never precedes it because we want display data to be accurate for the whole period.
+# Reconciliation: derive the outcomes from the accumulators. Every two years for every location.
 
 mnt_wealth_reconcile_location = {
+	mnt_wealth_reconcile_location_outcomes = yes
+	mnt_wealth_cache_location_rates = yes
+}
+
+# When a census is scheduled it follows the advance, never precedes it, because the owed months must settle at the
+# rates they accrued under. The census then refreshes relative power and wages, so the reconcile does not repeat
+# them, and the estate reviews drift toward the split the census just counted. The rates are cached last, after
+# every modifier both steps write.
+
+mnt_wealth_reconcile_and_census_location = {
+	mnt_wealth_census_location = yes
+	mnt_wealth_review_location_estates = yes
+	set_variable = { name = mnt_wealth_reconciled_month value = global_var:mnt_wealth_months_elapsed }
+	mnt_wealth_cache_location_rates = yes
+}
+
+mnt_wealth_reconcile_location_outcomes = {
 	# Relative power first, so drift below targets the current split.
 	mnt_wealth_refresh_relative_power = yes
 	set_local_variable = { name = mnt_wealth_rebuild_location_estate_list value = yes }
 	# Apply stored state under the recorded rates before anything below changes them.
 	mnt_wealth_advance_location_to_now = yes
-	# Drift is tuned per year, so scale it by the years since the last reconciliation.
-	set_local_variable = {
-		name = mnt_wealth_drift_age_factor
-		value = { value = global_var:mnt_wealth_months_elapsed subtract = var:mnt_wealth_reconciled_month divide = 12 }
-	}
-	set_local_variable = { name = mnt_wealth_drift_running_total value = 0 }
-	mnt_wealth_for_each_cached_estate = { EFFECT = mnt_wealth_review_estate }
-
-	change_variable = { name = mnt_wealth_pool add = local_var:mnt_wealth_drift_running_total }
-	# Slow locations have no monthly pass; their wages only move here and at the census.
-	if = {
-		limit = { owner = { mnt_wealth_cadence_is_slow = yes } }
-		mnt_wealth_set_location_wages = yes
-	}
-
-	mnt_wealth_raise_wealth_map_mode_ceiling = yes
-	mnt_wealth_cache_location_rates = yes
+	mnt_wealth_review_location_estates = yes
+	# Wages only move here and at the census.
+	mnt_wealth_set_location_wages = yes
 	set_variable = { name = mnt_wealth_reconciled_month value = global_var:mnt_wealth_months_elapsed }
 }
 
-# One estate's review. Level updates before drift so the level reads progress first.
+# Drift and level for every estate here. Drift is tuned per year, so it scales by the years since the last
+# reconciliation.
+
+mnt_wealth_review_location_estates = {
+	set_local_variable = {
+		name = mnt_wealth_drift_age_factor
+		value = {
+			value = global_var:mnt_wealth_months_elapsed
+			subtract = var:mnt_wealth_reconciled_month
+			divide = 12
+		}
+	}
+	set_local_variable = { name = mnt_wealth_drift_running_total value = 0 }
+	mnt_wealth_for_each_cached_estate = { EFFECT = mnt_wealth_review_estate }
+	change_variable = { name = mnt_wealth_pool add = local_var:mnt_wealth_drift_running_total }
+}
+
+# One estate's review. Drift moves free cash only, so the level reads the same invested wealth before or after it.
 
 mnt_wealth_review_estate = {
-	mnt_wealth_update_estate_investment_level = yes
 	mnt_wealth_drift_estate_wealth = yes
+	mnt_wealth_run_effect_with_estate_name = { EFFECT = mnt_wealth_review_estate_by_name }
+}
+
+# Writes the plain per-estate variables that estate buildings read: the free cash, and the building cap.
+
+mnt_wealth_review_estate_by_name = {
+	set_variable = { name = mnt_wealth_free_cash_$ESTATE$ value = local_var:mnt_wealth_drifted_wealth }
+	mnt_wealth_recompute_estate_investment_level = { ESTATE = $ESTATE$ }
 }
 
 mnt_wealth_refresh_relative_power = {
@@ -46,9 +72,11 @@ mnt_wealth_refresh_relative_power = {
 	# Normalise the engine's relative power over the estates present; when it reads zero for all of them, use the
 	# share of the pops here instead.
 	set_local_variable = { name = mnt_wealth_relative_power_sum value = 0 }
+
 	every_key_in_variable_map = {
 		variable = mnt_estate_raw_power
 		save_temporary_scope_as = mnt_wealth_census_key
+
 		scope:mnt_wealth_census_loc = {
 			change_local_variable = {
 				name = mnt_wealth_relative_power_sum
@@ -59,6 +87,7 @@ mnt_wealth_refresh_relative_power = {
 	every_key_in_variable_map = {
 		variable = mnt_estate_raw_power
 		save_temporary_scope_as = mnt_wealth_census_key
+
 		scope:mnt_wealth_census_loc = {
 			set_local_variable = { name = mnt_wealth_estate_key value = scope:mnt_wealth_census_key }
 			mnt_wealth_store_estate_census_results = yes
@@ -66,156 +95,87 @@ mnt_wealth_refresh_relative_power = {
 	}
 }
 
-mnt_wealth_update_investment_levels = {
-	mnt_wealth_for_each_cached_estate = { EFFECT = mnt_wealth_update_estate_investment_level }
-}
-
-mnt_wealth_update_estate_investment_level = {
-	mnt_wealth_run_effect_with_estate_name = { EFFECT = mnt_wealth_update_estate_investment_level_by_name }
-}
-
-mnt_wealth_update_estate_investment_level_by_name = {
-	mnt_wealth_add_progress_to_invested_wealth = yes
-
-	# Only recompute if invested wealth changed since last review.
-	if = {
-		limit = { local_var:mnt_wealth_current_since_review != 0 }
-		mnt_wealth_recompute_estate_investment_level = { ESTATE = $ESTATE$ }
-	}
-}
-
-mnt_wealth_add_progress_to_invested_wealth = {
-	set_local_variable = { name = mnt_wealth_current_invested value = 0 }
-
-	if = {
-		limit = { has_variable_map = mnt_wealth_invested_wealth is_key_in_variable_map = { name = mnt_wealth_invested_wealth target = local_var:mnt_wealth_estate_key } }
-		set_local_variable = {
-			name = mnt_wealth_current_invested
-			value = "variable_map(mnt_wealth_invested_wealth|local_var:mnt_wealth_estate_key)"
-		}
-	}
-
-	set_local_variable = { name = mnt_wealth_current_since_review value = 0 }
-
-	if = {
-		limit = { has_variable_map = mnt_wealth_invested_since_review is_key_in_variable_map = { name = mnt_wealth_invested_since_review target = local_var:mnt_wealth_estate_key } }
-		set_local_variable = {
-			name = mnt_wealth_current_since_review
-			value = "variable_map(mnt_wealth_invested_since_review|local_var:mnt_wealth_estate_key)"
-		}
-	}
-
-	set_local_variable = {
-		name = mnt_wealth_merged_invested
-		value = { value = local_var:mnt_wealth_current_invested add = local_var:mnt_wealth_current_since_review }
-	}
-
-	add_to_variable_map = {
-		name = mnt_wealth_invested_wealth
-		key = local_var:mnt_wealth_estate_key
-		value = local_var:mnt_wealth_merged_invested
-	}
-
-	add_to_variable_map = {
-		name = mnt_wealth_invested_since_review
-		key = local_var:mnt_wealth_estate_key
-		value = 0
-	}
-}
-
-# Each level of investment(I) costs cost_base * I^2
+# Level n needs cost_base * n ^ 3 of invested wealth, so the whole level is floor((magnitude / base) ^ (1 / 3)).
+# Negative invested wealth is debt and reads as neglect on the same curve. Each level is one more estate building
+# level the estate may hold here, on a base of 1. Also called by looting, which writes invested wealth directly.
 
 mnt_wealth_recompute_estate_investment_level = {
-	# Negative invested wealth = neglect. Level uses absolute value; sign is restored at the end.
-	set_local_variable = { name = mnt_wealth_level_cost_base value = mnt_wealth_investment_level_cost_base }
-	set_local_variable = { name = mnt_wealth_investment_pool_value      value = 0 }
+	set_local_variable = { name = mnt_wealth_investment_pool_magnitude value = 0 }
+
 	if = {
 		limit = { has_variable_map = mnt_wealth_invested_wealth is_key_in_variable_map = { name = mnt_wealth_invested_wealth target = local_var:mnt_wealth_estate_key } }
 		set_local_variable = {
-			name = mnt_wealth_investment_pool_value
+			name = mnt_wealth_investment_pool_magnitude
 			value = "variable_map(mnt_wealth_invested_wealth|local_var:mnt_wealth_estate_key)"
 		}
 	}
+
 	set_local_variable = { name = mnt_wealth_investment_level_sign value = 1 }
-	set_local_variable = { name = mnt_wealth_investment_pool_magnitude        value = local_var:mnt_wealth_investment_pool_value }
+
 	if = {
-		limit = { local_var:mnt_wealth_investment_pool_value < 0 }
+		limit = { local_var:mnt_wealth_investment_pool_magnitude < 0 }
 		set_local_variable = { name = mnt_wealth_investment_level_sign value = -1 }
-		set_local_variable = {
-			name = mnt_wealth_investment_pool_magnitude
-			value = { value = local_var:mnt_wealth_investment_pool_value multiply = -1 }
-		}
+		change_local_variable = { name = mnt_wealth_investment_pool_magnitude multiply = -1 }
 	}
 
-	# Level n costs n^2 * base, so the whole level is floor(sqrt(magnitude / base)). pow costs less than the
-	# statements it took to skip it.
-	set_local_variable = {
-		name = mnt_wealth_whole_investment_level
-		value = {
-			value = local_var:mnt_wealth_investment_pool_magnitude
-			divide = local_var:mnt_wealth_level_cost_base
-			pow = 0.5
-			floor = yes
-		}
-	}
-	set_local_variable = {
-		name = mnt_wealth_reached_cost
-		value = {
-			value = local_var:mnt_wealth_whole_investment_level
-			multiply = local_var:mnt_wealth_whole_investment_level
-			multiply = local_var:mnt_wealth_level_cost_base
-		}
-	}
-	set_local_variable = {
-		name = mnt_wealth_next_investment_level_cost
-		value = {
-			value = local_var:mnt_wealth_whole_investment_level
-			add = 1
-			save_temporary_value_as = mnt_wealth_next_whole_investment_level
-			multiply = scope:mnt_wealth_next_whole_investment_level
-			multiply = local_var:mnt_wealth_level_cost_base
-		}
-	}
+	set_local_variable = { name = mnt_wealth_whole_investment_level value = 0 }
 
-	# Whole level plus the linear fraction of the way to the next one, signed.
-	set_local_variable = {
-		name = mnt_wealth_current_level
-		value = {
-			value = local_var:mnt_wealth_next_investment_level_cost
-			subtract = local_var:mnt_wealth_reached_cost
-			save_temporary_value_as = mnt_wealth_this_investment_level_cost
-			value = local_var:mnt_wealth_investment_pool_magnitude
-			subtract = local_var:mnt_wealth_reached_cost
-			divide = scope:mnt_wealth_this_investment_level_cost
-			add = local_var:mnt_wealth_whole_investment_level
-			multiply = local_var:mnt_wealth_investment_level_sign
-		}
-	}
-
+	# The small add keeps an exact cube from rounding down one level.
 	if = {
-		limit = { local_var:mnt_wealth_current_level > 0 }
-		mnt_wealth_remove_sized_modifier = { MODIFIER = mnt_wealth_neglect_$ESTATE$ }
-		mnt_wealth_apply_sized_modifier = {
-			MODIFIER = mnt_wealth_investment_$ESTATE$
-			SIZE = local_var:mnt_wealth_current_level
-			FACTOR = mnt_wealth_investment_rounding_factor
+		limit = { local_var:mnt_wealth_investment_pool_magnitude >= mnt_wealth_investment_level_cost_base }
+		set_local_variable = {
+			name = mnt_wealth_whole_investment_level
+			value = {
+				value = local_var:mnt_wealth_investment_pool_magnitude
+				divide = mnt_wealth_investment_level_cost_base
+				pow = mnt_wealth_investment_level_root
+				add = 0.001
+				floor = yes
+			}
+		}
+	}
+
+	# Level 0 with a cap of 1 already written means level 0 at the last review too: no modifier to remove.
+	if = {
+		limit = { local_var:mnt_wealth_whole_investment_level = 0 }
+		if = {
+			limit = { has_variable = mnt_wealth_building_cap_$ESTATE$ var:mnt_wealth_building_cap_$ESTATE$ = 1 }
+		}
+		else = {
+			mnt_wealth_remove_estate_investment_modifiers = { ESTATE = $ESTATE$ }
+			set_variable = { name = mnt_wealth_building_cap_$ESTATE$ value = 1 }
 		}
 	}
 	else_if = {
-		limit = { local_var:mnt_wealth_current_level < 0 }
-		mnt_wealth_remove_sized_modifier = { MODIFIER = mnt_wealth_investment_$ESTATE$ }
-		set_local_variable = {
-			name = mnt_wealth_neglect_size
-			value = { value = local_var:mnt_wealth_current_level multiply = -1 }
-		}
+		limit = { local_var:mnt_wealth_investment_level_sign = 1 }
+		mnt_wealth_remove_sized_modifier = { MODIFIER = mnt_wealth_neglect_$ESTATE$ }
+
 		mnt_wealth_apply_sized_modifier = {
-			MODIFIER = mnt_wealth_neglect_$ESTATE$
-			SIZE = local_var:mnt_wealth_neglect_size
+			MODIFIER = mnt_wealth_investment_$ESTATE$
+			SIZE = local_var:mnt_wealth_whole_investment_level
 			FACTOR = mnt_wealth_investment_rounding_factor
 		}
 	}
 	else = {
-		mnt_wealth_remove_estate_investment_modifiers = { ESTATE = $ESTATE$ }
+		mnt_wealth_remove_sized_modifier = { MODIFIER = mnt_wealth_investment_$ESTATE$ }
+		mnt_wealth_apply_sized_modifier = {
+			MODIFIER = mnt_wealth_neglect_$ESTATE$
+			SIZE = local_var:mnt_wealth_whole_investment_level
+			FACTOR = mnt_wealth_investment_rounding_factor
+		}
+	}
+
+	if = {
+		limit = { local_var:mnt_wealth_whole_investment_level > 0 }
+		set_variable = {
+			name = mnt_wealth_building_cap_$ESTATE$
+			value = {
+				value = local_var:mnt_wealth_whole_investment_level
+				multiply = local_var:mnt_wealth_investment_level_sign
+				add = 1
+				min = 0
+			}
+		}
 	}
 }
 
@@ -239,7 +199,9 @@ mnt_wealth_drift_estate_wealth = {
 	set_local_variable = { name = mnt_wealth_target_wealth value = 0 }
 
 	if = {
-		limit = { has_variable_map = mnt_wealth_cached_local_relative_estate_power is_key_in_variable_map = { name = mnt_wealth_cached_local_relative_estate_power target = local_var:mnt_wealth_estate_key } }
+		limit = {
+			has_variable_map = mnt_wealth_cached_local_relative_estate_power is_key_in_variable_map = { name = mnt_wealth_cached_local_relative_estate_power target = local_var:mnt_wealth_estate_key }
+		}
 		set_local_variable = {
 			name = mnt_wealth_target_wealth
 			value = {
@@ -273,5 +235,6 @@ mnt_wealth_drift_estate_wealth = {
 		name = mnt_wealth_drift_delta
 		value = { value = local_var:mnt_wealth_drifted_wealth subtract = local_var:mnt_wealth_current_wealth }
 	}
+
 	change_local_variable = { name = mnt_wealth_drift_running_total add = local_var:mnt_wealth_drift_delta }
 }
