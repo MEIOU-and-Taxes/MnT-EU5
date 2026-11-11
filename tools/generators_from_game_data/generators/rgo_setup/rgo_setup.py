@@ -62,8 +62,12 @@ SKIP_GOODS = []
 # Only these country tags. Leave empty for every country. Example: ["FRA", "ENG"]
 COUNTRIES = []
 
-# Name of the file written into main_menu/setup/start. Keep the leading number
-# high so it loads after vanilla's own setup files.
+# Vanilla setup folder the generator reads countries and pops from. Since 1.4
+# vanilla keeps them in main_menu/setup/1337 (the 1337 bookmark).
+VANILLA_SETUP_FOLDER = "1337"
+
+# Name of the file written into the mod's main_menu/setup/1337. Keep the leading
+# number high so it loads after vanilla's own setup files.
 OUTPUT_FILE = "98_mnt_rgo_setup.txt"
 
 # ========================== END OF SETTINGS ===============================
@@ -154,7 +158,7 @@ def choose_level(good, thousands_of_peasants):
 
 def main():
     game = find_game_folder()
-    setup = game / "main_menu" / "setup" / "start"
+    setup = game / "main_menu" / "setup" / VANILLA_SETUP_FOLDER
 
     # MnT replaces the location templates file, so prefer the mod's copy.
     templates_path = MOD_FOLDER / "in_game" / "map_data" / "location_templates.txt"
@@ -183,7 +187,7 @@ def main():
         level = choose_level(good, peasants.get(location, 0))
         lines.append(f"\t{building} = {{ tag = {tag} level = {level} location = {location} }}\n")
 
-    output = MOD_FOLDER / "main_menu" / "setup" / "start" / OUTPUT_FILE
+    output = MOD_FOLDER / "main_menu" / "setup" / VANILLA_SETUP_FOLDER / OUTPUT_FILE
     output.parent.mkdir(parents=True, exist_ok=True)
     # Setup files can't carry a BOM encoding, so write plain UTF-8 bytes.
     output.write_bytes((
