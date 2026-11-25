@@ -6,7 +6,7 @@
 # var:mnt_wealth_valve_due_month comes, so about a twelfth of the AI countries decide each month.
 
 mnt_wealth_set_national_savings_valves = {
-	set_local_variable = { name = mnt_wealth_country_economical_base value = country_economical_base }
+	set_local_variable = { name = mnt_wealth_country_potential_tax_base value = country_potential_tax_base }
 	set_local_variable = { name = mnt_wealth_savings_time_multiplier value = mnt_wealth_estate_savings_time_multiplier }
 	set_local_variable = { name = mnt_wealth_valve_months            value = 1 }
 
@@ -25,7 +25,7 @@ mnt_wealth_set_national_savings_valves = {
 			set_local_variable = {
 				name = mnt_wealth_national_savings_goal
 				value = {
-					value = local_var:mnt_wealth_country_economical_base
+					value = local_var:mnt_wealth_country_potential_tax_base
 					multiply = "estate_power(scope:mnt_wealth_current_estate.estate_type)"
 					multiply = mnt_wealth_estate_savings_goal_base_factor
 					min = mnt_wealth_estate_savings_goal_minimum
@@ -68,9 +68,37 @@ mnt_wealth_set_national_savings_valves = {
 
 			mnt_wealth_update_estate_seizure_demand = yes
 
+			# The savings goal is the floor. The ceiling sits above it by the gold an estate needs before the engine
+			# lets it build, so an estate can save up for a purchase without the valve paying the savings back out.
+			# Between the floor and the ceiling no gold moves.
+			# The engine builds only when the estate's gold is above both its last twelve months of income and the
+			# price of the building it wants. Script can read only the taxable part of that income, which is about
+			# half of the whole for a typical estate and a fifth for the lowest tenth, so the taxable part is scaled up
+			# to cover nearly all estates. Most estate buildings cost 200 gold, and the price padding covers that
+			# with room for cost modifiers. Rich estates have a large savings goal, so they can save for more than
+			# one purchase.
+			set_local_variable = {
+				name = mnt_wealth_estate_spending_reserve
+				value = {
+					value = scope:mnt_wealth_current_estate.estate_taxable_income
+					multiply = mnt_wealth_estate_spending_reserve_months
+					multiply = mnt_wealth_estate_taxable_income_scale
+					min = mnt_wealth_estate_building_price_padding
+				}
+			}
+
+			set_local_variable = {
+				name = mnt_wealth_estate_gold_surplus
+				value = {
+					value = local_var:mnt_wealth_estate_gold_gap
+					add = local_var:mnt_wealth_estate_spending_reserve
+					multiply = -1
+				}
+			}
+
 			set_local_variable = {
 				name = mnt_wealth_payout_cap
-				value = { value = local_var:mnt_wealth_country_economical_base multiply = mnt_wealth_national_investment_limit_factor }
+				value = { value = local_var:mnt_wealth_country_potential_tax_base multiply = mnt_wealth_national_investment_limit_factor }
 			}
 
 			set_local_variable = {
@@ -107,12 +135,13 @@ mnt_wealth_set_national_savings_valves = {
 						}
 					}
 				}
-				else = {
+				# Above the ceiling only the gold over the ceiling goes back to the locations.
+				else_if = {
+					limit = { local_var:mnt_wealth_estate_gold_surplus > 0 }
 					set_local_variable = {
 						name = mnt_wealth_estate_period_total
 						value = {
-							value = local_var:mnt_wealth_estate_gold_gap
-							multiply = -1
+							value = local_var:mnt_wealth_estate_gold_surplus
 							multiply = local_var:mnt_wealth_valve_months
 							divide = 12
 							max = { value = local_var:mnt_wealth_payout_cap multiply = local_var:mnt_wealth_valve_months }
@@ -130,6 +159,53 @@ mnt_wealth_set_national_savings_valves = {
 				name = mnt_wealth_estate_flow
 				key = local_var:mnt_wealth_estate_key
 				value = local_var:mnt_wealth_estate_monthly_flow
+			}
+
+			# The paid flow never runs ahead of the valve, so an estate never moves more gold than the valve wants. A
+			# reversed flow stops at once and a smaller one takes effect at once; only a larger flow phases in.
+			set_local_variable = { name = mnt_wealth_paid_flow value = 0 }
+
+			if = {
+				limit = { has_variable_map = mnt_wealth_estate_paid_flow is_key_in_variable_map = { name = mnt_wealth_estate_paid_flow target = local_var:mnt_wealth_estate_key } }
+				set_local_variable = {
+					name = mnt_wealth_paid_flow
+					value = "variable_map(mnt_wealth_estate_paid_flow|local_var:mnt_wealth_estate_key)"
+				}
+			}
+
+			set_local_variable = {
+				name = mnt_wealth_paid_flow_direction
+				value = { value = local_var:mnt_wealth_paid_flow multiply = local_var:mnt_wealth_estate_monthly_flow }
+			}
+
+			if = {
+				limit = { local_var:mnt_wealth_paid_flow_direction < 0 }
+				set_local_variable = { name = mnt_wealth_paid_flow value = 0 }
+			}
+
+			set_local_variable = { name = mnt_wealth_paid_flow_size value = local_var:mnt_wealth_paid_flow }
+
+			if = {
+				limit = { local_var:mnt_wealth_paid_flow_size < 0 }
+				change_local_variable = { name = mnt_wealth_paid_flow_size multiply = -1 }
+			}
+
+			set_local_variable = { name = mnt_wealth_valve_flow_size value = local_var:mnt_wealth_estate_monthly_flow }
+
+			if = {
+				limit = { local_var:mnt_wealth_valve_flow_size < 0 }
+				change_local_variable = { name = mnt_wealth_valve_flow_size multiply = -1 }
+			}
+
+			if = {
+				limit = { local_var:mnt_wealth_valve_flow_size <= local_var:mnt_wealth_paid_flow_size }
+				set_local_variable = { name = mnt_wealth_paid_flow value = local_var:mnt_wealth_estate_monthly_flow }
+			}
+
+			add_to_variable_map = {
+				name = mnt_wealth_estate_paid_flow
+				key = local_var:mnt_wealth_estate_key
+				value = local_var:mnt_wealth_paid_flow
 			}
 		}
 	}
@@ -246,6 +322,21 @@ epbm_change_estate_gold = {
 
 	set_variable = { name = epbm_last_charge_month value = global_var:mnt_wealth_months_elapsed }
 
+	# The part of the paid flow's gap that is still open after this charge, and the months of the old rate the charge
+	# pays: the sum of the kept gap over each month since the last charge.
+	set_local_variable = {
+		name = mnt_wealth_flow_kept_gap
+		value = { value = mnt_wealth_estate_flow_kept_gap pow = local_var:epbm_charge_months }
+	}
+	set_local_variable = {
+		name = mnt_wealth_flow_old_rate_months
+		value = {
+			value = 1
+			subtract = local_var:mnt_wealth_flow_kept_gap
+			divide = { value = 1 subtract = mnt_wealth_estate_flow_kept_gap }
+		}
+	}
+
 	every_estate = {
 		limit = { estate_type != estate_type:crown_estate }
 		save_scope_as = mnt_estate_gold_estate
@@ -348,22 +439,75 @@ epbm_change_estate_gold = {
 				}
 			}
 
+			# The paid flow closes part of its gap to the valve's flow each month, so a larger flow phases in over a few
+			# months. The valve keeps the paid flow at or under its own, so this only ever rises toward it. The charge
+			# pays every month of that path since the last charge.
+			set_local_variable = { name = mnt_wealth_valve_flow value = 0 }
+
+			if = {
+				limit = { has_variable_map = mnt_wealth_estate_flow is_key_in_variable_map = { name = mnt_wealth_estate_flow target = scope:mnt_estate_gold_estate.estate_type } }
+				set_local_variable = {
+					name = mnt_wealth_valve_flow
+					value = "variable_map(mnt_wealth_estate_flow|scope:mnt_estate_gold_estate.estate_type)"
+				}
+			}
+
+			set_local_variable = { name = mnt_wealth_paid_flow value = 0 }
+
+			if = {
+				limit = { has_variable_map = mnt_wealth_estate_paid_flow is_key_in_variable_map = { name = mnt_wealth_estate_paid_flow target = scope:mnt_estate_gold_estate.estate_type } }
+				set_local_variable = {
+					name = mnt_wealth_paid_flow
+					value = "variable_map(mnt_wealth_estate_paid_flow|scope:mnt_estate_gold_estate.estate_type)"
+				}
+			}
+
 			set_local_variable = { name = mnt_estate_gold_flow value = 0 }
 
 			if = {
-				limit = {
-					local_var:mnt_wealth_flow_allowed = 1
-					has_variable_map = mnt_wealth_estate_flow is_key_in_variable_map = { name = mnt_wealth_estate_flow target = scope:mnt_estate_gold_estate.estate_type }
-				}
+				limit = { local_var:mnt_wealth_flow_allowed = 1 }
 				set_local_variable = {
 					name = mnt_estate_gold_flow
 					value = {
-						value = "variable_map(mnt_wealth_estate_flow|scope:mnt_estate_gold_estate.estate_type)"
-						multiply = local_var:epbm_charge_months
+						value = local_var:mnt_wealth_paid_flow
+						subtract = local_var:mnt_wealth_valve_flow
+						multiply = local_var:mnt_wealth_flow_old_rate_months
+						add = { value = local_var:mnt_wealth_valve_flow multiply = local_var:epbm_charge_months }
 					}
 				}
 
 				change_local_variable = { name = mnt_estate_gold_net subtract = local_var:mnt_estate_gold_flow }
+			}
+
+			set_local_variable = {
+				name = mnt_wealth_paid_flow
+				value = {
+					value = local_var:mnt_wealth_paid_flow
+					subtract = local_var:mnt_wealth_valve_flow
+					multiply = local_var:mnt_wealth_flow_kept_gap
+					add = local_var:mnt_wealth_valve_flow
+				}
+			}
+			set_local_variable = {
+				name = mnt_wealth_paid_flow_gap
+				value = { value = local_var:mnt_wealth_paid_flow subtract = local_var:mnt_wealth_valve_flow }
+			}
+
+			if = {
+				limit = { local_var:mnt_wealth_paid_flow_gap < 0 }
+				change_local_variable = { name = mnt_wealth_paid_flow_gap multiply = -1 }
+			}
+
+			# A gap too small to move gold closes at once, so a stopped flow reads as zero.
+			if = {
+				limit = { local_var:mnt_wealth_paid_flow_gap < mnt_wealth_estate_flow_smallest_gap }
+				set_local_variable = { name = mnt_wealth_paid_flow value = local_var:mnt_wealth_valve_flow }
+			}
+
+			add_to_variable_map = {
+				name = mnt_wealth_estate_paid_flow
+				key = scope:mnt_estate_gold_estate.estate_type
+				value = local_var:mnt_wealth_paid_flow
 			}
 
 			# Running total of flow paid per million national raw power. A location credits its raw power times the change
@@ -502,6 +646,7 @@ mnt_wealth_initialize_country = {
 mnt_wealth_clear_annexed_country = {
 	clear_variable_map = mnt_wealth_national_estate_raw_power
 	clear_variable_map = mnt_wealth_estate_flow
+	clear_variable_map = mnt_wealth_estate_paid_flow
 	clear_variable_map = mnt_wealth_estate_seizure_demand
 	# A stale last charge month would charge a re-released tag for every month since.
 	remove_variable = epbm_last_charge_month
