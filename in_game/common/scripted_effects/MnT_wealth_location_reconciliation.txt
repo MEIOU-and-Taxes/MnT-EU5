@@ -1,17 +1,17 @@
 ﻿# Reconciliation: derives each estate's investment level, modifiers and building cap from its invested wealth,
 # drifts free cash toward the power split, and refreshes relative power.
 
-# Reconciliation: derive the outcomes from the accumulators. Every year for every location.
+# Runs every year for every location.
 
 mnt_wealth_reconcile_location = {
 	mnt_wealth_reconcile_location_outcomes = yes
 	mnt_wealth_cache_location_rates = yes
 }
 
-# When a census is scheduled it follows the advance, never precedes it, because the owed months must settle at the
-# rates they accrued under. The census then refreshes relative power and wages, so the reconcile does not repeat
-# them, and the estate reviews drift toward the split the census just counted. The rates are cached last, after
-# every modifier both steps write.
+# When a census is due, it runs after the advance, because the owed months must settle at the rates they built up
+# under. The census then refreshes relative power and wages, so the reconciliation does not repeat them, and the
+# estate reviews move toward the split the census just counted. The rates are cached last, after every modifier both
+# steps write.
 
 mnt_wealth_reconcile_and_census_location = {
 	mnt_wealth_census_location = yes
@@ -67,10 +67,9 @@ mnt_wealth_refresh_relative_power = {
 	# Iterates the raw power keys, not estates: estates are not active during on_game_start, the raw power map is.
 	save_temporary_scope_as = mnt_wealth_census_loc
 	clear_variable_map = mnt_wealth_cached_local_relative_estate_power
-	# The weights must sum to one over the estates present: the drift targets and the wage shares are the pool
-	# times these, so a short total drifts the pool toward the crown's share and an all-zero one toward nothing.
-	# Normalise the engine's relative power over the estates present; when it reads zero for all of them, use the
-	# share of the pops here instead.
+	# The weights must sum to one over the estates present, because the drift targets and the wage shares are the pool
+	# times these weights. The engine's relative power is normalised over the estates present. When it reads zero for all
+	# of them, the share of the pops here is used instead.
 	set_local_variable = { name = mnt_wealth_relative_power_sum value = 0 }
 
 	every_key_in_variable_map = {
@@ -95,86 +94,74 @@ mnt_wealth_refresh_relative_power = {
 	}
 }
 
-# Level n needs cost_base * n ^ 3 of invested wealth, so the whole level is floor((magnitude / base) ^ (1 / 3)).
-# Negative invested wealth is debt and reads as neglect on the same curve. Each investment level is one more estate
-# building level the estate may hold here, on a base of 1; neglect never lowers the base. Also called by looting,
-# which writes invested wealth directly.
+# Each investment level needs more invested wealth than the last, on a cubic curve. Negative invested wealth is debt
+# and gives neglect on the same curve. Each investment level allows one more estate building level here, on a base
+# of 1. Neglect never lowers the base. Looting also calls this, because it writes invested wealth directly.
 
 mnt_wealth_recompute_estate_investment_level = {
-	set_local_variable = { name = mnt_wealth_investment_pool_magnitude value = 0 }
+	mnt_wealth_get_invested_wealth = { INTO = mnt_wealth_invested_wealth_here }
 
 	if = {
-		limit = { has_variable_map = mnt_wealth_invested_wealth is_key_in_variable_map = { name = mnt_wealth_invested_wealth target = local_var:mnt_wealth_estate_key } }
-		set_local_variable = {
-			name = mnt_wealth_investment_pool_magnitude
-			value = "variable_map(mnt_wealth_invested_wealth|local_var:mnt_wealth_estate_key)"
-		}
+		limit = { local_var:mnt_wealth_invested_wealth_here < 0 }
+		mnt_wealth_set_estate_investment_level = { ESTATE = $ESTATE$ APPLIED = neglect REMOVED = investment OPERATOR = subtract }
 	}
+	else = {
+		mnt_wealth_set_estate_investment_level = { ESTATE = $ESTATE$ APPLIED = investment REMOVED = neglect OPERATOR = add }
+	}
+}
 
-	set_local_variable = { name = mnt_wealth_investment_level_sign value = 1 }
+mnt_wealth_set_estate_investment_level = {
+	# Applies the APPLIED modifier at the whole level and sets the building cap. OPERATOR is add for investment and
+	# subtract for debt, so debt keeps the cap at 1.
+	mnt_wealth_compute_whole_investment_level = yes
+	set_local_variable = { name = mnt_wealth_previous_building_cap value = 0 }
 
 	if = {
-		limit = { local_var:mnt_wealth_investment_pool_magnitude < 0 }
-		set_local_variable = { name = mnt_wealth_investment_level_sign value = -1 }
-		change_local_variable = { name = mnt_wealth_investment_pool_magnitude multiply = -1 }
+		limit = { has_variable = mnt_wealth_building_cap_$ESTATE$ }
+		set_local_variable = { name = mnt_wealth_previous_building_cap value = var:mnt_wealth_building_cap_$ESTATE$ }
 	}
 
-	set_local_variable = { name = mnt_wealth_whole_investment_level value = 0 }
-
-	# The small add keeps an exact cube from rounding down one level.
-	if = {
-		limit = { local_var:mnt_wealth_investment_pool_magnitude >= mnt_wealth_investment_level_cost_base }
-		set_local_variable = {
-			name = mnt_wealth_whole_investment_level
-			value = {
-				value = local_var:mnt_wealth_investment_pool_magnitude
-				divide = mnt_wealth_investment_level_cost_base
-				pow = mnt_wealth_investment_level_root
-				add = 0.001
-				floor = yes
-			}
-		}
-	}
-
-	# Level 0 with a cap of 1 already written means level 0 at the last review too: no modifier to remove.
+	# A previous cap of 1 means level 0 at the last review too, so there is no modifier to remove.
 	if = {
 		limit = { local_var:mnt_wealth_whole_investment_level = 0 }
+
 		if = {
-			limit = { has_variable = mnt_wealth_building_cap_$ESTATE$ var:mnt_wealth_building_cap_$ESTATE$ = 1 }
-		}
-		else = {
+			limit = { local_var:mnt_wealth_previous_building_cap != 1 }
 			mnt_wealth_remove_estate_investment_modifiers = { ESTATE = $ESTATE$ }
 			set_variable = { name = mnt_wealth_building_cap_$ESTATE$ value = 1 }
 		}
 	}
-	else_if = {
-		limit = { local_var:mnt_wealth_investment_level_sign = 1 }
-		mnt_wealth_remove_sized_modifier = { MODIFIER = mnt_wealth_neglect_$ESTATE$ }
-
-		mnt_wealth_apply_sized_modifier = {
-			MODIFIER = mnt_wealth_investment_$ESTATE$
-			SIZE = local_var:mnt_wealth_whole_investment_level
-			FACTOR = mnt_wealth_investment_rounding_factor
-		}
-	}
 	else = {
-		mnt_wealth_remove_sized_modifier = { MODIFIER = mnt_wealth_investment_$ESTATE$ }
+		mnt_wealth_remove_sized_modifier = { MODIFIER = mnt_wealth_$REMOVED$_$ESTATE$ }
 		mnt_wealth_apply_sized_modifier = {
-			MODIFIER = mnt_wealth_neglect_$ESTATE$
+			MODIFIER = mnt_wealth_$APPLIED$_$ESTATE$
 			SIZE = local_var:mnt_wealth_whole_investment_level
 			FACTOR = mnt_wealth_investment_rounding_factor
 		}
-	}
 
-	if = {
-		limit = { local_var:mnt_wealth_whole_investment_level > 0 }
 		set_variable = {
 			name = mnt_wealth_building_cap_$ESTATE$
+			value = { value = 1 $OPERATOR$ = local_var:mnt_wealth_whole_investment_level min = 1 }
+		}
+	}
+}
+
+mnt_wealth_compute_whole_investment_level = {
+	# Sets the whole investment level that the size of mnt_wealth_invested_wealth_here buys.
+	set_local_variable = { name = mnt_wealth_invested_wealth_size   value = { value = local_var:mnt_wealth_invested_wealth_here abs = yes } }
+	set_local_variable = { name = mnt_wealth_whole_investment_level value = 0 }
+
+	# The small add keeps an exact cube from rounding down one level.
+	if = {
+		limit = { local_var:mnt_wealth_invested_wealth_size >= mnt_wealth_investment_level_cost_base }
+		set_local_variable = {
+			name = mnt_wealth_whole_investment_level
 			value = {
-				value = local_var:mnt_wealth_whole_investment_level
-				multiply = local_var:mnt_wealth_investment_level_sign
-				min = 0
-				add = 1
+				value = local_var:mnt_wealth_invested_wealth_size
+				divide = mnt_wealth_investment_level_cost_base
+				pow = mnt_wealth_investment_level_root
+				add = 0.001
+				floor = yes
 			}
 		}
 	}
@@ -186,30 +173,13 @@ mnt_wealth_remove_estate_investment_modifiers = {
 }
 
 mnt_wealth_drift_estate_wealth = {
-	set_local_variable = { name = mnt_wealth_current_wealth value = 0 }
+	mnt_wealth_get_estate_wealth = { INTO = mnt_wealth_current_wealth }
 
-	if = {
-		limit = { has_variable_map = mnt_wealth_estate_wealth is_key_in_variable_map = { name = mnt_wealth_estate_wealth target = local_var:mnt_wealth_estate_key } }
-		set_local_variable = {
-			name = mnt_wealth_current_wealth
-			value = "variable_map(mnt_wealth_estate_wealth|local_var:mnt_wealth_estate_key)"
-		}
-	}
-
-	# Target wealth = pool * relative power; no power drifts to zero.
-	set_local_variable = { name = mnt_wealth_target_wealth value = 0 }
-
-	if = {
-		limit = {
-			has_variable_map = mnt_wealth_cached_local_relative_estate_power is_key_in_variable_map = { name = mnt_wealth_cached_local_relative_estate_power target = local_var:mnt_wealth_estate_key }
-		}
-		set_local_variable = {
-			name = mnt_wealth_target_wealth
-			value = {
-				value = var:mnt_wealth_pool
-				multiply = "variable_map(mnt_wealth_cached_local_relative_estate_power|local_var:mnt_wealth_estate_key)"
-			}
-		}
+	# The target wealth is the pool times relative power. An estate with no power drifts to zero.
+	mnt_wealth_get_relative_power = { INTO = mnt_wealth_drift_relative_power }
+	set_local_variable = {
+		name = mnt_wealth_target_wealth
+		value = { value = var:mnt_wealth_pool multiply = local_var:mnt_wealth_drift_relative_power }
 	}
 
 	set_local_variable = {
