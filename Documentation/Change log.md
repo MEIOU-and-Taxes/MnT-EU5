@@ -765,3 +765,7 @@ Date: 21/05/2026
 
 ### Fixes
 - Fixed duplicate Lumber RGO button on the location Infrastructure tab when a location has both a Logging Camp and Timber Works.
+
+### Balance
+- Nerf lumber output by roughly 30% and nerf iron output by roughly 20% (earlier buffs were a bit much)
+- Consolidate Fiber Crops Farm and Fiber RGO building into a unified building. Add a temporary script to clean up savefiles (and assure this does not break compatibility)
