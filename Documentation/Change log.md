@@ -765,6 +765,7 @@ Date: 21/05/2026
 
 ### Fixes
 - Fixed duplicate Lumber RGO button on the location Infrastructure tab when a location has both a Logging Camp and Timber Works.
+- Fix Vanilla behavior where upon the annexation of the Leader Country of a Patriarchate a random nation is chosen -> chose the nation with the most Great Power Score instead
 
 ### Balance
 - Nerf lumber output by roughly 30% and nerf iron output by roughly 20% (earlier buffs were a bit much)
