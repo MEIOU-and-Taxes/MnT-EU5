@@ -760,3 +760,8 @@ Date: 21/05/2026
 - The AI builds more iron, coal and lumber production and more tools production, which were short across the world and held back construction.
 - The AI now compares building costs to 10 years of tax base instead of 1, so it no longer rejects buildings as too expensive eeven when it has the money to build them.
 - The AI builds production for missing goods inputs at a minimum of 5% profit instead of 20%.
+
+##### 0.2.15
+
+### Fixes
+- Fixed duplicate Lumber RGO button on the location Infrastructure tab when a location has both a Logging Camp and Timber Works.
