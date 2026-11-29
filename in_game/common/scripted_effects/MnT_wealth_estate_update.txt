@@ -30,6 +30,7 @@ mnt_wealth_cache_refresh_relative_power = {
 	# Iterates the raw power keys, not estates: estates are not active during on_game_start, the raw power map is.
 	save_temporary_scope_as = mnt_wealth_cache_location
 	clear_variable_map = mnt_wealth_cached_local_relative_estate_power
+	clear_variable_map = mnt_wealth_cached_enfranchisement_transfer
 	# The weights must sum to one over the estates present, because the drift targets and the wage shares are the
 	# pool times these weights. The engine's relative power is normalized over the estates present. When it reads
 	# zero for all of them, each estate's share of the raw power here replaces it.
@@ -55,6 +56,9 @@ mnt_wealth_cache_refresh_relative_power = {
 			mnt_wealth_cache_set_estate_relative_power = yes
 		}
 	}
+	set_local_variable = { name = mnt_wealth_enfranchisement_nobles_transfer value = 0 }
+	mnt_wealth_cache_apply_enfranchisement = { ESTATE = peasants }
+	mnt_wealth_cache_apply_enfranchisement = { ESTATE = dhimmi }
 }
 
 mnt_wealth_cache_set_estate_relative_power = {
@@ -88,6 +92,70 @@ mnt_wealth_cache_set_estate_relative_power = {
 	}
 }
 
+# Call: mnt_wealth_cache_apply_enfranchisement = { ESTATE = <estate name without _estate> }
+mnt_wealth_cache_apply_enfranchisement = {
+	# Moves relative power between ESTATE and the nobles by the enfranchisement above or below the neutral point.
+	set_local_variable = { name = mnt_wealth_estate_key value = estate_type:nobles_estate }
+	set_local_variable = { name = mnt_wealth_nobles_relative_power value = mnt_wealth_get_relative_power }
+	set_local_variable = { name = mnt_wealth_estate_key value = estate_type:$ESTATE$_estate }
+	set_local_variable = { name = mnt_wealth_enfranchised_relative_power value = mnt_wealth_get_relative_power }
+
+	if = {
+		limit = {
+			local_var:mnt_wealth_nobles_relative_power > 0
+			local_var:mnt_wealth_enfranchised_relative_power > 0
+		}
+		set_local_variable = {
+			name = mnt_wealth_enfranchisement_most_from_nobles
+			value = { value = local_var:mnt_wealth_nobles_relative_power multiply = mnt_wealth_enfranchisement_max_transfer_share }
+		}
+		set_local_variable = {
+			name = mnt_wealth_enfranchisement_most_to_nobles
+			value = {
+				value = local_var:mnt_wealth_enfranchised_relative_power
+				multiply = mnt_wealth_enfranchisement_max_transfer_share
+				multiply = -1
+			}
+		}
+		# Positive: the nobles give power to ESTATE. Negative: ESTATE gives power to the nobles.
+		set_local_variable = {
+			name = mnt_wealth_enfranchisement_transfer
+			value = {
+				value = peasant_enfranchisment
+				subtract = mnt_wealth_enfranchisement_neutral
+				multiply = local_var:mnt_wealth_enfranchised_relative_power
+				max = local_var:mnt_wealth_enfranchisement_most_from_nobles
+				min = local_var:mnt_wealth_enfranchisement_most_to_nobles
+			}
+		}
+		change_local_variable = { name = mnt_wealth_enfranchised_relative_power add = local_var:mnt_wealth_enfranchisement_transfer }
+		change_local_variable = { name = mnt_wealth_nobles_relative_power subtract = local_var:mnt_wealth_enfranchisement_transfer }
+
+		add_to_variable_map = {
+			name = mnt_wealth_cached_local_relative_estate_power
+			key = local_var:mnt_wealth_estate_key
+			value = local_var:mnt_wealth_enfranchised_relative_power
+		}
+		add_to_variable_map = {
+			name = mnt_wealth_cached_local_relative_estate_power
+			key = estate_type:nobles_estate
+			value = local_var:mnt_wealth_nobles_relative_power
+		}
+
+		change_local_variable = { name = mnt_wealth_enfranchisement_nobles_transfer subtract = local_var:mnt_wealth_enfranchisement_transfer }
+		add_to_variable_map = {
+			name = mnt_wealth_cached_enfranchisement_transfer
+			key = local_var:mnt_wealth_estate_key
+			value = local_var:mnt_wealth_enfranchisement_transfer
+		}
+		add_to_variable_map = {
+			name = mnt_wealth_cached_enfranchisement_transfer
+			key = estate_type:nobles_estate
+			value = local_var:mnt_wealth_enfranchisement_nobles_transfer
+		}
+	}
+}
+
 # The estate pass.
 
 mnt_wealth_cache_estates = {
@@ -101,6 +169,7 @@ mnt_wealth_cache_estates = {
 		}
 	}
 	set_local_variable = { name = mnt_wealth_drift_running_total value = 0 }
+	set_local_variable = { name = mnt_wealth_drift_pool value = var:mnt_wealth_pool }
 	mnt_wealth_for_each_estate_in_power_cache = { EFFECT = mnt_wealth_cache_estate }
 	change_variable = { name = mnt_wealth_pool add = local_var:mnt_wealth_drift_running_total }
 }
@@ -123,7 +192,7 @@ mnt_wealth_cache_drift_estate_wealth = {
 		value = {
 			value = local_var:mnt_wealth_current_wealth
 			add = {
-				value = var:mnt_wealth_pool
+				value = local_var:mnt_wealth_drift_pool
 				multiply = mnt_wealth_get_relative_power
 				subtract = local_var:mnt_wealth_current_wealth
 				multiply = mnt_wealth_local_wealth_share_trend_rate
@@ -217,19 +286,40 @@ mnt_wealth_cache_remove_estate_investment_modifiers = {
 
 # The building plan. Each estate keeps one planned building here, picked at random from the buildings with its estate
 # tag that the location allows. The estate starts it when its building budget covers the base price with the increase
-# for the levels already here. It pays from its wealth here. Each building's location_potential holds the income gate. The buildings are forbidden for estates, so vanilla does not start them.
+# for the levels already here. It pays from its wealth here.
 
 mnt_wealth_plan_estate_building_by_key = {
-	# Only these estates have tagged buildings and a building budget. Dhimmi, tribes and cossacks only clear rubble.
+	# Only these estates have tagged buildings and a building budget.
+	set_local_variable = { name = mnt_wealth_plan_income_gate_passed value = 1 }
 	switch = {
 		trigger = local_var:mnt_wealth_estate_key
-		estate_type:nobles_estate   = { mnt_wealth_plan_estate_building = { ESTATE = nobles } }
-		estate_type:clergy_estate   = { mnt_wealth_plan_estate_building = { ESTATE = clergy } }
-		estate_type:burghers_estate = { mnt_wealth_plan_estate_building = { ESTATE = burghers } }
-		estate_type:peasants_estate = { mnt_wealth_plan_estate_building = { ESTATE = peasants } }
+		estate_type:nobles_estate = {
+			mnt_wealth_plan_check_income_gate = { ESTATE = nobles }
+			mnt_wealth_plan_estate_building = { ESTATE = nobles }
+		}
+		estate_type:clergy_estate = {
+			mnt_wealth_plan_check_income_gate = { ESTATE = clergy }
+			mnt_wealth_plan_estate_building = { ESTATE = clergy }
+		}
+		estate_type:burghers_estate = {
+			mnt_wealth_plan_check_income_gate = { ESTATE = burghers }
+			mnt_wealth_plan_estate_building = { ESTATE = burghers }
+		}
+		estate_type:peasants_estate = {
+			mnt_wealth_plan_check_income_gate = { ESTATE = peasants }
+			mnt_wealth_plan_estate_building = { ESTATE = peasants }
+		}
 		estate_type:dhimmi_estate   = { mnt_wealth_plan_estate_building = { ESTATE = dhimmi } }
 		estate_type:tribes_estate   = { mnt_wealth_plan_estate_building = { ESTATE = tribes } }
 		estate_type:cossacks_estate = { mnt_wealth_plan_estate_building = { ESTATE = cossacks } }
+	}
+}
+
+mnt_wealth_plan_check_income_gate = {
+	# Call: mnt_wealth_plan_check_income_gate = { ESTATE = nobles|clergy|burghers|peasants }
+	if = {
+		limit = { NOT = { mnt_wealth_estate_earns_enough_to_build = { ESTATE = $ESTATE$ } } }
+		set_local_variable = { name = mnt_wealth_plan_income_gate_passed value = 0 }
 	}
 }
 
@@ -243,6 +333,10 @@ mnt_wealth_plan_estate_building = {
 			has_variable = mnt_wealth_planned_building_$ESTATE$
 			var:mnt_wealth_planned_building_$ESTATE$ = { save_temporary_scope_as = mnt_wealth_building_candidate }
 			OR = {
+				AND = {
+					local_var:mnt_wealth_plan_income_gate_passed = 0
+					scope:mnt_wealth_building_candidate = { has_tag = mnt_wealth_income_gated_estate_building }
+				}
 				NOT = { can_build_building = scope:mnt_wealth_building_candidate }
 				NOT = { mnt_location_can_add_building_level = { TYPE = scope:mnt_wealth_building_candidate } }
 				owner = { NOT = { can_build_building = scope:mnt_wealth_building_candidate } }
@@ -256,6 +350,10 @@ mnt_wealth_plan_estate_building = {
 		random_building_type = {
 			limit = {
 				has_tag = mnt_wealth_$ESTATE$_estate_construction_allowed
+				OR = {
+					NOT = { has_tag = mnt_wealth_income_gated_estate_building }
+					local_var:mnt_wealth_plan_income_gate_passed = 1
+				}
 				save_temporary_scope_as = mnt_wealth_building_candidate
 				scope:mnt_wealth_planning_location = {
 					can_build_building = scope:mnt_wealth_building_candidate
