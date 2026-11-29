@@ -1,0 +1,206 @@
+﻿# Hooks that move gold into or out of a location. Each hook changes the wealth pool by the same amount. The location
+# hooks spread the change over the estates by estate wealth, and the estate hooks change one estate.
+
+mnt_wealth_add_location_wealth = {
+	# Call: mnt_wealth_add_location_wealth = { AMOUNT = <gold> }
+	set_local_variable = { name = mnt_wealth_add_amount value = { value = $AMOUNT$ min = 0 } }
+
+	# Pool has wealth: scale each estate's share up proportionally.
+	if = {
+		limit = { var:mnt_wealth_pool > 0 }
+
+		set_local_variable = {
+			name = mnt_wealth_estate_wealth_scale
+			value = {
+				value = local_var:mnt_wealth_add_amount
+				divide = var:mnt_wealth_pool
+				add = 1
+			}
+		}
+
+		mnt_wealth_scale_estate_wealth = yes
+		change_variable = { name = mnt_wealth_pool add = local_var:mnt_wealth_add_amount }
+	}
+	# Pool is empty: split the new gold by relative power instead.
+	else = {
+		save_temporary_scope_as = mnt_wealth_add_location
+		every_key_in_variable_map = {
+			variable = mnt_wealth_cached_local_relative_estate_power
+			save_temporary_scope_as = mnt_wealth_add_key
+
+			scope:mnt_wealth_add_location = {
+				set_local_variable = { name = mnt_wealth_estate_key value = scope:mnt_wealth_add_key }
+				set_local_variable = {
+					name = mnt_wealth_add_by_power
+					value = { value = local_var:mnt_wealth_add_amount multiply = mnt_wealth_get_relative_power }
+				}
+				mnt_wealth_change_estate_wealth = { AMOUNT = local_var:mnt_wealth_add_by_power }
+			}
+		}
+	}
+}
+
+mnt_wealth_scale_estate_wealth = {
+	# Multiplies each estate's wealth here by local_var:mnt_wealth_estate_wealth_scale. The caller changes the pool.
+	save_temporary_scope_as = mnt_wealth_scale_location
+
+	every_key_in_variable_map = {
+		variable = mnt_wealth_estate_wealth
+		save_temporary_scope_as = mnt_wealth_scale_key
+
+		scope:mnt_wealth_scale_location = {
+			set_local_variable = {
+				name = mnt_wealth_scaled_estate_wealth
+				value = {
+					value = "variable_map(mnt_wealth_estate_wealth|scope:mnt_wealth_scale_key)"
+					multiply = local_var:mnt_wealth_estate_wealth_scale
+				}
+			}
+			add_to_variable_map = {
+				name = mnt_wealth_estate_wealth
+				key = scope:mnt_wealth_scale_key
+				value = local_var:mnt_wealth_scaled_estate_wealth
+			}
+		}
+	}
+}
+
+mnt_wealth_remove_location_wealth = {
+	# Call: mnt_wealth_remove_location_wealth = { AMOUNT = <gold> }
+	# Removes at most the whole pool, and sets local_var:mnt_wealth_removed_total to the gold removed.
+	set_local_variable = {
+		name = mnt_wealth_removed_total
+		value = {
+			value = $AMOUNT$
+			max = var:mnt_wealth_pool
+			min = 0
+		}
+	}
+
+	# Scale each estate's share down proportionally.
+	if = {
+		limit = { local_var:mnt_wealth_removed_total > 0 }
+
+		set_local_variable = {
+			name = mnt_wealth_estate_wealth_scale
+			value = {
+				value = var:mnt_wealth_pool
+				subtract = local_var:mnt_wealth_removed_total
+				divide = var:mnt_wealth_pool
+			}
+		}
+
+		mnt_wealth_scale_estate_wealth = yes
+	}
+
+	set_variable = {
+		name = mnt_wealth_pool
+		value = {
+			value = var:mnt_wealth_pool
+			subtract = local_var:mnt_wealth_removed_total
+			min = 0
+		}
+	}
+}
+
+# The estate hooks. All of them write through mnt_wealth_change_estate_wealth, which owner changes also call
+# (MnT_wealth_country.txt).
+
+mnt_wealth_add_estate_wealth = {
+	# Scope: location. Adds $AMOUNT$ gold to $ESTATE$'s wealth and the total.
+	# Call: mnt_wealth_add_estate_wealth = { ESTATE = nobles|clergy|... AMOUNT = <gold> }
+	set_local_variable = { name = mnt_wealth_estate_key value = estate_type:$ESTATE$_estate }
+	set_local_variable = { name = mnt_wealth_add_amount value = { value = $AMOUNT$ min = 0 } }
+	mnt_wealth_change_estate_wealth = { AMOUNT = local_var:mnt_wealth_add_amount }
+}
+
+mnt_wealth_remove_estate_wealth = {
+	# Call: mnt_wealth_remove_estate_wealth = { ESTATE = nobles|clergy|... AMOUNT = <gold> }
+	set_local_variable = { name = mnt_wealth_estate_key value = estate_type:$ESTATE$_estate }
+
+	set_local_variable = {
+		name = mnt_wealth_removed_total
+		value = {
+			value = $AMOUNT$
+			min = 0
+			max = mnt_wealth_get_estate_wealth
+		}
+	}
+
+	set_local_variable = {
+		name = mnt_wealth_take_amount
+		value = { value = local_var:mnt_wealth_removed_total multiply = -1 }
+	}
+	mnt_wealth_change_estate_wealth = { AMOUNT = local_var:mnt_wealth_take_amount }
+}
+
+mnt_wealth_change_estate_wealth = {
+	# Call: mnt_wealth_change_estate_wealth = { AMOUNT = <signed gold> }  (reads local_var:mnt_wealth_estate_key)
+	set_local_variable = {
+		name = mnt_wealth_change_estate_wealth_after
+		value = { value = mnt_wealth_get_estate_wealth add = $AMOUNT$ }
+	}
+
+	add_to_variable_map = {
+		name = mnt_wealth_estate_wealth
+		key = local_var:mnt_wealth_estate_key
+		value = local_var:mnt_wealth_change_estate_wealth_after
+	}
+
+	change_variable = { name = mnt_wealth_pool add = $AMOUNT$ }
+}
+
+# Estate construction. construct_estate_building charges the estate's national gold the price with its modifiers, which
+# script cannot read. The estate moves the base price there from its wealth here first, so the charge does not stop at
+# 0, and then gets back what the construction did not use. The estate also pays the increase for the levels already
+# here. A cancelled level is not refunded.
+
+mnt_wealth_start_estate_construction = {
+	# Call: mnt_wealth_start_estate_construction = { ESTATE = nobles|clergy|burghers|peasants }
+	# Reads var:mnt_wealth_planned_building_$ESTATE$, local_var:mnt_wealth_planned_building_price (the base price) and
+	# local_var:mnt_wealth_planned_building_price_factor.
+	save_temporary_scope_as = mnt_wealth_construction_location
+	owner = {
+		every_estate = {
+			limit = { estate_type = estate_type:$ESTATE$_estate }
+			set_local_variable = { name = mnt_wealth_estate_gold_before value = estate_gold }
+		}
+		add_gold_to_estate = { estate_type = estate_type:$ESTATE$_estate value = local_var:mnt_wealth_planned_building_price }
+	}
+	construct_estate_building = {
+		building_type = var:mnt_wealth_planned_building_$ESTATE$
+		estate_type = estate_type:$ESTATE$_estate
+	}
+	owner = {
+		every_estate = {
+			limit = { estate_type = estate_type:$ESTATE$_estate }
+			set_local_variable = {
+				name = mnt_wealth_construction_price
+				value = {
+					value = local_var:mnt_wealth_estate_gold_before
+					add = local_var:mnt_wealth_planned_building_price
+					subtract = estate_gold
+				}
+			}
+		}
+		# The national estate gold ends where it started.
+		set_local_variable = {
+			name = mnt_wealth_construction_price_left
+			value = { value = local_var:mnt_wealth_planned_building_price subtract = local_var:mnt_wealth_construction_price }
+		}
+		add_gold_to_estate = {
+			estate_type = estate_type:$ESTATE$_estate
+			value = { value = local_var:mnt_wealth_construction_price_left multiply = -1 }
+		}
+	}
+	set_local_variable = { name = mnt_wealth_estate_key value = estate_type:$ESTATE$_estate }
+	set_local_variable = {
+		name = mnt_wealth_construction_charge
+		value = {
+			value = local_var:mnt_wealth_construction_price
+			multiply = local_var:mnt_wealth_planned_building_price_factor
+			multiply = -1
+		}
+	}
+	mnt_wealth_change_estate_wealth = { AMOUNT = local_var:mnt_wealth_construction_charge }
+}

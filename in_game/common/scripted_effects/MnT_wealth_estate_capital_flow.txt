@@ -1,0 +1,413 @@
+﻿# Each estate invests its treasury surplus in its locations, or seizes gold back when its treasury is under the
+# savings goal. This file sets the rates and runs the charge that moves the gold.
+
+mnt_wealth_capital_flow_set_estate_targets = {
+	# Sets mnt_wealth_estate_target_capital_flow as a monthly rate. It moves no gold. epbm.1 moves the gold at each
+	# charge. A player country decides every month. An AI country decides once a year, when mnt_wealth_economy.10
+	# fires on its recorded month, so about a twelfth of the AI countries decide each month.
+	set_local_variable = { name = mnt_wealth_target_capital_flow_months       value = 1 }
+
+	if = {
+		limit = { is_ai = yes }
+		set_local_variable = { name = mnt_wealth_target_capital_flow_months value = 12 }
+
+		set_variable = {
+			name = mnt_wealth_next_target_capital_flow_month
+			value = { value = global_var:mnt_schedule_months_elapsed add = 12 }
+		}
+	}
+
+	every_estate = {
+		limit = { estate_type != estate_type:crown_estate }
+		save_scope_as = mnt_wealth_current_estate
+		set_local_variable = { name = mnt_wealth_estate_key value = estate_type }
+		set_local_variable = { name = mnt_wealth_savings_goal value = mnt_wealth_estate_savings_goal }
+		set_local_variable = { name = mnt_wealth_estate_savings_ceiling value = mnt_wealth_estate_savings_ceiling }
+
+		prev = {
+			mnt_wealth_capital_flow_measure_estate_savings_gap = yes
+			mnt_wealth_capital_flow_update_estate_seizure_demand = yes
+			mnt_wealth_capital_flow_measure_estate_savings_surplus = yes
+			mnt_wealth_capital_flow_set_estate_target = yes
+			mnt_wealth_capital_flow_limit_current_to_target = yes
+		}
+	}
+}
+
+mnt_wealth_capital_flow_measure_estate_savings_gap = {
+	# The gap is the goal minus the treasury, plus the part of the period's investment that the treasury cannot pay.
+	# The treasury cannot go below 0, so that unpaid part counts as owed gold. A treasury that can pay adds nothing,
+	# so investing alone does not start a seizure.
+	set_local_variable = {
+		name = mnt_wealth_estate_gold_gap
+		value = {
+			value = local_var:mnt_wealth_savings_goal
+			subtract = scope:mnt_wealth_current_estate.estate_gold
+			add = {
+				value = mnt_wealth_get_target_capital_flow
+				min = 0
+				multiply = local_var:mnt_wealth_target_capital_flow_months
+				subtract = scope:mnt_wealth_current_estate.estate_gold
+				min = 0
+			}
+		}
+	}
+}
+
+mnt_wealth_capital_flow_update_estate_seizure_demand = {
+	# Grows each month the treasury is under its goal, and decays once the treasury recovers.
+	set_local_variable = { name = mnt_wealth_seizure_demand value = mnt_wealth_get_seizure_demand }
+
+	if = {
+		limit = { local_var:mnt_wealth_estate_gold_gap > 0 }
+		change_local_variable = {
+			name = mnt_wealth_seizure_demand
+			add = {
+				value = local_var:mnt_wealth_estate_gold_gap
+				divide = local_var:mnt_wealth_savings_goal
+				multiply = local_var:mnt_wealth_target_capital_flow_months
+			}
+		}
+	}
+	else = {
+		# Monthly and yearly passes use different decay tuning values.
+		set_local_variable = { name = mnt_wealth_demand_decay value = mnt_wealth_seizure_demand_decay }
+
+		if = {
+			limit = { local_var:mnt_wealth_target_capital_flow_months > 1 }
+			set_local_variable = { name = mnt_wealth_demand_decay value = mnt_wealth_seizure_demand_decay_yearly }
+		}
+
+		set_local_variable = {
+			name = mnt_wealth_seizure_demand
+			value = { value = local_var:mnt_wealth_seizure_demand multiply = local_var:mnt_wealth_demand_decay }
+		}
+	}
+
+	add_to_variable_map = {
+		name = mnt_wealth_estate_seizure_demand
+		key = local_var:mnt_wealth_estate_key
+		value = local_var:mnt_wealth_seizure_demand
+	}
+}
+
+mnt_wealth_capital_flow_measure_estate_savings_surplus = {
+	# Sets the estate's surplus: the treasury minus the gold it invests over the period minus the savings ceiling. The
+	# ceiling is the savings goal plus a building reserve: enough months of income that the estate can afford buildings
+	# before it invests.
+	set_local_variable = {
+		name = mnt_wealth_estate_gold_surplus
+		value = {
+			value = local_var:mnt_wealth_savings_goal
+			subtract = local_var:mnt_wealth_estate_gold_gap
+			subtract = local_var:mnt_wealth_estate_savings_ceiling
+		}
+	}
+}
+
+mnt_wealth_capital_flow_set_estate_target = {
+	# Sets the estate's target rate: seizure below the savings goal, investment above the savings ceiling, and
+	# nothing between them.
+	set_local_variable = { name = mnt_wealth_estate_period_total value = 0 }
+
+	if = {
+		limit = { mnt_wealth_get_national_raw_power > 0 }
+
+		# A seizure closes the gap over the refill months, faster as the seizure demand grows.
+		if = {
+			limit = { local_var:mnt_wealth_estate_gold_gap > 0 }
+
+			set_local_variable = {
+				name = mnt_wealth_estate_period_total
+				value = {
+					value = local_var:mnt_wealth_estate_gold_gap
+					multiply = local_var:mnt_wealth_target_capital_flow_months
+					divide = mnt_wealth_estate_refill_months
+					multiply = { value = 1 add = local_var:mnt_wealth_seizure_demand }
+					max = local_var:mnt_wealth_estate_gold_gap
+					max = {
+						value = mnt_wealth_estate_seizure_limit_factor
+						add = local_var:mnt_wealth_seizure_demand
+						multiply = local_var:mnt_wealth_savings_goal
+						multiply = local_var:mnt_wealth_target_capital_flow_months
+					}
+					multiply = -1
+				}
+			}
+		}
+
+		# Investment spreads the surplus over 12 months.
+		else_if = {
+			limit = { local_var:mnt_wealth_estate_gold_surplus > 0 }
+
+			set_local_variable = {
+				name = mnt_wealth_estate_period_total
+				value = {
+					value = local_var:mnt_wealth_estate_gold_surplus
+					multiply = local_var:mnt_wealth_target_capital_flow_months
+					divide = 12
+					max = {
+						value = country_potential_tax_base
+						multiply = mnt_wealth_national_investment_limit_factor
+						multiply = local_var:mnt_wealth_target_capital_flow_months
+					}
+				}
+			}
+		}
+	}
+
+	set_local_variable = {
+		name = mnt_wealth_estate_monthly_target_capital_flow
+		value = { value = local_var:mnt_wealth_estate_period_total divide = local_var:mnt_wealth_target_capital_flow_months }
+	}
+
+	add_to_variable_map = {
+		name = mnt_wealth_estate_target_capital_flow
+		key = local_var:mnt_wealth_estate_key
+		value = local_var:mnt_wealth_estate_monthly_target_capital_flow
+	}
+}
+
+mnt_wealth_capital_flow_limit_current_to_target = {
+	# Keeps the current rate between 0 and the target rate. A reversed, stopped or smaller rate takes effect at once.
+	# Only a larger rate phases in, at each charge.
+	set_local_variable = { name = mnt_wealth_current_capital_flow value = mnt_wealth_get_current_capital_flow }
+
+	if = {
+		limit = { local_var:mnt_wealth_current_capital_flow > 0 }
+		set_local_variable = {
+			name = mnt_wealth_current_capital_flow
+			value = {
+				value = local_var:mnt_wealth_estate_monthly_target_capital_flow
+				max = local_var:mnt_wealth_current_capital_flow
+				min = 0
+			}
+		}
+	}
+	else_if = {
+		limit = { local_var:mnt_wealth_current_capital_flow < 0 }
+		set_local_variable = {
+			name = mnt_wealth_current_capital_flow
+			value = {
+				value = local_var:mnt_wealth_estate_monthly_target_capital_flow
+				min = local_var:mnt_wealth_current_capital_flow
+				max = 0
+			}
+		}
+	}
+
+	add_to_variable_map = {
+		name = mnt_wealth_estate_current_capital_flow
+		key = local_var:mnt_wealth_estate_key
+		value = local_var:mnt_wealth_current_capital_flow
+	}
+}
+
+# The monthly charge moves the gold. epbm.1 (epbm_events.txt) runs it for each country once per charge interval.
+
+mnt_wealth_charge_estates = {
+	# One pass per estate: this month's EPBM bill, the charge, the tooltip tiers, and the investment or seizure.
+	# Needs var:mnt_epbm_charge_factor and local_var:mnt_epbm_total_cost from the pricing step at the start of epbm.1.
+	# The charge sets mnt_epbm_maintenance_scale_last_month, so the maintenance refund matches the bill.
+	# The running total is kept per million national raw power. While the map is being rebuilt, that total is wrong and
+	# the locations would get far more gold than the treasury sent. A country without land has no locations to invest
+	# in. In both cases the gold stays in the treasury this month.
+	set_local_variable = { name = mnt_wealth_capital_flow_allowed value = 1 }
+
+	if = {
+		limit = { OR = { has_variable = mnt_wealth_raw_power_rebuilding num_locations = 0 } }
+		set_local_variable = { name = mnt_wealth_capital_flow_allowed value = 0 }
+	}
+
+	mnt_wealth_charge_count_months = yes
+	mnt_wealth_capital_flow_sum_gap_over_charge_months = yes
+
+	every_estate = {
+		limit = { estate_type != estate_type:crown_estate }
+		save_scope_as = mnt_wealth_charge_estate
+
+		prev = {
+			set_local_variable = { name = mnt_wealth_estate_key value = scope:mnt_wealth_charge_estate.estate_type }
+			set_local_variable = { name = mnt_wealth_charge_net value = 0 }
+			mnt_epbm_charge_estate_maintenance = yes
+			mnt_wealth_capital_flow_charge_estate = yes
+			mnt_wealth_capital_flow_add_charge_to_running_total = yes
+
+			if = { limit = { is_ai = no } mnt_wealth_capital_flow_record_display_tiers = yes }
+
+			if = {
+				limit = { local_var:mnt_wealth_charge_net != 0 }
+				add_gold_to_estate = {
+					estate_type = scope:mnt_wealth_charge_estate.estate_type
+					value = local_var:mnt_wealth_charge_net
+				}
+			}
+		}
+	}
+}
+
+mnt_wealth_charge_count_months = {
+	# Sets the months this charge covers and the month of the next charge. The first charge covers one month and
+	# spreads the countries' next charges over the charge interval.
+	set_local_variable = { name = mnt_wealth_charge_months value = 1 }
+
+	if = {
+		limit = { has_variable = mnt_wealth_last_charge_month }
+
+		set_local_variable = {
+			name = mnt_wealth_charge_months
+			value = { value = global_var:mnt_schedule_months_elapsed subtract = var:mnt_wealth_last_charge_month }
+		}
+		# A gap longer than the longest charge interval means the tag was not charged, for example a tag that died and
+		# came back. It counts as a first charge. The engine's pow is wrong below about 0.005, so a long gap would also
+		# break the gap sum below.
+		if = {
+			limit = { local_var:mnt_wealth_charge_months > mnt_wealth_charge_months_limit }
+			set_local_variable = { name = mnt_wealth_charge_months value = 1 }
+		}
+
+		set_variable = {
+			name = mnt_wealth_next_charge_month
+			value = { value = global_var:mnt_schedule_months_elapsed add = mnt_wealth_charge_interval_months }
+		}
+	}
+	else = {
+		set_variable = {
+			name = mnt_wealth_next_charge_month
+			value = {
+				value = global_var:mnt_wealth_country_slot_counter
+				modulo = mnt_wealth_charge_interval_months
+				add = 1
+				add = global_var:mnt_schedule_months_elapsed
+			}
+		}
+		change_global_variable = { name = mnt_wealth_country_slot_counter add = 1 }
+	}
+
+	set_variable = { name = mnt_wealth_last_charge_month value = global_var:mnt_schedule_months_elapsed }
+}
+
+mnt_wealth_capital_flow_sum_gap_over_charge_months = {
+	# Sets the share of the gap to the target rate that is still open after this charge. Also sets how many months of
+	# the starting rate this charge moves while that gap closes.
+	set_local_variable = {
+		name = mnt_wealth_capital_flow_gap_left
+		value = { value = mnt_wealth_current_capital_flow_kept_gap pow = local_var:mnt_wealth_charge_months }
+	}
+	set_local_variable = {
+		name = mnt_wealth_capital_flow_gap_months_charged
+		value = {
+			value = 1
+			subtract = local_var:mnt_wealth_capital_flow_gap_left
+			divide = { value = 1 subtract = mnt_wealth_current_capital_flow_kept_gap }
+		}
+	}
+}
+
+mnt_wealth_capital_flow_charge_estate = {
+	# Invests the current rate from the estate's treasury, or seizes it into the treasury, for each month since the
+	# last charge. Then moves the current rate toward the target rate.
+	set_local_variable = { name = mnt_wealth_target_capital_flow  value = mnt_wealth_get_target_capital_flow }
+	set_local_variable = { name = mnt_wealth_current_capital_flow value = mnt_wealth_get_current_capital_flow }
+	set_local_variable = { name = mnt_wealth_charge_capital_flow value = 0 }
+
+	if = {
+		limit = { local_var:mnt_wealth_capital_flow_allowed = 1 }
+
+		set_local_variable = {
+			name = mnt_wealth_charge_capital_flow
+			value = {
+				value = local_var:mnt_wealth_current_capital_flow
+				subtract = local_var:mnt_wealth_target_capital_flow
+				multiply = local_var:mnt_wealth_capital_flow_gap_months_charged
+				add = { value = local_var:mnt_wealth_target_capital_flow multiply = local_var:mnt_wealth_charge_months }
+			}
+		}
+
+		change_local_variable = { name = mnt_wealth_charge_net subtract = local_var:mnt_wealth_charge_capital_flow }
+	}
+
+	mnt_wealth_capital_flow_move_current_toward_target = yes
+}
+
+mnt_wealth_capital_flow_move_current_toward_target = {
+	# Closes part of the gap between the current and the target rate for each month since the last
+	# charge. A gap too small to move gold closes at once.
+	set_local_variable = {
+		name = mnt_wealth_current_capital_flow
+		value = {
+			value = local_var:mnt_wealth_current_capital_flow
+			subtract = local_var:mnt_wealth_target_capital_flow
+			multiply = local_var:mnt_wealth_capital_flow_gap_left
+			add = local_var:mnt_wealth_target_capital_flow
+		}
+	}
+	set_local_variable = {
+		name = mnt_wealth_current_capital_flow_gap
+		value = {
+			value = local_var:mnt_wealth_current_capital_flow
+			subtract = local_var:mnt_wealth_target_capital_flow
+			abs = yes
+		}
+	}
+
+	if = {
+		limit = { local_var:mnt_wealth_current_capital_flow_gap < mnt_wealth_current_capital_flow_smallest_gap }
+		set_local_variable = { name = mnt_wealth_current_capital_flow value = local_var:mnt_wealth_target_capital_flow }
+	}
+
+	add_to_variable_map = {
+		name = mnt_wealth_estate_current_capital_flow
+		key = local_var:mnt_wealth_estate_key
+		value = local_var:mnt_wealth_current_capital_flow
+	}
+}
+
+mnt_wealth_capital_flow_add_charge_to_running_total = {
+	# Adds the gold invested or seized at this charge, per million national raw power, to the estate's running total.
+	# Each location credits its raw power times the change in this total since its last update. The per-million scale
+	# keeps the digits that five decimals would round away.
+	set_local_variable = { name = mnt_wealth_national_raw_power value = mnt_wealth_get_national_raw_power }
+
+	if = {
+		limit = { local_var:mnt_wealth_charge_capital_flow != 0 local_var:mnt_wealth_national_raw_power > 0 }
+		set_local_variable = {
+			name = mnt_wealth_capital_flow_running_total
+			value = {
+				value = mnt_wealth_get_capital_flow_running_total
+				add = {
+					value = local_var:mnt_wealth_charge_capital_flow
+					multiply = mnt_wealth_capital_flow_raw_power_scale
+					divide = local_var:mnt_wealth_national_raw_power
+				}
+			}
+		}
+
+		add_to_variable_map = {
+			name = mnt_wealth_capital_flow_per_million_raw_power
+			key = local_var:mnt_wealth_estate_key
+			value = local_var:mnt_wealth_capital_flow_running_total
+		}
+	}
+}
+
+mnt_wealth_capital_flow_record_display_tiers = {
+	# Moves last month's investment or seizure to the two-months-ago tier and records this charge as last month's.
+	if = {
+		limit = {
+			has_variable_map = mnt_wealth_estate_capital_flow_charged_last_month
+			is_key_in_variable_map = { name = mnt_wealth_estate_capital_flow_charged_last_month target = local_var:mnt_wealth_estate_key }
+		}
+		add_to_variable_map = {
+			name = mnt_wealth_estate_capital_flow_charged_two_months_ago
+			key = local_var:mnt_wealth_estate_key
+			value = "variable_map(mnt_wealth_estate_capital_flow_charged_last_month|local_var:mnt_wealth_estate_key)"
+		}
+	}
+
+	add_to_variable_map = {
+		name = mnt_wealth_estate_capital_flow_charged_last_month
+		key = local_var:mnt_wealth_estate_key
+		value = local_var:mnt_wealth_charge_capital_flow
+	}
+}

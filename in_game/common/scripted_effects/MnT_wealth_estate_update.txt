@@ -1,0 +1,352 @@
+﻿# The yearly estate update for a location. It refreshes relative power, updates the gold, drifts estate wealth toward
+# the power split, and sets each estate's investment level, modifiers and building cap.
+
+mnt_wealth_cache_and_update_location = {
+	# Relative power first, so drift below targets the current split.
+	mnt_wealth_cache_refresh_relative_power = yes
+	# Apply stored state under the recorded rates before anything below changes them.
+	mnt_wealth_update_location = yes
+	mnt_wealth_cache_estates = yes
+	# Wages only move here and at the survey.
+	mnt_wealth_survey_set_location_wages = yes
+	set_variable = { name = mnt_wealth_reviewed_month value = global_var:mnt_schedule_months_elapsed }
+	mnt_wealth_cache_location_rates = yes
+}
+
+mnt_wealth_cache_location_with_survey = {
+	# When a survey is needed, it runs after the update, because the owed months must update at the rates they built
+	# up under. The survey then refreshes relative power and wages, so the cache does not repeat them, and the estate
+	# caches move toward the split the survey just counted. The rates are cached last, after every modifier both
+	# steps write.
+	mnt_wealth_survey_location = yes
+	mnt_wealth_cache_estates = yes
+	set_variable = { name = mnt_wealth_reviewed_month value = global_var:mnt_schedule_months_elapsed }
+	mnt_wealth_cache_location_rates = yes
+}
+
+# Relative power: each estate's weight here, which the drift targets and the wage shares use.
+
+mnt_wealth_cache_refresh_relative_power = {
+	# Iterates the raw power keys, not estates: estates are not active during on_game_start, the raw power map is.
+	save_temporary_scope_as = mnt_wealth_cache_location
+	clear_variable_map = mnt_wealth_cached_local_relative_estate_power
+	# The weights must sum to one over the estates present, because the drift targets and the wage shares are the
+	# pool times these weights. The engine's relative power is normalized over the estates present. When it reads
+	# zero for all of them, each estate's share of the raw power here replaces it.
+	set_local_variable = { name = mnt_wealth_relative_power_sum value = 0 }
+
+	every_key_in_variable_map = {
+		variable = mnt_estate_raw_power
+		save_temporary_scope_as = mnt_wealth_relative_power_key
+
+		scope:mnt_wealth_cache_location = {
+			change_local_variable = {
+				name = mnt_wealth_relative_power_sum
+				add = { value = "local_relative_estate_power(scope:mnt_wealth_relative_power_key)" min = 0 }
+			}
+		}
+	}
+	every_key_in_variable_map = {
+		variable = mnt_estate_raw_power
+		save_temporary_scope_as = mnt_wealth_relative_power_key
+
+		scope:mnt_wealth_cache_location = {
+			set_local_variable = { name = mnt_wealth_estate_key value = scope:mnt_wealth_relative_power_key }
+			mnt_wealth_cache_set_estate_relative_power = yes
+		}
+	}
+}
+
+mnt_wealth_cache_set_estate_relative_power = {
+	# One estate's weight, given local_var:mnt_wealth_relative_power_sum from the caller's first pass.
+	if = {
+		limit = { local_var:mnt_wealth_relative_power_sum > 0 }
+		set_local_variable = {
+			name = mnt_wealth_estate_relative_power
+			value = {
+				value = "local_relative_estate_power(local_var:mnt_wealth_estate_key)"
+				min = 0
+				divide = local_var:mnt_wealth_relative_power_sum
+			}
+		}
+	}
+	else_if = {
+		limit = { var:mnt_wealth_local_raw_power_total > 0 }
+		set_local_variable = {
+			name = mnt_wealth_estate_relative_power
+			value = { value = mnt_wealth_get_estate_raw_power divide = var:mnt_wealth_local_raw_power_total }
+		}
+	}
+	else = {
+		set_local_variable = { name = mnt_wealth_estate_relative_power value = 0 }
+	}
+
+	add_to_variable_map = {
+		name = mnt_wealth_cached_local_relative_estate_power
+		key = local_var:mnt_wealth_estate_key
+		value = local_var:mnt_wealth_estate_relative_power
+	}
+}
+
+# The estate pass.
+
+mnt_wealth_cache_estates = {
+	# Drift and level for every estate here. Drift is tuned per year, so it scales by the years since the last cache.
+	set_local_variable = {
+		name = mnt_wealth_drift_age_factor
+		value = {
+			value = global_var:mnt_schedule_months_elapsed
+			subtract = var:mnt_wealth_reviewed_month
+			divide = 12
+		}
+	}
+	set_local_variable = { name = mnt_wealth_drift_running_total value = 0 }
+	mnt_wealth_for_each_estate_in_power_cache = { EFFECT = mnt_wealth_cache_estate }
+	change_variable = { name = mnt_wealth_pool add = local_var:mnt_wealth_drift_running_total }
+}
+
+mnt_wealth_cache_estate = {
+	# One estate's cache. Drift moves estate wealth only, so the level reads the same invested wealth before or after
+	# it.
+	mnt_wealth_cache_drift_estate_wealth = yes
+	mnt_wealth_run_effect_with_estate_name = { EFFECT = mnt_wealth_cache_recompute_estate_investment_level }
+	# After the level, so the plan sees this year's building cap and reserve.
+	mnt_wealth_plan_estate_building_by_key = yes
+}
+
+mnt_wealth_cache_drift_estate_wealth = {
+	set_local_variable = { name = mnt_wealth_current_wealth value = mnt_wealth_get_estate_wealth }
+
+	# The target wealth is the pool times relative power. An estate with no power drifts to zero.
+	set_local_variable = {
+		name = mnt_wealth_drifted_wealth
+		value = {
+			value = local_var:mnt_wealth_current_wealth
+			add = {
+				value = var:mnt_wealth_pool
+				multiply = mnt_wealth_get_relative_power
+				subtract = local_var:mnt_wealth_current_wealth
+				multiply = mnt_wealth_local_wealth_share_trend_rate
+				multiply = local_var:mnt_wealth_drift_age_factor
+			}
+		}
+	}
+
+	add_to_variable_map = {
+		name = mnt_wealth_estate_wealth
+		key = local_var:mnt_wealth_estate_key
+		value = local_var:mnt_wealth_drifted_wealth
+	}
+
+	# Track the net change so the caller can adjust the pool.
+	change_local_variable = {
+		name = mnt_wealth_drift_running_total
+		add = { value = local_var:mnt_wealth_drifted_wealth subtract = local_var:mnt_wealth_current_wealth }
+	}
+}
+
+# This part turns invested wealth into investment levels, their modifiers and the building cap.
+
+mnt_wealth_cache_recompute_estate_investment_level = {
+	# Call: mnt_wealth_cache_recompute_estate_investment_level = { ESTATE = nobles|clergy|burghers|peasants|... }
+	# Each investment level needs more invested wealth than the last, on a cubic curve. Negative invested wealth is
+	# debt and gives neglect on the same curve. Each investment level allows one more estate building level here, on a
+	# base of 1. Neglect never lowers the base. Looting also calls this, because it writes invested wealth directly.
+	set_local_variable = { name = mnt_wealth_invested_wealth_here value = mnt_wealth_get_invested_wealth }
+
+	if = {
+		limit = { local_var:mnt_wealth_invested_wealth_here < 0 }
+		mnt_wealth_cache_set_estate_investment_level = {
+			ESTATE = $ESTATE$
+			APPLIED = neglect
+			REMOVED = investment
+			OPERATOR = subtract
+		}
+	}
+	else = {
+		mnt_wealth_cache_set_estate_investment_level = {
+			ESTATE = $ESTATE$
+			APPLIED = investment
+			REMOVED = neglect
+			OPERATOR = add
+		}
+	}
+}
+
+mnt_wealth_cache_set_estate_investment_level = {
+	# Call: mnt_wealth_cache_set_estate_investment_level = { ESTATE = <name> APPLIED = investment|neglect
+	#       REMOVED = neglect|investment OPERATOR = add|subtract }
+	# Applies the APPLIED modifier at the whole level and sets the building cap. OPERATOR is add for investment and
+	# subtract for debt, so debt keeps the cap at 1.
+	# The whole investment level is the level that the size of mnt_wealth_invested_wealth_here buys.
+	save_temporary_scope_value_as = {
+		name = mnt_wealth_level_invested_wealth_size
+		value = { value = local_var:mnt_wealth_invested_wealth_here abs = yes }
+	}
+	set_local_variable = { name = mnt_wealth_whole_investment_level value = mnt_wealth_whole_investment_level_bought }
+
+	if = {
+		limit = { local_var:mnt_wealth_whole_investment_level = 0 }
+		mnt_wealth_cache_remove_estate_investment_modifiers = { ESTATE = $ESTATE$ }
+		set_variable = { name = mnt_wealth_building_cap_$ESTATE$ value = 1 }
+	}
+	else = {
+		mnt_wealth_remove_sized_modifier = { MODIFIER = mnt_wealth_$REMOVED$_$ESTATE$ }
+
+		mnt_wealth_apply_sized_modifier = {
+			MODIFIER = mnt_wealth_$APPLIED$_$ESTATE$
+			SIZE = local_var:mnt_wealth_whole_investment_level
+		}
+
+		set_variable = {
+			name = mnt_wealth_building_cap_$ESTATE$
+			value = {
+				value = 1
+				$OPERATOR$ = local_var:mnt_wealth_whole_investment_level
+				min = 1
+			}
+		}
+	}
+}
+
+mnt_wealth_cache_remove_estate_investment_modifiers = {
+	# Call: mnt_wealth_cache_remove_estate_investment_modifiers = { ESTATE = nobles|clergy|burghers|peasants|... }
+	mnt_wealth_remove_sized_modifier = { MODIFIER = mnt_wealth_investment_$ESTATE$ }
+	mnt_wealth_remove_sized_modifier = { MODIFIER = mnt_wealth_neglect_$ESTATE$ }
+}
+
+# The building plan. Each estate keeps one planned building here, picked at random from the buildings with its estate
+# tag that the location allows. The estate starts it when its building budget covers the base price with the increase
+# for the levels already here. It pays from its wealth here. Each building's location_potential holds the income gate. The buildings are forbidden for estates, so vanilla does not start them.
+
+mnt_wealth_plan_estate_building_by_key = {
+	# Only these estates have tagged buildings and a building budget. Dhimmi, tribes and cossacks only clear rubble.
+	switch = {
+		trigger = local_var:mnt_wealth_estate_key
+		estate_type:nobles_estate   = { mnt_wealth_plan_estate_building = { ESTATE = nobles } }
+		estate_type:clergy_estate   = { mnt_wealth_plan_estate_building = { ESTATE = clergy } }
+		estate_type:burghers_estate = { mnt_wealth_plan_estate_building = { ESTATE = burghers } }
+		estate_type:peasants_estate = { mnt_wealth_plan_estate_building = { ESTATE = peasants } }
+		estate_type:dhimmi_estate   = { mnt_wealth_plan_estate_building = { ESTATE = dhimmi } }
+		estate_type:tribes_estate   = { mnt_wealth_plan_estate_building = { ESTATE = tribes } }
+		estate_type:cossacks_estate = { mnt_wealth_plan_estate_building = { ESTATE = cossacks } }
+	}
+}
+
+mnt_wealth_plan_estate_building = {
+	# Call: mnt_wealth_plan_estate_building = { ESTATE = nobles|clergy|burghers|peasants }
+	save_temporary_scope_as = mnt_wealth_planning_location
+
+	# Drop a plan the location or the owner no longer allows, such as a building that reached its cap.
+	if = {
+		limit = {
+			has_variable = mnt_wealth_planned_building_$ESTATE$
+			var:mnt_wealth_planned_building_$ESTATE$ = { save_temporary_scope_as = mnt_wealth_building_candidate }
+			OR = {
+				NOT = { can_build_building = scope:mnt_wealth_building_candidate }
+				NOT = { mnt_location_can_add_building_level = { TYPE = scope:mnt_wealth_building_candidate } }
+				owner = { NOT = { can_build_building = scope:mnt_wealth_building_candidate } }
+			}
+		}
+		remove_variable = mnt_wealth_planned_building_$ESTATE$
+	}
+
+	if = {
+		limit = { NOT = { has_variable = mnt_wealth_planned_building_$ESTATE$ } }
+		random_building_type = {
+			limit = {
+				has_tag = mnt_wealth_$ESTATE$_estate_construction_allowed
+				save_temporary_scope_as = mnt_wealth_building_candidate
+				scope:mnt_wealth_planning_location = {
+					can_build_building = scope:mnt_wealth_building_candidate
+					mnt_location_can_add_building_level = { TYPE = scope:mnt_wealth_building_candidate }
+				}
+				scope:mnt_wealth_planning_location.owner = { can_build_building = scope:mnt_wealth_building_candidate }
+			}
+			weight = {
+				base = 0
+				modifier = { add = mnt_wealth_building_pick_weight }
+			}
+			scope:mnt_wealth_planning_location = {
+				set_variable = { name = mnt_wealth_planned_building_$ESTATE$ value = prev }
+			}
+		}
+		if = {
+			limit = { NOT = { has_variable = mnt_wealth_planned_building_$ESTATE$ } }
+		}
+	}
+
+	if = {
+		limit = { has_variable = mnt_wealth_planned_building_$ESTATE$ }
+		var:mnt_wealth_planned_building_$ESTATE$ = { save_temporary_scope_as = mnt_wealth_building_candidate }
+		set_local_variable = { name = mnt_wealth_planned_building_levels value = 0 }
+		every_buildings_in_location = {
+			limit = { building_type = scope:mnt_wealth_building_candidate }
+			set_local_variable = {
+				name = mnt_wealth_planned_building_levels
+				value = { value = building_level add = building_levels_under_construction }
+			}
+		}
+		set_local_variable = {
+			name = mnt_wealth_planned_building_price_factor
+			value = {
+				value = local_var:mnt_wealth_planned_building_levels
+				multiply = mnt_wealth_estate_building_cost_increase_per_level
+				add = 1
+			}
+		}
+		set_local_variable = {
+			name = mnt_wealth_planned_building_price
+			value = scope:mnt_wealth_building_candidate.building_base_cost_in_gold
+		}
+		set_local_variable = {
+			name = mnt_wealth_planned_building_cost
+			value = { value = local_var:mnt_wealth_planned_building_price multiply = local_var:mnt_wealth_planned_building_price_factor }
+		}
+		# The engine charges the modified price, so the budget must cover a margin above the base cost.
+		set_local_variable = {
+			name = mnt_wealth_planned_building_required_budget
+			value = { value = local_var:mnt_wealth_planned_building_cost multiply = mnt_wealth_estate_building_budget_price_multiple }
+		}
+		if = {
+			limit = { mnt_wealth_$ESTATE$_building_budget >= local_var:mnt_wealth_planned_building_required_budget }
+			mnt_wealth_start_estate_construction = { ESTATE = $ESTATE$ }
+			remove_variable = mnt_wealth_planned_building_$ESTATE$
+		}
+	}
+}
+
+# The cached rates.
+
+mnt_wealth_cache_location_rates = {
+	# Caches the rates that the update (MnT_wealth_update.txt) and the display read until the next cache. The cache,
+	# the survey and setup run it after their update.
+	clear_variable_map = mnt_wealth_cached_estate_investment_rate
+	mnt_wealth_for_each_estate_in_power_cache = { EFFECT = mnt_wealth_cache_estate_investment_rate }
+	mnt_epbm_price_location_estate_buildings = yes
+	mnt_wealth_map_mode_cache_values = yes
+}
+
+mnt_wealth_cache_estate_investment_rate = {
+	# Caches this estate's investment rate. Only estates with a rate above 0 get an entry, and a missing entry reads
+	# as 0.
+	mnt_wealth_run_effect_with_estate_name = { EFFECT = mnt_wealth_cache_estate_investment_rate_by_name }
+}
+
+mnt_wealth_cache_estate_investment_rate_by_name = {
+	# Call: mnt_wealth_cache_estate_investment_rate_by_name = { ESTATE = nobles|clergy|burghers|peasants|... }
+	if = {
+		limit = { modifier:mnt_wealth_local_$ESTATE$_investment_rate > 0 }
+
+		set_local_variable = {
+			name = mnt_wealth_estate_investment_rate
+			value = modifier:mnt_wealth_local_$ESTATE$_investment_rate
+		}
+
+		add_to_variable_map = {
+			name = mnt_wealth_cached_estate_investment_rate
+			key = local_var:mnt_wealth_estate_key
+			value = local_var:mnt_wealth_estate_investment_rate
+		}
+	}
+}

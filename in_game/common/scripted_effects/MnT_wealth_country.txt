@@ -1,0 +1,227 @@
+﻿# Wealth accounts when a country forms, is annexed or fights a civil war, and when a location changes owner.
+# The on_actions in mnt_wealth_economy_on_actions.txt call these effects.
+
+# The on_action entry points for country formation, annexation, civil wars and owner changes.
+
+mnt_wealth_clear_annexed_country_target = {
+	# Root = country.
+	scope:target ?= { mnt_wealth_clear_country_totals = yes }
+}
+
+mnt_wealth_clear_country_totals = {
+	# Country variables outlive the tag, so they need to be cleared or a tag that comes back has stale totals. A tag
+	# can die without annexation, so formation clears them too. The running total stays, because the locations'
+	# baselines are recorded against it.
+	clear_variable_map = mnt_wealth_national_estate_raw_power
+	clear_variable_map = mnt_wealth_estate_target_capital_flow
+	clear_variable_map = mnt_wealth_estate_current_capital_flow
+	clear_variable_map = mnt_wealth_estate_seizure_demand
+	# A stale last charge month would charge a tag that comes back for every month since.
+	remove_variable = mnt_wealth_last_charge_month
+	remove_variable = mnt_wealth_next_charge_month
+}
+
+mnt_wealth_update_civil_war_winner = {
+	# Root = the civil war winner. Updates it before the swap and rebuilds its national raw power.
+	scope:winner ?= { mnt_wealth_update_civil_war_winner_before_swap = yes }
+	mnt_wealth_rebuild_national_estate_raw_power_once_today = yes
+	trigger_event_silently = { id = mnt_wealth_economy.31 days = 1 }
+}
+
+mnt_wealth_update_civil_war_winner_from_loser = {
+	# Root = the original country, which lost. Every step runs on scope:winner, the rebel country.
+	scope:winner ?= { mnt_wealth_update_civil_war_winner_before_swap = yes }
+	scope:winner ?= {
+		mnt_wealth_rebuild_national_estate_raw_power_once_today = yes
+		trigger_event_silently = { id = mnt_wealth_economy.31 days = 1 }
+	}
+}
+
+mnt_wealth_handle_location_owner_change = {
+	# Root = location. Moves the wealth accounts to the new owner, then puts the location on the new owner's schedule.
+	mnt_wealth_transfer_location_between_owners = yes
+
+	if = { limit = { has_owner = no } mnt_schedule_leave = yes }
+	# A location outside the schedule is new land.
+	else_if = {
+		limit = { NOT = { has_variable = mnt_schedule_bucket } }
+		mnt_wealth_initialize_colonized_location = yes
+	}
+	else = {
+		# Existing land. The transfer already updated it under the old owner and moved its raw power, so the accounts
+		# balance. The estate survey under the new owner waits one day for the new owner's estate data
+		# (mnt_wealth_economy.32). Gross output and the cache keep the location's own schedule.
+		set_variable = mnt_wealth_transfer_survey_pending
+	}
+}
+
+mnt_wealth_initialize_country = {
+	# Sets up the totals that mnt_wealth_clear_country_totals clears.
+	mnt_wealth_clear_country_totals = yes
+	mnt_wealth_rebuild_national_estate_raw_power = yes
+	mnt_wealth_capital_flow_set_estate_targets = yes
+	# Spreads the AI countries' yearly decisions over the 12 months. Each new country takes the next slot.
+	if = {
+		limit = { is_ai = yes }
+
+		set_variable = {
+			name = mnt_wealth_next_target_capital_flow_month
+			value = {
+				value = global_var:mnt_wealth_country_slot_counter
+				modulo = 12
+				add = 1
+				add = global_var:mnt_schedule_months_elapsed
+			}
+		}
+
+		change_global_variable = { name = mnt_wealth_country_slot_counter add = 1 }
+	}
+}
+
+# Civil wars. These run on the resolution day and the day after.
+
+mnt_wealth_update_civil_war_winner_before_swap = {
+	# Runs on the winner of a civil war, before the engine swaps the two countries. The winner gets the loser's
+	# variable maps whichever side wins. This updates every location against the winner's running total while the
+	# total can still be read. mnt_wealth_economy.33 resets the baselines the next day. Several hooks call this, so a
+	# one-day variable makes it run only once.
+	if = {
+		limit = { NOT = { has_variable = mnt_wealth_updated_before_swap } }
+
+		set_variable = {
+			name = mnt_wealth_updated_before_swap
+			value = yes
+			days = 1
+		}
+
+		every_owned_location = { mnt_wealth_update_location = yes }
+
+		trigger_event_silently = { id = mnt_wealth_economy.33 days = 1 }
+	}
+}
+
+mnt_wealth_reset_capital_flow_baselines_after_swap = {
+	# The day after a civil war ends, this resets every location's estate capital flow baseline to the running total
+	# the swap left. Every location was updated before the swap, and no estate has invested or seized gold since.
+	every_owned_location = { mnt_wealth_update_record_capital_flow_baseline = { COUNTRY = owner } }
+}
+
+# The national raw power map. A civil war leaves it wrong, so these rebuild it from every location.
+
+mnt_wealth_rebuild_national_estate_raw_power_once_today = {
+	# Every civil war hook fires on the resolution day, and each one rebuilds. This guard allows one rebuild per day.
+	# The day-after event rebuilds again and does not use this guard.
+	if = {
+		limit = { NOT = { has_variable = mnt_wealth_raw_power_rebuilt_today } }
+
+		set_variable = {
+			name = mnt_wealth_raw_power_rebuilt_today
+			value = yes
+			days = 1
+		}
+
+		mnt_wealth_rebuild_national_estate_raw_power = yes
+	}
+}
+
+mnt_wealth_rebuild_national_estate_raw_power = {
+	# After a rebuild, the map is wrong until the engine's own reset and the next-day recount have run. The variable
+	# expires on its own, and the charge invests and seizes no gold while it exists.
+	set_variable = {
+		name = mnt_wealth_raw_power_rebuilding
+		value = yes
+		days = 2
+	}
+
+	clear_variable_map = mnt_wealth_national_estate_raw_power
+	save_temporary_scope_as = mnt_wealth_raw_power_country
+	every_owned_location = { mnt_wealth_apply_national_estate_raw_power = { ADD_OR_SUBTRACT = add } }
+}
+
+mnt_wealth_apply_national_estate_raw_power = {
+	# Call: mnt_wealth_apply_national_estate_raw_power = { ADD_OR_SUBTRACT = add|subtract }
+	# The caller saves the country to change as scope:mnt_wealth_raw_power_country: the old owner, the new owner, or
+	# the country that rebuilds.
+	save_temporary_scope_as = mnt_wealth_raw_power_location
+
+	every_key_in_variable_map = {
+		variable = mnt_estate_raw_power
+		save_temporary_scope_as = mnt_wealth_raw_power_key
+
+		scope:mnt_wealth_raw_power_country = {
+			mnt_wealth_add_country_estate_map_keys = { KEY = scope:mnt_wealth_raw_power_key }
+
+			set_local_variable = {
+				name = mnt_wealth_raw_power_running
+				value = {
+					value = "variable_map(mnt_wealth_national_estate_raw_power|scope:mnt_wealth_raw_power_key)"
+					$ADD_OR_SUBTRACT$ = "scope:mnt_wealth_raw_power_location.variable_map(mnt_estate_raw_power|scope:mnt_wealth_raw_power_key)"
+				}
+			}
+
+			add_to_variable_map = {
+				name = mnt_wealth_national_estate_raw_power
+				key = scope:mnt_wealth_raw_power_key
+				value = local_var:mnt_wealth_raw_power_running
+			}
+		}
+	}
+}
+
+# Owner changes. mnt_wealth_handle_location_owner_change runs these steps.
+
+mnt_wealth_transfer_location_between_owners = {
+	# Updates the location under the old owner, then moves its raw power and its estate capital flow to the new owner.
+	# New land: zero the variable set before adding to the new owner.
+	if = {
+		limit = { NOT = { exists = scope:loser } }
+		mnt_wealth_zero_location = yes
+	}
+
+	# Existing land: updates the owed months under the previous owner first, so investment and seizure count as
+	# income over that period.
+	else = {
+		scope:loser = { save_temporary_scope_as = mnt_wealth_previous_owner }
+		mnt_wealth_update_location = yes
+
+		scope:loser = { save_temporary_scope_as = mnt_wealth_raw_power_country }
+		mnt_wealth_apply_national_estate_raw_power = { ADD_OR_SUBTRACT = subtract }
+
+		# Applies any investment or seizure the update missed, such as this month's charge when the location was
+		# already up to date.
+		save_temporary_scope_as = mnt_wealth_capital_flow_update_location
+
+		every_key_in_variable_map = {
+			variable = mnt_estate_raw_power
+			save_temporary_scope_as = mnt_wealth_capital_flow_update_key
+
+			scope:mnt_wealth_capital_flow_update_location = {
+				set_local_variable = { name = mnt_wealth_estate_key value = scope:mnt_wealth_capital_flow_update_key }
+				mnt_wealth_update_compute_location_share_of_capital_flow = { COUNTRY = scope:loser }
+				mnt_wealth_update_apply_estate_lump_amount = yes
+				mnt_wealth_change_estate_wealth = { AMOUNT = local_var:mnt_wealth_estate_wealth_change }
+			}
+		}
+	}
+
+	if = {
+		limit = { exists = scope:winner }
+		scope:winner = { save_temporary_scope_as = mnt_wealth_raw_power_country }
+		mnt_wealth_apply_national_estate_raw_power = { ADD_OR_SUBTRACT = add }
+	}
+
+	# The running total restarts under the new owner.
+	mnt_wealth_update_record_capital_flow_baseline = { COUNTRY = scope:winner }
+}
+
+mnt_wealth_initialize_colonized_location = {
+	# A location new to the schedule, such as a new colony. Its wealth pool starts at 0.
+	# The last update month starts now, before the survey, so its update has no owed months to apply.
+	mnt_wealth_update_record_month = yes
+	# The survey counts the estates into the owner's national raw power.
+	mnt_wealth_survey_location = yes
+	set_variable = { name = mnt_wealth_reviewed_month    value = global_var:mnt_schedule_months_elapsed }
+	mnt_wealth_cache_location_rates = yes
+	mnt_wealth_update_record_capital_flow_baseline = { COUNTRY = owner }
+	mnt_schedule_join = yes
+}
