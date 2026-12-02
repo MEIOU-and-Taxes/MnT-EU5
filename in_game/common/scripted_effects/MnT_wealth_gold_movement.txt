@@ -5,7 +5,6 @@ mnt_wealth_add_location_wealth = {
 	# Call: mnt_wealth_add_location_wealth = { AMOUNT = <gold> }
 	set_local_variable = { name = mnt_wealth_add_amount value = { value = $AMOUNT$ min = 0 } }
 
-	# Pool has wealth: scale each estate's share up proportionally.
 	if = {
 		limit = { var:mnt_wealth_pool > 0 }
 
@@ -77,7 +76,6 @@ mnt_wealth_remove_location_wealth = {
 		}
 	}
 
-	# Scale each estate's share down proportionally.
 	if = {
 		limit = { local_var:mnt_wealth_removed_total > 0 }
 
@@ -155,7 +153,7 @@ mnt_wealth_repay_estate_debt_from_wealth = {
 	# Moves estate wealth held here into negative invested wealth, up to the debt. Drift, the survey and
 	# mnt_wealth_change_estate_wealth call it, so wealth does not wait next to debt. Reads local_var:mnt_wealth_estate_key.
 	if = {
-		limit = { mnt_wealth_get_estate_wealth > 0 mnt_wealth_get_invested_wealth < 0 }
+		limit = { mnt_wealth_get_invested_wealth < 0 mnt_wealth_get_estate_wealth > 0 }
 		set_local_variable = {
 			name = mnt_wealth_debt_repaid_from_wealth
 			value = { value = mnt_wealth_get_invested_wealth multiply = -1 max = mnt_wealth_get_estate_wealth }
@@ -174,50 +172,62 @@ mnt_wealth_repay_estate_debt_from_wealth = {
 	}
 }
 
-# Estate construction. construct_estate_building charges the estate's national gold the price with its modifiers, which
-# script cannot read. The estate moves the base price there from its wealth here first, so the charge does not stop at
-# 0, and then gets back what the construction did not use. The estate also pays the increase for the levels already
-# here. A cancelled level is not refunded.
+# Estate construction. The estate deposits its building budget into its national estate gold, runs
+# construct_estate_building and takes back the rest. Its wealth here pays the measured charge times the level factor.
+# The engine charges estates no increase per level.
 
 mnt_wealth_start_estate_construction = {
-	# Call: mnt_wealth_start_estate_construction = { ESTATE = nobles|clergy|burghers|peasants }
-	# Reads var:mnt_wealth_planned_building_$ESTATE$, local_var:mnt_wealth_planned_building_price (the base price) and
-	# local_var:mnt_wealth_planned_building_price_factor.
-	save_temporary_scope_as = mnt_wealth_construction_location
+	# Call: mnt_wealth_start_estate_construction = { ESTATE = nobles|clergy|burghers|peasants|... }
+	# Reads the planned building in scope:mnt_wealth_building_candidate, scope:mnt_wealth_planning_location and
+	# local_var:mnt_wealth_estate_key.
+	scope:mnt_wealth_building_candidate = {
+		set_local_variable = { name = mnt_wealth_planned_building_price value = mnt_wealth_estate_building_price }
+	}
+	# Before the start, which adds a level under construction.
+	set_local_variable = { name = mnt_wealth_planned_building_price_factor value = mnt_wealth_estate_building_level_factor }
+	set_local_variable = { name = mnt_wealth_construction_deposit value = mnt_wealth_estate_building_budget }
 	owner = {
-		every_estate = {
-			limit = { estate_type = estate_type:$ESTATE$_estate }
-			set_local_variable = { name = mnt_wealth_estate_gold_before value = estate_gold }
-		}
-		add_gold_to_estate = { estate_type = estate_type:$ESTATE$_estate value = local_var:mnt_wealth_planned_building_price }
+		"estate(local_var:mnt_wealth_estate_key)" = { save_temporary_scope_as = mnt_wealth_construction_estate }
+		set_local_variable = { name = mnt_wealth_estate_gold_before value = scope:mnt_wealth_construction_estate.estate_gold }
+		add_gold_to_estate = { estate_type = estate_type:$ESTATE$_estate value = local_var:mnt_wealth_construction_deposit }
 	}
 	construct_estate_building = {
-		building_type = var:mnt_wealth_planned_building_$ESTATE$
+		building_type = scope:mnt_wealth_building_candidate
 		estate_type = estate_type:$ESTATE$_estate
 	}
-	owner = {
-		every_estate = {
-			limit = { estate_type = estate_type:$ESTATE$_estate }
-			set_local_variable = {
-				name = mnt_wealth_construction_price
-				value = {
-					value = local_var:mnt_wealth_estate_gold_before
-					add = local_var:mnt_wealth_planned_building_price
-					subtract = estate_gold
-				}
-			}
-		}
-		# The national estate gold ends where it started.
-		set_local_variable = {
-			name = mnt_wealth_construction_price_left
-			value = { value = local_var:mnt_wealth_planned_building_price subtract = local_var:mnt_wealth_construction_price }
-		}
-		add_gold_to_estate = {
-			estate_type = estate_type:$ESTATE$_estate
-			value = { value = local_var:mnt_wealth_construction_price_left multiply = -1 }
+	set_local_variable = {
+		name = mnt_wealth_construction_price
+		value = {
+			value = local_var:mnt_wealth_estate_gold_before
+			add = local_var:mnt_wealth_construction_deposit
+			subtract = scope:mnt_wealth_construction_estate.estate_gold
 		}
 	}
-	set_local_variable = { name = mnt_wealth_estate_key value = estate_type:$ESTATE$_estate }
+	# The national estate gold ends where it started.
+	owner = {
+		add_gold_to_estate = {
+			estate_type = estate_type:$ESTATE$_estate
+			value = { value = local_var:mnt_wealth_estate_gold_before subtract = scope:mnt_wealth_construction_estate.estate_gold }
+		}
+	}
+	# A charge more than 1% away from the plan price means that the estimate no longer matches the engine. Causes: a
+	# copied construction demand amount, a missing price cost modifier, or a wrong mnt_price_ tag.
+	set_local_variable = {
+		name = mnt_wealth_construction_price_ratio
+		value = { value = local_var:mnt_wealth_construction_price divide = local_var:mnt_wealth_planned_building_price }
+	}
+	if = {
+		limit = {
+			local_var:mnt_wealth_construction_price > 0
+			OR = {
+				local_var:mnt_wealth_construction_price_ratio > 1.01
+				local_var:mnt_wealth_construction_price_ratio < 0.99
+			}
+		}
+		scope:mnt_wealth_building_candidate = {
+			error_log = "MNT_WEALTH_PLAN_PRICE [THIS.GetBuildingType.GetNameWithNoTooltip] in [PREV.GetLocation.GetTag]: plan price [SCOPE.GetLocalVariable('mnt_wealth_planned_building_price').GetValue|2], charge [SCOPE.GetLocalVariable('mnt_wealth_construction_price').GetValue|2]"
+		}
+	}
 	set_local_variable = {
 		name = mnt_wealth_construction_charge
 		value = {
@@ -227,4 +237,32 @@ mnt_wealth_start_estate_construction = {
 		}
 	}
 	mnt_wealth_change_estate_wealth = { AMOUNT = local_var:mnt_wealth_construction_charge }
+	# The wealth tooltips show the charges of a month in the month after it. A charge in a new month replaces the
+	# record; a charge in the recorded month adds to it.
+	set_local_variable = { name = mnt_wealth_construction_charged_month_now value = mnt_wealth_months_since_campaign_start }
+	if = {
+		limit = {
+			NAND = {
+				has_variable = mnt_wealth_construction_charged_month
+				var:mnt_wealth_construction_charged_month = local_var:mnt_wealth_construction_charged_month_now
+			}
+		}
+		clear_variable_map = mnt_wealth_estate_construction_charged
+		set_variable = { name = mnt_wealth_construction_charged_month value = local_var:mnt_wealth_construction_charged_month_now }
+	}
+	set_local_variable = {
+		name = mnt_wealth_estate_construction_charged_here
+		value = { value = local_var:mnt_wealth_construction_charge multiply = -1 }
+	}
+	if = {
+		limit = {
+			has_variable_map = mnt_wealth_estate_construction_charged
+			is_key_in_variable_map = { name = mnt_wealth_estate_construction_charged target = local_var:mnt_wealth_estate_key }
+		}
+		change_local_variable = {
+			name = mnt_wealth_estate_construction_charged_here
+			add = "variable_map(mnt_wealth_estate_construction_charged|local_var:mnt_wealth_estate_key)"
+		}
+	}
+	add_to_variable_map = { name = mnt_wealth_estate_construction_charged key = local_var:mnt_wealth_estate_key value = local_var:mnt_wealth_estate_construction_charged_here }
 }

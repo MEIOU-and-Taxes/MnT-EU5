@@ -53,7 +53,7 @@ MAX_LEVEL = 3
 # Per-good caps that replace MAX_LEVEL. Example: {"wine": 5, "salt": 2}
 MAX_LEVEL_BY_GOOD = {}
 
-# Goods whose level is doubled (the old script doubled lumber).
+# Goods whose level is doubled.
 DOUBLE_LEVEL_GOODS = ["lumber"]
 
 # Goods that should get no building at all. Example: ["fish"]
@@ -107,7 +107,7 @@ def read_text_without_comments(path):
 def read_owners(countries_setup_text):
     """Return {location: tag} for every location a country owns at start."""
     owners = {}
-    # Walk the file keeping track of which country block we are inside.
+    # Track the country block that holds the current position.
     current_tag = None
     depth = 0
     for match in re.finditer(r"(\w+)\s*=\s*\{|\{|\}", countries_setup_text):

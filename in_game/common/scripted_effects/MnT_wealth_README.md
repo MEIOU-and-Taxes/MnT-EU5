@@ -24,6 +24,8 @@ systems to interact with wealth without accidentally breaking it or needing to u
 - Wealth Drift:                 Local wealth ownership is dynamic. Estate ownership of the total local wealth pool will slowly drift towards their relative power in the     
                                 location. This was done so that doing something like empowering the peasants could have an impact on the decades/centuries of accumulated
                                 wealth disparity
+- Estate Building Plan:         Each estate saves its local wealth toward one building per location, builds it once it has saved enough, then picks the next.
+- Pick Weight:                  The pick favors goods that sell well and goods covered by a town right the owner has granted.
 
 # Code Structure
 - Schedule:                     Using the built in monthly and yearly pulses created more of a stutter than I was willing to accept. The scheduler is my solution to that.
@@ -34,6 +36,7 @@ systems to interact with wealth without accidentally breaking it or needing to u
 - Survey:                       Collect non time sensitive data, raw estate power, gross output, when the provisions system is merged this will also collect food consumption
 - Estate Update:                This handles more time sensitive data relating to the estates. It caches several modifiers so that the update system can accurately project 
                                 what 12 months of changes would look like if the relevant numbers/modifiers/rates stayed constant.
+- Estate Building Plan:         Runs once a year as part of the Estate Update.
 - (Gold) Update                 Use geometric series to project what gold flows would occur over fixed periods of time. This same math allows the gui to show month by 
                                 month data even on locations that havent been updated in a year. Necessary because 5% of local wealth per month is not simply 
                                 0.05*local_wealth*12. Local wealth is also changing over that period as that money is moved. This is why many simple triggers are cached 
@@ -42,5 +45,8 @@ systems to interact with wealth without accidentally breaking it or needing to u
                                 acceptable. To make this more robust we needed custom logic that ran efficiently.
 - Map Modes:                    Map modes read real data, not projected data unlike other gui systems. They use an elastic ceiling and logarithmic scaling so differences
                                 between extraordinarily rich and poor locations can still be read at a glance.
+- Building Tags:                The mnt_wealth_<estate>_estate_construction_allowed tag on a building type adds it to that estate's plan. mnt_output_<good> and
+                                mnt_employs_<pop type> tell the plan what it makes and who works there.
+- Display:                      Repeats the Update's math for the gui, so change both together.
 
 

@@ -112,7 +112,6 @@ mnt_wealth_cache_apply_enfranchisement = {
 		# Positive: the nobles give power to ESTATE. Negative: ESTATE gives power to the nobles.
 		if = {
 			limit = { peasant_enfranchisment > mnt_wealth_enfranchisement_neutral }
-			# The peasants and the dhimmi split one noble loss by their power.
 			set_local_variable = {
 				name = mnt_wealth_enfranchisement_transfer
 				value = {
@@ -175,6 +174,9 @@ mnt_wealth_cache_estates = {
 	}
 	set_local_variable = { name = mnt_wealth_drift_running_total value = 0 }
 	set_local_variable = { name = mnt_wealth_drift_pool value = var:mnt_wealth_pool }
+	# The estates of one location share one count of its industry maps and of its free workers.
+	remove_local_variable = mnt_wealth_plan_industries_counted
+	remove_local_variable = mnt_wealth_plan_free_peasants
 	mnt_wealth_for_each_estate_in_power_cache = { EFFECT = mnt_wealth_cache_estate }
 	change_variable = { name = mnt_wealth_pool add = local_var:mnt_wealth_drift_running_total }
 }
@@ -182,9 +184,7 @@ mnt_wealth_cache_estates = {
 mnt_wealth_cache_estate = {
 	# One estate's cache. Drift can repay debt, so it runs before the level reads invested wealth.
 	mnt_wealth_cache_drift_estate_wealth = yes
-	mnt_wealth_run_effect_with_estate_name = { EFFECT = mnt_wealth_cache_recompute_estate_investment_level }
-	# After the level, so the plan sees this year's building cap and reserve.
-	mnt_wealth_plan_estate_building_by_key = yes
+	mnt_wealth_run_effect_with_estate_name = { EFFECT = mnt_wealth_cache_estate_level_and_plan }
 }
 
 mnt_wealth_cache_drift_estate_wealth = {
@@ -220,6 +220,13 @@ mnt_wealth_cache_drift_estate_wealth = {
 }
 
 # This part turns invested wealth into investment levels, their modifiers and the building cap.
+
+mnt_wealth_cache_estate_level_and_plan = {
+	# Call: mnt_wealth_cache_estate_level_and_plan = { ESTATE = nobles|clergy|burghers|peasants|... }
+	mnt_wealth_cache_recompute_estate_investment_level = { ESTATE = $ESTATE$ }
+	# After the level, so the plan sees this year's building cap and reserve.
+	mnt_wealth_plan_estate_building = { ESTATE = $ESTATE$ }
+}
 
 mnt_wealth_cache_recompute_estate_investment_level = {
 	# Call: mnt_wealth_cache_recompute_estate_investment_level = { ESTATE = nobles|clergy|burghers|peasants|... }
@@ -289,181 +296,682 @@ mnt_wealth_cache_remove_estate_investment_modifiers = {
 	mnt_wealth_remove_sized_modifier = { MODIFIER = mnt_wealth_neglect_$ESTATE$ }
 }
 
-# The building plan. Each estate keeps one planned building here, picked at random from the buildings with its estate
-# tag that the location allows. The estate starts it when its building budget covers the base price with the increase
-# for the levels already here. It pays from its wealth here.
-
-mnt_wealth_plan_estate_building_by_key = {
-	# Only these estates have tagged buildings and a building budget.
-	set_local_variable = { name = mnt_wealth_plan_income_gate_passed value = 1 }
-	switch = {
-		trigger = local_var:mnt_wealth_estate_key
-		estate_type:nobles_estate = {
-			mnt_wealth_plan_check_income_gate = { ESTATE = nobles }
-			mnt_wealth_plan_estate_building = { ESTATE = nobles }
-		}
-		estate_type:clergy_estate = {
-			mnt_wealth_plan_check_income_gate = { ESTATE = clergy }
-			mnt_wealth_plan_estate_building = { ESTATE = clergy }
-		}
-		estate_type:burghers_estate = {
-			mnt_wealth_plan_check_income_gate = { ESTATE = burghers }
-			mnt_wealth_plan_estate_building = { ESTATE = burghers }
-		}
-		estate_type:peasants_estate = {
-			mnt_wealth_plan_check_income_gate = { ESTATE = peasants }
-			mnt_wealth_plan_estate_building = { ESTATE = peasants }
-		}
-		estate_type:dhimmi_estate   = { mnt_wealth_plan_estate_building = { ESTATE = dhimmi } }
-		estate_type:tribes_estate   = { mnt_wealth_plan_estate_building = { ESTATE = tribes } }
-		estate_type:cossacks_estate = { mnt_wealth_plan_estate_building = { ESTATE = cossacks } }
-	}
-}
-
-mnt_wealth_plan_check_income_gate = {
-	# Call: mnt_wealth_plan_check_income_gate = { ESTATE = nobles|clergy|burghers|peasants }
-	if = {
-		limit = { NOT = { mnt_wealth_estate_earns_enough_to_build = { ESTATE = $ESTATE$ } } }
-		set_local_variable = { name = mnt_wealth_plan_income_gate_passed value = 0 }
-	}
-}
+# The building plan. Each estate keeps one planned building here. The pick chooses from its tagged buildings and,
+# with the owner's permission, the location's RGO buildings. The estate starts the plan when its budget covers the
+# price. It pays from its wealth here.
 
 mnt_wealth_plan_estate_building = {
-	# Call: mnt_wealth_plan_estate_building = { ESTATE = nobles|clergy|burghers|peasants }
-	save_temporary_scope_as = mnt_wealth_planning_location
-
-	# Drop a plan the location or the owner no longer allows, such as a building that reached its cap, or a plan
-	# the estate has kept for mnt_wealth_estate_building_plan_years.
+	# Call: mnt_wealth_plan_estate_building = { ESTATE = nobles|clergy|burghers|peasants|... }
+	# The plan is the estate's entry in mnt_wealth_planned_building, keyed by local_var:mnt_wealth_estate_key. The entry
+	# expires after mnt_wealth_estate_building_plan_years. An estate that waits without a plan has an entry in
+	# mnt_wealth_building_plan_wait instead, and does nothing until it expires.
 	if = {
 		limit = {
-			has_variable = mnt_wealth_planned_building_$ESTATE$
-			var:mnt_wealth_planned_building_$ESTATE$ = { save_temporary_scope_as = mnt_wealth_building_candidate }
-			OR = {
-				NOT = { has_variable = mnt_wealth_planned_building_$ESTATE$_timer }
-				NOT = { can_build_building = scope:mnt_wealth_building_candidate }
-				NOT = { mnt_location_can_add_building_level = { TYPE = scope:mnt_wealth_building_candidate } }
-				owner = { NOT = { can_build_building = scope:mnt_wealth_building_candidate } }
+			NAND = {
+				has_variable_map = mnt_wealth_building_plan_wait
+				is_key_in_variable_map = { name = mnt_wealth_building_plan_wait target = local_var:mnt_wealth_estate_key }
 			}
 		}
-		remove_variable = mnt_wealth_planned_building_$ESTATE$
-	}
+		save_temporary_scope_as = mnt_wealth_planning_location
+		# An estate with little power in the country weighs its own estate buildings higher in every pick of this plan.
+		set_local_variable = { name = mnt_wealth_plan_estate_building_pick_weight_multiple value = 1 }
+		owner = {
+			if = {
+				limit = { "estate_power(local_var:mnt_wealth_estate_key)" < mnt_wealth_low_power_estate_threshold }
+				set_local_variable = { name = mnt_wealth_plan_estate_building_pick_weight_multiple value = mnt_wealth_low_power_estate_building_pick_weight_multiple }
+			}
+		}
 
-	set_local_variable = { name = mnt_wealth_plan_picked_now value = 0 }
-	mnt_wealth_plan_pick_estate_building = { ESTATE = $ESTATE$ }
-
-	if = {
-		limit = { has_variable = mnt_wealth_planned_building_$ESTATE$ }
-		var:mnt_wealth_planned_building_$ESTATE$ = { save_temporary_scope_as = mnt_wealth_building_candidate }
-		set_local_variable = { name = mnt_wealth_planned_building_levels value = 0 }
-		every_buildings_in_location = {
-			limit = { building_type = scope:mnt_wealth_building_candidate }
-			set_local_variable = {
-				name = mnt_wealth_planned_building_levels
-				value = { value = building_level add = building_levels_under_construction }
-			}
-		}
-		set_local_variable = {
-			name = mnt_wealth_planned_building_price_factor
-			value = {
-				value = local_var:mnt_wealth_planned_building_levels
-				multiply = mnt_wealth_estate_building_cost_increase_per_level
-				add = 1
-			}
-		}
-		set_local_variable = {
-			name = mnt_wealth_planned_building_price
-			value = scope:mnt_wealth_building_candidate.building_base_cost_in_gold
-		}
-		set_local_variable = {
-			name = mnt_wealth_planned_building_cost
-			value = { value = local_var:mnt_wealth_planned_building_price multiply = local_var:mnt_wealth_planned_building_price_factor }
-		}
-		# The engine charges the modified price, so the budget must cover a margin above the base cost.
-		set_local_variable = {
-			name = mnt_wealth_planned_building_required_budget
-			value = { value = local_var:mnt_wealth_planned_building_cost multiply = mnt_wealth_estate_building_budget_price_multiple }
-		}
+		# mnt_wealth_plan_source: 0 no plan, 1 the pick chose the plan in this cache, 2 the plan is from an earlier cache.
+		# Drop a plan the location or the owner no longer allows, such as a building at its cap. Drop a plan for a
+		# building that a newer building made obsolete. Drop a planned RGO when the owner takes away the estate's right
+		# to build RGOs. Drop a plan with no free workers here, as the pick does.
 		if = {
 			limit = {
-				local_var:mnt_wealth_plan_picked_now = 1
-				local_var:mnt_wealth_planned_building_required_budget > local_var:mnt_wealth_plan_affordable_budget
+				has_variable_map = mnt_wealth_planned_building
+				is_key_in_variable_map = { name = mnt_wealth_planned_building target = local_var:mnt_wealth_estate_key }
 			}
-			remove_variable = mnt_wealth_planned_building_$ESTATE$
-			remove_variable = mnt_wealth_planned_building_$ESTATE$_timer
+			"variable_map(mnt_wealth_planned_building|local_var:mnt_wealth_estate_key)" = { save_temporary_scope_as = mnt_wealth_building_candidate }
+			mnt_wealth_plan_count_free_workers = yes
+			if = {
+				limit = {
+					OR = {
+						scope:mnt_wealth_building_candidate = { NOT = { mnt_wealth_plan_has_free_workers = yes } }
+						NOT = { can_build_building = scope:mnt_wealth_building_candidate }
+						NOT = { mnt_location_can_add_building_level = { TYPE = scope:mnt_wealth_building_candidate } }
+						owner = { NOT = { can_build_building = scope:mnt_wealth_building_candidate } }
+						owner = { building_type_is_obsolete = scope:mnt_wealth_building_candidate }
+						AND = {
+							scope:mnt_wealth_building_candidate = { NOT = { has_tag = mnt_wealth_$ESTATE$_estate_construction_allowed } }
+							owner = { NOT = { modifier:$ESTATE$_estate_allowed_to_build_rgo = yes } }
+						}
+					}
+				}
+				remove_from_variable_map = { name = mnt_wealth_planned_building key = local_var:mnt_wealth_estate_key }
+				set_local_variable = { name = mnt_wealth_plan_source value = 0 }
+				mnt_wealth_plan_pick_estate_building = { ESTATE = $ESTATE$ }
+			}
+			else = {
+				set_local_variable = { name = mnt_wealth_plan_source value = 2 }
+			}
 		}
-		# The estate keeps saving for a gated building, but starts it only while it earns enough here.
-		else_if = {
-			limit = {
-				mnt_wealth_$ESTATE$_building_budget >= local_var:mnt_wealth_planned_building_required_budget
-				OR = {
-					local_var:mnt_wealth_plan_income_gate_passed = 1
-					scope:mnt_wealth_building_candidate = { NOT = { has_tag = mnt_wealth_income_gated_estate_building } }
+		else = {
+			set_local_variable = { name = mnt_wealth_plan_source value = 0 }
+			mnt_wealth_plan_pick_estate_building = { ESTATE = $ESTATE$ }
+		}
+
+		if = {
+			limit = { local_var:mnt_wealth_plan_source > 0 }
+			mnt_wealth_plan_price_estate_building = yes
+
+			# The estate starts 1 level per cache, plus its construction starts modifier here.
+			set_local_variable = {
+				name = mnt_wealth_plan_start_limit
+				value = { value = modifier:mnt_wealth_local_$ESTATE$_construction_starts add = 1 }
+			}
+			set_local_variable = { name = mnt_wealth_plan_starts value = 0 }
+			# The estate keeps saving for a gated building, but starts it only while it earns enough here.
+			while = {
+				limit = {
+					local_var:mnt_wealth_plan_source > 0
+					local_var:mnt_wealth_plan_starts < local_var:mnt_wealth_plan_start_limit
+					mnt_wealth_estate_building_budget >= local_var:mnt_wealth_planned_building_required_budget
+					OR = {
+						scope:mnt_wealth_building_candidate = { NOT = { has_tag = mnt_wealth_income_gated_estate_building } }
+						mnt_wealth_get_estate_monthly_net_income >= mnt_wealth_estate_building_minimum_monthly_net_income
+					}
+				}
+				mnt_wealth_start_estate_construction = { ESTATE = $ESTATE$ }
+				change_local_variable = { name = mnt_wealth_plan_starts add = 1 }
+				mnt_wealth_plan_take_started_workers = yes
+				remove_from_variable_map = { name = mnt_wealth_planned_building key = local_var:mnt_wealth_estate_key }
+				# The next plan shows at once. It starts in this loop if the budget and the limit allow it.
+				set_local_variable = { name = mnt_wealth_plan_source value = 0 }
+				mnt_wealth_plan_pick_estate_building = { ESTATE = $ESTATE$ }
+				if = {
+					limit = { local_var:mnt_wealth_plan_source = 1 }
+					mnt_wealth_plan_price_estate_building = yes
 				}
 			}
-			mnt_wealth_start_estate_construction = { ESTATE = $ESTATE$ }
-			remove_variable = mnt_wealth_planned_building_$ESTATE$
-			# The next plan shows at once. It starts at the next cache at the earliest.
-			mnt_wealth_plan_pick_estate_building = { ESTATE = $ESTATE$ }
+		}
+	}
+}
+
+mnt_wealth_plan_take_started_workers = {
+	# A started level hires nobody until it finishes. Later picks in this cache count its workers as taken, so no
+	# second level starts on the same idle pops. Each free worker count also holds the pop types before it.
+	mnt_wealth_plan_count_free_workers = yes
+	scope:mnt_wealth_building_candidate = {
+		set_local_variable = { name = mnt_wealth_plan_started_workers value = employment_size }
+		switch = {
+			trigger = has_tag
+			mnt_employs_peasants = {
+				mnt_wealth_plan_take_free_workers = { POP_TYPE = peasants }
+				mnt_wealth_plan_take_free_workers = { POP_TYPE = laborers }
+				mnt_wealth_plan_take_free_workers = { POP_TYPE = burghers }
+				mnt_wealth_plan_take_free_workers = { POP_TYPE = clergy }
+			}
+			mnt_employs_laborers = {
+				mnt_wealth_plan_take_free_workers = { POP_TYPE = laborers }
+				mnt_wealth_plan_take_free_workers = { POP_TYPE = burghers }
+				mnt_wealth_plan_take_free_workers = { POP_TYPE = clergy }
+			}
+			mnt_employs_burghers = {
+				mnt_wealth_plan_take_free_workers = { POP_TYPE = burghers }
+				mnt_wealth_plan_take_free_workers = { POP_TYPE = clergy }
+			}
+			mnt_employs_clergy = {
+				mnt_wealth_plan_take_free_workers = { POP_TYPE = clergy }
+			}
+		}
+		# A start can hire the pop types below its own, so no count may stay above the count that holds it.
+		set_local_variable = { name = mnt_wealth_plan_free_burghers value = { value = local_var:mnt_wealth_plan_free_burghers max = local_var:mnt_wealth_plan_free_clergy } }
+		set_local_variable = { name = mnt_wealth_plan_free_laborers value = { value = local_var:mnt_wealth_plan_free_laborers max = local_var:mnt_wealth_plan_free_burghers } }
+		set_local_variable = { name = mnt_wealth_plan_free_peasants value = { value = local_var:mnt_wealth_plan_free_peasants max = local_var:mnt_wealth_plan_free_laborers } }
+	}
+}
+
+mnt_wealth_plan_take_free_workers = {
+	# Call: mnt_wealth_plan_take_free_workers = { POP_TYPE = peasants|laborers|burghers|clergy }
+	set_local_variable = {
+		name = mnt_wealth_plan_free_$POP_TYPE$
+		value = {
+			value = local_var:mnt_wealth_plan_free_$POP_TYPE$
+			subtract = local_var:mnt_wealth_plan_started_workers
+			min = 0
+		}
+	}
+}
+
+mnt_wealth_plan_count_free_workers = {
+	# Location scope. Reads the free workers by pop type once per location in this cache, so the estates share them.
+	# Each pop type also counts the free workers of the pop types before it: peasants, laborers, burghers, clergy.
+	if = {
+		limit = { NOT = { has_local_variable = mnt_wealth_plan_free_peasants } }
+		set_local_variable = { name = mnt_wealth_plan_free_peasants value = mnt_location_potential_peasants }
+		set_local_variable = {
+			name = mnt_wealth_plan_free_laborers
+			value = { value = local_var:mnt_wealth_plan_free_peasants add = "unemployed_pops_of_pop_type_in_location(pop_type:laborers)" }
+		}
+		set_local_variable = {
+			name = mnt_wealth_plan_free_burghers
+			value = { value = local_var:mnt_wealth_plan_free_laborers add = "unemployed_pops_of_pop_type_in_location(pop_type:burghers)" }
+		}
+		set_local_variable = {
+			name = mnt_wealth_plan_free_clergy
+			value = { value = local_var:mnt_wealth_plan_free_burghers add = "unemployed_pops_of_pop_type_in_location(pop_type:clergy)" }
 		}
 	}
 }
 
 mnt_wealth_plan_pick_estate_building = {
-	# Picks a plan when the estate has none. Sets local_var:mnt_wealth_plan_affordable_budget and mnt_wealth_plan_picked_now.
+	# Picks a plan. The caller runs it only without a plan and without a wait, with local_var:mnt_wealth_plan_source at 0.
+	# Sets local_var:mnt_wealth_plan_affordable_budget. A kept pick sets mnt_wealth_plan_source to 1 and saves the
+	# building as scope:mnt_wealth_building_candidate.
+	# The estate plans only a building whose budget it could reach from its wealth here plus
+	# mnt_wealth_estate_building_plan_income_months of income.
+	set_local_variable = { name = mnt_wealth_plan_affordable_budget value = mnt_wealth_estate_building_plan_budget }
+	# The pick compares the base price, so it does not compute the full price for every building type. The check
+	# after the pick uses the full price.
+	set_local_variable = {
+		name = mnt_wealth_plan_affordable_base_price
+		value = { value = local_var:mnt_wealth_plan_affordable_budget divide = mnt_wealth_estate_building_budget_price_multiple }
+	}
 	if = {
-		limit = { NOT = { has_variable = mnt_wealth_planned_building_$ESTATE$ } }
-		# The estate plans only a building whose budget it could reach from its wealth here plus three years of income.
-		set_local_variable = { name = mnt_wealth_plan_affordable_budget value = 0 }
-		if = {
-			limit = {
-				has_variable_map = mnt_wealth_estate_wealth
-				is_key_in_variable_map = { name = mnt_wealth_estate_wealth target = local_var:mnt_wealth_estate_key }
-			}
-			set_local_variable = {
-				name = mnt_wealth_plan_affordable_budget
-				value = "variable_map(mnt_wealth_estate_wealth|local_var:mnt_wealth_estate_key)"
-			}
-		}
-		if = {
-			limit = {
-				has_variable_map = mnt_wealth_estate_monthly_net_income
-				is_key_in_variable_map = { name = mnt_wealth_estate_monthly_net_income target = local_var:mnt_wealth_estate_key }
-			}
-			set_local_variable = {
-				name = mnt_wealth_plan_income_over_plan_months
-				value = {
-					value = "variable_map(mnt_wealth_estate_monthly_net_income|local_var:mnt_wealth_estate_key)"
-					multiply = mnt_wealth_estate_building_plan_income_months
+		limit = { NOT = { has_global_variable = mnt_wealth_plan_building_candidates_timer } }
+		mnt_wealth_plan_cache_building_candidates = yes
+	}
+	# The pick does not choose when the estate cannot reach the lowest base price of its candidates. Without a
+	# recorded price, for example on a save from an older version, the pick chooses.
+	if = {
+		limit = {
+			OR = {
+				NOT = { has_global_variable = mnt_wealth_plan_$ESTATE$_lowest_base_price }
+				local_var:mnt_wealth_plan_affordable_base_price >= global_var:mnt_wealth_plan_$ESTATE$_lowest_base_price
+				AND = {
+					owner = { modifier:$ESTATE$_estate_allowed_to_build_rgo = yes }
+					OR = {
+						NOT = { has_global_variable = mnt_wealth_plan_all_rgo_lowest_base_price }
+						local_var:mnt_wealth_plan_affordable_base_price >= global_var:mnt_wealth_plan_all_rgo_lowest_base_price
+					}
 				}
 			}
-			change_local_variable = { name = mnt_wealth_plan_affordable_budget add = local_var:mnt_wealth_plan_income_over_plan_months }
 		}
-		# The pick compares the base price, because the level factor only raises it. The check after the pick uses the full price.
-		set_local_variable = {
-			name = mnt_wealth_plan_affordable_base_price
-			value = { value = local_var:mnt_wealth_plan_affordable_budget divide = mnt_wealth_estate_building_budget_price_multiple }
-		}
-		random_building_type = {
+		# The pick weights of production and RGO buildings read the industry maps. Only an estate with production
+		# buildings in its list or with the right to build RGOs builds the industry maps, and only the first such estate
+		# of the location in this cache.
+		if = {
 			limit = {
-				has_tag = mnt_wealth_$ESTATE$_estate_construction_allowed
-				building_base_cost_in_gold <= local_var:mnt_wealth_plan_affordable_base_price
-				save_temporary_scope_as = mnt_wealth_building_candidate
-				scope:mnt_wealth_planning_location = {
-					can_build_building = scope:mnt_wealth_building_candidate
-					mnt_location_can_add_building_level = { TYPE = scope:mnt_wealth_building_candidate }
+				OR = {
+					has_global_variable = mnt_wealth_plan_$ESTATE$_has_industry_candidates
+					owner = { modifier:$ESTATE$_estate_allowed_to_build_rgo = yes }
 				}
-				scope:mnt_wealth_planning_location.owner = { can_build_building = scope:mnt_wealth_building_candidate }
+				NOT = { has_local_variable = mnt_wealth_plan_industries_counted }
 			}
-			weight = {
-				base = 0
-				modifier = { add = mnt_wealth_building_pick_weight }
+			mnt_wealth_plan_cache_location_industries = yes
+		}
+		mnt_wealth_plan_count_free_workers = yes
+		# While the owner lets the estate build RGOs, the pick also chooses from the location's RGO buildings. Only then
+		# does the pick copy the estate's list into a local list with the RGO buildings. Both paths share one trigger,
+		# one weight and one effect.
+		if = {
+			limit = { owner = { modifier:$ESTATE$_estate_allowed_to_build_rgo = yes } }
+			clear_local_variable_list = mnt_wealth_plan_building_candidates
+			every_in_global_list = {
+				variable = mnt_wealth_plan_$ESTATE$_building_candidates
+				add_to_local_variable_list = { name = mnt_wealth_plan_building_candidates target = this }
+			}
+			if = {
+				limit = { NOT = { has_variable_list = mnt_wealth_plan_rgo_building_candidates } }
+				mnt_wealth_plan_cache_rgo_building_candidates = yes
+			}
+			every_in_list = {
+				variable = mnt_wealth_plan_rgo_building_candidates
+				add_to_local_variable_list = { name = mnt_wealth_plan_building_candidates target = this }
+			}
+			random_in_local_list = {
+				variable = mnt_wealth_plan_building_candidates
+				limit = { mnt_wealth_plan_can_choose_building = yes }
+				weight = { base = 0 modifier = { add = mnt_wealth_building_pick_weight } }
+				mnt_wealth_plan_keep_chosen_building = yes
+			}
+		}
+		else = {
+			random_in_global_list = {
+				variable = mnt_wealth_plan_$ESTATE$_building_candidates
+				limit = { mnt_wealth_plan_can_choose_building = yes }
+				weight = { base = 0 modifier = { add = mnt_wealth_building_pick_weight } }
+				mnt_wealth_plan_keep_chosen_building = yes
+			}
+		}
+	}
+	# An estate that found no building waits mnt_wealth_estate_building_no_plan_years before the next pick.
+	if = {
+		limit = { local_var:mnt_wealth_plan_source = 0 }
+		add_to_variable_map = { name = mnt_wealth_building_plan_wait key = local_var:mnt_wealth_estate_key value = yes years = mnt_wealth_estate_building_no_plan_years }
+	}
+}
+
+mnt_wealth_plan_cache_building_candidates = {
+	# Builds the estate building lists, their lowest base prices, the output good of each production building, the RGO
+	# list, the output good of each RGO building and the tuning multiple of that good. They rebuild each year, so a save
+	# from an older version catches up.
+	clear_global_variable_map = mnt_wealth_plan_building_output_goods
+	clear_global_variable_map = mnt_wealth_plan_rgo_building_output_goods
+	clear_global_variable_map = mnt_wealth_plan_rgo_good_pick_weight_multiples
+	mnt_wealth_plan_clear_building_candidates = { ESTATE = nobles }
+	mnt_wealth_plan_clear_building_candidates = { ESTATE = clergy }
+	mnt_wealth_plan_clear_building_candidates = { ESTATE = burghers }
+	mnt_wealth_plan_clear_building_candidates = { ESTATE = peasants }
+	mnt_wealth_plan_clear_building_candidates = { ESTATE = dhimmi }
+	mnt_wealth_plan_clear_building_candidates = { ESTATE = tribes }
+	mnt_wealth_plan_clear_building_candidates = { ESTATE = cossacks }
+	clear_global_variable_list = mnt_wealth_plan_all_rgo_building_candidates
+	remove_global_variable = mnt_wealth_plan_all_rgo_lowest_base_price
+	every_building_type = {
+		mnt_wealth_plan_add_building_candidate = { ESTATE = nobles }
+		mnt_wealth_plan_add_building_candidate = { ESTATE = clergy }
+		mnt_wealth_plan_add_building_candidate = { ESTATE = burghers }
+		mnt_wealth_plan_add_building_candidate = { ESTATE = peasants }
+		mnt_wealth_plan_add_building_candidate = { ESTATE = dhimmi }
+		mnt_wealth_plan_add_building_candidate = { ESTATE = tribes }
+		mnt_wealth_plan_add_building_candidate = { ESTATE = cossacks }
+		if = {
+			limit = {
+				OR = {
+					has_tag = RGO_tier_1
+					has_tag = RGO_tier_2
+				}
+			}
+			add_to_global_variable_list = { name = mnt_wealth_plan_all_rgo_building_candidates target = this }
+			mnt_wealth_plan_record_lowest_base_price = { LIST = all_rgo }
+			mnt_wealth_plan_add_building_output_good = { MAP = mnt_wealth_plan_rgo_building_output_goods }
+			if = {
+				limit = { is_key_in_global_variable_map = { name = mnt_wealth_plan_rgo_building_output_goods target = this } }
+				mnt_wealth_plan_add_rgo_good_pick_weight_multiple = yes
+			}
+		}
+	}
+	set_global_variable = { name = mnt_wealth_plan_building_candidates_timer value = yes years = 1 }
+}
+
+mnt_wealth_plan_clear_building_candidates = {
+	# Call: mnt_wealth_plan_clear_building_candidates = { ESTATE = nobles|clergy|burghers|peasants|dhimmi|tribes|cossacks }
+	clear_global_variable_list = mnt_wealth_plan_$ESTATE$_building_candidates
+	remove_global_variable = mnt_wealth_plan_$ESTATE$_lowest_base_price
+	remove_global_variable = mnt_wealth_plan_$ESTATE$_has_industry_candidates
+}
+
+mnt_wealth_plan_add_building_candidate = {
+	# Building type scope. Call: mnt_wealth_plan_add_building_candidate = { ESTATE = nobles|clergy|... }
+	# The has_industry_candidates flag marks an estate whose list holds a production building. Only the pick of such an
+	# estate builds the industry maps.
+	if = {
+		limit = { has_tag = mnt_wealth_$ESTATE$_estate_construction_allowed }
+		add_to_global_variable_list = { name = mnt_wealth_plan_$ESTATE$_building_candidates target = this }
+		mnt_wealth_plan_record_lowest_base_price = { LIST = $ESTATE$ }
+		mnt_wealth_plan_add_building_output_good = { MAP = mnt_wealth_plan_building_output_goods }
+		if = {
+			limit = {
+				has_global_variable_map = mnt_wealth_plan_building_output_goods
+				is_key_in_global_variable_map = { name = mnt_wealth_plan_building_output_goods target = this }
+			}
+			set_global_variable = { name = mnt_wealth_plan_$ESTATE$_has_industry_candidates value = yes }
+		}
+	}
+}
+
+mnt_wealth_plan_record_lowest_base_price = {
+	# Building type scope. An empty list records no price.
+	if = {
+		limit = {
+			OR = {
+				NOT = { has_global_variable = mnt_wealth_plan_$LIST$_lowest_base_price }
+				building_base_cost_in_gold < global_var:mnt_wealth_plan_$LIST$_lowest_base_price
+			}
+		}
+		set_global_variable = { name = mnt_wealth_plan_$LIST$_lowest_base_price value = building_base_cost_in_gold }
+	}
+}
+
+mnt_wealth_plan_add_building_output_good = {
+	# Building type scope. Call: mnt_wealth_plan_add_building_output_good = { MAP = <global map name> }
+	# A production building or an RGO building names its good with a mnt_output_ tag.
+	switch = {
+		trigger = has_tag
+		mnt_output_beer = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:beer } }
+		mnt_output_cannons = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:cannons } }
+		mnt_output_cloth = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:cloth } }
+		mnt_output_liquor = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:liquor } }
+		mnt_output_dyes = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:dyes } }
+		mnt_output_fine_cloth = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:fine_cloth } }
+		mnt_output_furniture = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:furniture } }
+		mnt_output_glass = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:glass } }
+		mnt_output_firearms = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:firearms } }
+		mnt_output_lacquerware = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:lacquerware } }
+		mnt_output_naval_supplies = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:naval_supplies } }
+		mnt_output_paper = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:paper } }
+		mnt_output_porcelain = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:porcelain } }
+		mnt_output_pottery = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:pottery } }
+		mnt_output_saltpeter = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:saltpeter } }
+		mnt_output_books = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:books } }
+		mnt_output_leather = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:leather } }
+		mnt_output_tools = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:tools } }
+		mnt_output_weaponry = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:weaponry } }
+		mnt_output_wine = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:wine } }
+		mnt_output_jewelry = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:jewelry } }
+		mnt_output_silk = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:silk } }
+		mnt_output_medicaments = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:medicaments } }
+		mnt_output_incense = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:incense } }
+		mnt_output_steel = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:steel } }
+		mnt_output_masonry = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:masonry } }
+		mnt_output_tar = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:tar } }
+		mnt_output_slaves_goods = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:slaves_goods } }
+		mnt_output_alum = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:alum } }
+		mnt_output_amber = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:amber } }
+		mnt_output_beeswax = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:beeswax } }
+		mnt_output_camels = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:camels } }
+		mnt_output_chili = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:chili } }
+		mnt_output_clay = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:clay } }
+		mnt_output_cloves = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:cloves } }
+		mnt_output_coal = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:coal } }
+		mnt_output_cocoa = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:cocoa } }
+		mnt_output_coffee = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:coffee } }
+		mnt_output_copper = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:copper } }
+		mnt_output_cotton = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:cotton } }
+		mnt_output_elephants = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:elephants } }
+		mnt_output_fiber_crops = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:fiber_crops } }
+		mnt_output_fish = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:fish } }
+		mnt_output_fruit = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:fruit } }
+		mnt_output_fur = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:fur } }
+		mnt_output_gems = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:gems } }
+		mnt_output_goods_gold = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:goods_gold } }
+		mnt_output_horses = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:horses } }
+		mnt_output_iron = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:iron } }
+		mnt_output_ivory = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:ivory } }
+		mnt_output_lead = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:lead } }
+		mnt_output_legumes = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:legumes } }
+		mnt_output_livestock = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:livestock } }
+		mnt_output_lumber = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:lumber } }
+		mnt_output_maize = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:maize } }
+		mnt_output_marble = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:marble } }
+		mnt_output_mercury = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:mercury } }
+		mnt_output_millet = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:millet } }
+		mnt_output_olives = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:olives } }
+		mnt_output_pearls = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:pearls } }
+		mnt_output_pepper = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:pepper } }
+		mnt_output_potato = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:potato } }
+		mnt_output_rice = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:rice } }
+		mnt_output_saffron = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:saffron } }
+		mnt_output_salt = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:salt } }
+		mnt_output_sand = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:sand } }
+		mnt_output_silver = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:silver } }
+		mnt_output_stone = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:stone } }
+		mnt_output_sugar = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:sugar } }
+		mnt_output_tea = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:tea } }
+		mnt_output_tin = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:tin } }
+		mnt_output_tobacco = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:tobacco } }
+		mnt_output_wheat = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:wheat } }
+		mnt_output_wild_game = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:wild_game } }
+		mnt_output_wool = { add_to_global_variable_map = { name = $MAP$ key = this value = goods:wool } }
+	}
+}
+
+mnt_wealth_plan_add_rgo_good_pick_weight_multiple = {
+	# Building type scope, an RGO building with a mnt_output_ tag. Records the tuning multiple of its good.
+	set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = 1 }
+	switch = {
+		trigger = has_tag
+		mnt_output_alum = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_alum_rgo_pick_weight_multiple } }
+		mnt_output_amber = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_amber_rgo_pick_weight_multiple } }
+		mnt_output_beeswax = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_beeswax_rgo_pick_weight_multiple } }
+		mnt_output_camels = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_camels_rgo_pick_weight_multiple } }
+		mnt_output_chili = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_chili_rgo_pick_weight_multiple } }
+		mnt_output_clay = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_clay_rgo_pick_weight_multiple } }
+		mnt_output_cloves = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_cloves_rgo_pick_weight_multiple } }
+		mnt_output_coal = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_coal_rgo_pick_weight_multiple } }
+		mnt_output_cocoa = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_cocoa_rgo_pick_weight_multiple } }
+		mnt_output_coffee = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_coffee_rgo_pick_weight_multiple } }
+		mnt_output_copper = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_copper_rgo_pick_weight_multiple } }
+		mnt_output_cotton = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_cotton_rgo_pick_weight_multiple } }
+		mnt_output_dyes = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_dyes_rgo_pick_weight_multiple } }
+		mnt_output_elephants = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_elephants_rgo_pick_weight_multiple } }
+		mnt_output_fiber_crops = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_fiber_crops_rgo_pick_weight_multiple } }
+		mnt_output_fish = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_fish_rgo_pick_weight_multiple } }
+		mnt_output_fruit = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_fruit_rgo_pick_weight_multiple } }
+		mnt_output_fur = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_fur_rgo_pick_weight_multiple } }
+		mnt_output_gems = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_gems_rgo_pick_weight_multiple } }
+		mnt_output_goods_gold = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_goods_gold_rgo_pick_weight_multiple } }
+		mnt_output_horses = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_horses_rgo_pick_weight_multiple } }
+		mnt_output_incense = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_incense_rgo_pick_weight_multiple } }
+		mnt_output_iron = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_iron_rgo_pick_weight_multiple } }
+		mnt_output_ivory = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_ivory_rgo_pick_weight_multiple } }
+		mnt_output_lead = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_lead_rgo_pick_weight_multiple } }
+		mnt_output_legumes = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_legumes_rgo_pick_weight_multiple } }
+		mnt_output_livestock = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_livestock_rgo_pick_weight_multiple } }
+		mnt_output_lumber = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_lumber_rgo_pick_weight_multiple } }
+		mnt_output_maize = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_maize_rgo_pick_weight_multiple } }
+		mnt_output_marble = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_marble_rgo_pick_weight_multiple } }
+		mnt_output_medicaments = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_medicaments_rgo_pick_weight_multiple } }
+		mnt_output_mercury = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_mercury_rgo_pick_weight_multiple } }
+		mnt_output_millet = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_millet_rgo_pick_weight_multiple } }
+		mnt_output_olives = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_olives_rgo_pick_weight_multiple } }
+		mnt_output_pearls = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_pearls_rgo_pick_weight_multiple } }
+		mnt_output_pepper = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_pepper_rgo_pick_weight_multiple } }
+		mnt_output_potato = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_potato_rgo_pick_weight_multiple } }
+		mnt_output_rice = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_rice_rgo_pick_weight_multiple } }
+		mnt_output_saffron = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_saffron_rgo_pick_weight_multiple } }
+		mnt_output_salt = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_salt_rgo_pick_weight_multiple } }
+		mnt_output_saltpeter = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_saltpeter_rgo_pick_weight_multiple } }
+		mnt_output_sand = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_sand_rgo_pick_weight_multiple } }
+		mnt_output_silk = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_silk_rgo_pick_weight_multiple } }
+		mnt_output_silver = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_silver_rgo_pick_weight_multiple } }
+		mnt_output_stone = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_stone_rgo_pick_weight_multiple } }
+		mnt_output_sugar = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_sugar_rgo_pick_weight_multiple } }
+		mnt_output_tea = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_tea_rgo_pick_weight_multiple } }
+		mnt_output_tin = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_tin_rgo_pick_weight_multiple } }
+		mnt_output_tobacco = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_tobacco_rgo_pick_weight_multiple } }
+		mnt_output_wheat = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_wheat_rgo_pick_weight_multiple } }
+		mnt_output_wild_game = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_wild_game_rgo_pick_weight_multiple } }
+		mnt_output_wine = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_wine_rgo_pick_weight_multiple } }
+		mnt_output_wool = { set_local_variable = { name = mnt_wealth_plan_rgo_good_pick_weight_multiple value = mnt_wealth_wool_rgo_pick_weight_multiple } }
+	}
+	add_to_global_variable_map = {
+		name = mnt_wealth_plan_rgo_good_pick_weight_multiples
+		key = this
+		value = local_var:mnt_wealth_plan_rgo_good_pick_weight_multiple
+	}
+}
+
+mnt_wealth_plan_cache_rgo_building_candidates = {
+	# Location scope, also in scope:mnt_wealth_planning_location. The RGO buildings this location can hold. Their build
+	# conditions read only the land, so the list stays until the raw material changes. Buildings with
+	# mnt_wealth_plan_rgo_candidate_everywhere also read the market, so the list always keeps them and the pick checks them.
+	clear_variable_list = mnt_wealth_plan_rgo_building_candidates
+	every_in_global_list = {
+		variable = mnt_wealth_plan_all_rgo_building_candidates
+		save_temporary_scope_as = mnt_wealth_building_candidate
+		if = {
+			limit = {
+				OR = {
+					has_tag = mnt_wealth_plan_rgo_candidate_everywhere
+					scope:mnt_wealth_planning_location = { can_build_building = scope:mnt_wealth_building_candidate }
+				}
 			}
 			scope:mnt_wealth_planning_location = {
-				set_variable = { name = mnt_wealth_planned_building_$ESTATE$ value = prev }
-				set_variable = { name = mnt_wealth_planned_building_$ESTATE$_timer value = yes years = mnt_wealth_estate_building_plan_years }
+				add_to_variable_list = { name = mnt_wealth_plan_rgo_building_candidates target = scope:mnt_wealth_building_candidate }
 			}
-			set_local_variable = { name = mnt_wealth_plan_picked_now value = 1 }
 		}
+	}
+}
+
+mnt_wealth_plan_cache_location_industries = {
+	# Location scope. Builds the industry maps. mnt_wealth_plan_industry_levels holds, for each good, the levels of the
+	# production buildings here that make the good. mnt_wealth_plan_industry_profitable holds each good that one of
+	# those buildings makes at a profit. mnt_wealth_plan_rgo_profit_multiples holds, for each RGO building here, its
+	# profit per level over the reference profit, with 0 for no profit.
+	clear_local_variable_map = mnt_wealth_plan_industry_levels
+	clear_local_variable_map = mnt_wealth_plan_industry_profitable
+	clear_local_variable_map = mnt_wealth_plan_rgo_profit_multiples
+	set_local_variable = { name = mnt_wealth_plan_industries_counted value = yes }
+	mnt_wealth_plan_cache_town_right_goods = yes
+	every_buildings_in_location = {
+		limit = {
+			building_level >= 1
+			OR = {
+				is_key_in_global_variable_map = { name = mnt_wealth_plan_building_output_goods target = building_type }
+				is_key_in_global_variable_map = { name = mnt_wealth_plan_rgo_building_output_goods target = building_type }
+			}
+		}
+		if = {
+			limit = { is_key_in_global_variable_map = { name = mnt_wealth_plan_building_output_goods target = building_type } }
+			set_local_variable = {
+				name = mnt_wealth_plan_industry_good
+				value = "global_variable_map(mnt_wealth_plan_building_output_goods|building_type)"
+			}
+			# Several buildings of a chain can make the same good here, so their levels add up.
+			set_local_variable = { name = mnt_wealth_plan_industry_good_levels value = building_level }
+			if = {
+				limit = {
+					has_local_variable_map = mnt_wealth_plan_industry_levels
+					is_key_in_local_variable_map = { name = mnt_wealth_plan_industry_levels target = local_var:mnt_wealth_plan_industry_good }
+				}
+				change_local_variable = {
+					name = mnt_wealth_plan_industry_good_levels
+					add = "local_variable_map(mnt_wealth_plan_industry_levels|local_var:mnt_wealth_plan_industry_good)"
+				}
+			}
+			add_to_local_variable_map = {
+				name = mnt_wealth_plan_industry_levels
+				key = local_var:mnt_wealth_plan_industry_good
+				value = local_var:mnt_wealth_plan_industry_good_levels
+			}
+			if = {
+				limit = { building_potential_profit > 0 }
+				add_to_local_variable_map = {
+					name = mnt_wealth_plan_industry_profitable
+					key = local_var:mnt_wealth_plan_industry_good
+					value = local_var:mnt_wealth_plan_industry_good
+				}
+			}
+		}
+		if = {
+			limit = { is_key_in_global_variable_map = { name = mnt_wealth_plan_rgo_building_output_goods target = building_type } }
+			set_local_variable = {
+				name = mnt_wealth_plan_rgo_profit_multiple
+				value = {
+					value = building_potential_profit
+					divide = building_level
+					divide = mnt_wealth_rgo_reference_profit_per_level
+					min = 0
+				}
+			}
+			add_to_local_variable_map = {
+				name = mnt_wealth_plan_rgo_profit_multiples
+				key = building_type
+				value = local_var:mnt_wealth_plan_rgo_profit_multiple
+			}
+		}
+	}
+}
+
+mnt_wealth_plan_cache_town_right_goods = {
+	# Location scope. mnt_wealth_plan_town_right_goods lists the goods that the town rights here cover.
+	clear_local_variable_list = mnt_wealth_plan_town_right_goods
+	if = {
+		limit = { any_town_rights_in_location = { count >= 1 } }
+		if = {
+			limit = { OR = { has_town_rights = town_rights_type:manufacturing_goods_specialization_charter has_town_rights = town_rights_type:manufacturing_goods_specialization } }
+			add_to_local_variable_list = { name = mnt_wealth_plan_town_right_goods target = goods:tools }
+			add_to_local_variable_list = { name = mnt_wealth_plan_town_right_goods target = goods:steel }
+			add_to_local_variable_list = { name = mnt_wealth_plan_town_right_goods target = goods:leather }
+		}
+		if = {
+			limit = { OR = { has_town_rights = town_rights_type:consumer_goods_specialization_charter has_town_rights = town_rights_type:consumer_goods_specialization } }
+			add_to_local_variable_list = { name = mnt_wealth_plan_town_right_goods target = goods:furniture }
+			add_to_local_variable_list = { name = mnt_wealth_plan_town_right_goods target = goods:pottery }
+			add_to_local_variable_list = { name = mnt_wealth_plan_town_right_goods target = goods:lacquerware }
+			add_to_local_variable_list = { name = mnt_wealth_plan_town_right_goods target = goods:porcelain }
+		}
+		if = {
+			limit = { OR = { has_town_rights = town_rights_type:luxury_goods_specialization_charter has_town_rights = town_rights_type:luxury_goods_specialization } }
+			add_to_local_variable_list = { name = mnt_wealth_plan_town_right_goods target = goods:jewelry }
+			add_to_local_variable_list = { name = mnt_wealth_plan_town_right_goods target = goods:glass }
+			add_to_local_variable_list = { name = mnt_wealth_plan_town_right_goods target = goods:incense }
+		}
+		if = {
+			limit = { OR = { has_town_rights = town_rights_type:naval_supplies_specialization_charter has_town_rights = town_rights_type:naval_supplies_specialization has_town_rights = town_rights_type:scandinavian_tar_privileges } }
+			add_to_local_variable_list = { name = mnt_wealth_plan_town_right_goods target = goods:naval_supplies }
+		}
+		if = {
+			limit = { OR = { has_town_rights = town_rights_type:textile_specialization_charter has_town_rights = town_rights_type:textile_specialization } }
+			add_to_local_variable_list = { name = mnt_wealth_plan_town_right_goods target = goods:cloth }
+			add_to_local_variable_list = { name = mnt_wealth_plan_town_right_goods target = goods:fine_cloth }
+			add_to_local_variable_list = { name = mnt_wealth_plan_town_right_goods target = goods:dyes }
+		}
+		if = {
+			limit = { OR = { has_town_rights = town_rights_type:weaponry_specialization_charter has_town_rights = town_rights_type:weaponry_specialization } }
+			add_to_local_variable_list = { name = mnt_wealth_plan_town_right_goods target = goods:weaponry }
+			add_to_local_variable_list = { name = mnt_wealth_plan_town_right_goods target = goods:firearms }
+			add_to_local_variable_list = { name = mnt_wealth_plan_town_right_goods target = goods:cannons }
+			add_to_local_variable_list = { name = mnt_wealth_plan_town_right_goods target = goods:saltpeter }
+		}
+		if = {
+			limit = { OR = { has_town_rights = town_rights_type:books_specialization_charter has_town_rights = town_rights_type:books_specialization } }
+			add_to_local_variable_list = { name = mnt_wealth_plan_town_right_goods target = goods:paper }
+			add_to_local_variable_list = { name = mnt_wealth_plan_town_right_goods target = goods:books }
+			add_to_local_variable_list = { name = mnt_wealth_plan_town_right_goods target = goods:dyes }
+		}
+		if = {
+			limit = { OR = { has_town_rights = town_rights_type:brewing_specialization_charter has_town_rights = town_rights_type:brewing_specialization } }
+			add_to_local_variable_list = { name = mnt_wealth_plan_town_right_goods target = goods:liquor }
+			add_to_local_variable_list = { name = mnt_wealth_plan_town_right_goods target = goods:beer }
+			add_to_local_variable_list = { name = mnt_wealth_plan_town_right_goods target = goods:wine }
+		}
+		if = {
+			limit = { has_town_rights = town_rights_type:flemish_cloth_industries_right }
+			add_to_local_variable_list = { name = mnt_wealth_plan_town_right_goods target = goods:cloth }
+			add_to_local_variable_list = { name = mnt_wealth_plan_town_right_goods target = goods:fine_cloth }
+		}
+		if = {
+			limit = { has_town_rights = town_rights_type:scandinavian_bergslag_privileges }
+			add_to_local_variable_list = { name = mnt_wealth_plan_town_right_goods target = goods:tools }
+			add_to_local_variable_list = { name = mnt_wealth_plan_town_right_goods target = goods:steel }
+		}
+		if = {
+			limit = { has_town_rights = town_rights_type:constantinopolitan_silk_monopoly_rights }
+			add_to_local_variable_list = { name = mnt_wealth_plan_town_right_goods target = goods:silk }
+			add_to_local_variable_list = { name = mnt_wealth_plan_town_right_goods target = goods:cloth }
+			add_to_local_variable_list = { name = mnt_wealth_plan_town_right_goods target = goods:fine_cloth }
+		}
+	}
+}
+
+mnt_wealth_plan_keep_chosen_building = {
+	# Building type scope.
+	# A chosen building with weight 0 counts as no building found.
+	if = {
+		limit = { mnt_wealth_building_pick_weight > 0 }
+		save_temporary_scope_as = mnt_wealth_building_candidate
+		scope:mnt_wealth_planning_location = {
+			add_to_variable_map = { name = mnt_wealth_planned_building key = local_var:mnt_wealth_estate_key value = prev years = mnt_wealth_estate_building_plan_years }
+		}
+		set_local_variable = { name = mnt_wealth_plan_source value = 1 }
+	}
+}
+
+mnt_wealth_plan_price_estate_building = {
+	# Prices the plan in scope:mnt_wealth_building_candidate. The estate drops a plan just chosen whose full price is out
+	# of reach, and waits as if it found no building.
+	set_local_variable = { name = mnt_wealth_planned_building_required_budget value = mnt_wealth_estate_building_required_budget }
+	if = {
+		limit = {
+			local_var:mnt_wealth_plan_source = 1
+			local_var:mnt_wealth_planned_building_required_budget > local_var:mnt_wealth_plan_affordable_budget
+		}
+		remove_from_variable_map = { name = mnt_wealth_planned_building key = local_var:mnt_wealth_estate_key }
+		add_to_variable_map = { name = mnt_wealth_building_plan_wait key = local_var:mnt_wealth_estate_key value = yes years = mnt_wealth_estate_building_no_plan_years }
+		set_local_variable = { name = mnt_wealth_plan_source value = 0 }
 	}
 }
 
