@@ -9,7 +9,17 @@ mnt_wealth_loot_occupied_location = {
 	save_temporary_scope_as = mnt_wealth_loot_location
 	mnt_wealth_loot_set_resistance = yes
 	mnt_wealth_loot_count_soldiers = yes
-	set_local_variable = { name = mnt_wealth_loot_intensity_reached value = 0 }
+	set_local_variable = { name = mnt_wealth_loot_recently_looted_share value = 0 }
+	# One random roll for this loot. Every looter and every system of the loot uses it.
+	set_local_variable = {
+		name = mnt_wealth_loot_location_roll
+		value = {
+			value = { integer_range = { min = 0 max = 1000 } }
+			divide = 1000
+			multiply = { value = mnt_wealth_loot_location_roll_highest subtract = mnt_wealth_loot_location_roll_lowest }
+			add = mnt_wealth_loot_location_roll_lowest
+		}
+	}
 
 	every_in_local_list = {
 		variable = mnt_wealth_looters
@@ -74,7 +84,11 @@ mnt_wealth_loot_count_soldiers = {
 mnt_wealth_loot_read_looter_stance = {
 	# Country scope. Reads this country's stance into local variables for the looting effects.
 	mnt_wealth_loot_apply_default_stance = yes
-	set_local_variable = { name = mnt_wealth_stance_looting_intensity   value = modifier:mnt_wealth_looting_intensity }
+	# Looting intensity is a bonus that scales every system of the loot.
+	set_local_variable = {
+		name = mnt_wealth_stance_looting_intensity_multiplier
+		value = { value = 1 add = modifier:mnt_wealth_looting_intensity min = 0 }
+	}
 	set_local_variable = { name = mnt_wealth_local_wealth_captured_share     value = mnt_wealth_loot_stance_local_wealth_captured }
 	set_local_variable = {
 		name = mnt_wealth_looting_efficiency_multiplier
@@ -121,29 +135,44 @@ mnt_wealth_loot_for_looter = {
 		}
 	}
 
-	# Share of each pool looted: the share of people reached, times the stance's share of what each of them holds,
-	# times one minus resistance.
+	# The part every system shares: the people reached, less resistance, scaled by the stance and the roll. Each
+	# system multiplies it by its own base rate.
 	set_local_variable = {
-		name = mnt_wealth_loot_fraction
+		name = mnt_wealth_loot_effective_reach
 		value = {
 			value = local_var:mnt_wealth_loot_reach
-			multiply = local_var:mnt_wealth_stance_looting_intensity
 			multiply = { value = 1 subtract = local_var:mnt_wealth_loot_resistance }
-			min = 0
-			max = 1
+			multiply = local_var:mnt_wealth_stance_looting_intensity_multiplier
+			multiply = local_var:mnt_wealth_loot_location_roll
 		}
 	}
 
+	# Resistance does not reduce the resistance that this loot leaves behind.
 	change_local_variable = {
-		name = mnt_wealth_loot_intensity_reached
-		add = { value = local_var:mnt_wealth_loot_reach multiply = local_var:mnt_wealth_stance_looting_intensity }
+		name = mnt_wealth_loot_recently_looted_share
+		add = {
+			value = local_var:mnt_wealth_loot_reach
+			multiply = mnt_wealth_loot_recently_looted_base_rate
+			multiply = local_var:mnt_wealth_stance_looting_intensity_multiplier
+			multiply = local_var:mnt_wealth_loot_location_roll
+		}
 	}
 
-	# Loot local wealth, local investment and buildings, and total the gold the looter captures.
 	set_local_variable = { name = mnt_wealth_total_loot_captured value = 0 }
 	mnt_wealth_loot_seize_local_wealth = yes
 	mnt_wealth_loot_seize_local_investment = yes
 	mnt_wealth_loot_destroy_buildings = yes
+	# Moves prosperity toward full devastation by the prosperity share of the distance to it.
+	set_local_variable = {
+		name = mnt_wealth_loot_prosperity_share
+		value = { value = local_var:mnt_wealth_loot_effective_reach multiply = mnt_wealth_loot_prosperity_base_rate min = 0 max = 1 }
+	}
+	change_prosperity = {
+		value = prosperity
+		add = 1
+		multiply = local_var:mnt_wealth_loot_prosperity_share
+		multiply = -1
+	}
 	scope:mnt_wealth_loot_current_looter = { mnt_wealth_loot_pay_looter = yes }
 	mnt_wealth_loot_apply_antagonism_and_war_exhaustion = yes
 	mnt_wealth_loot_kill_population = yes
@@ -152,8 +181,12 @@ mnt_wealth_loot_for_looter = {
 
 mnt_wealth_loot_seize_local_wealth = {
 	set_local_variable = {
+		name = mnt_wealth_loot_local_wealth_share
+		value = { value = local_var:mnt_wealth_loot_effective_reach multiply = mnt_wealth_loot_local_wealth_base_rate min = 0 max = 1 }
+	}
+	set_local_variable = {
 		name = mnt_wealth_loot_local_wealth_amount
-		value = { value = var:mnt_wealth_pool multiply = local_var:mnt_wealth_loot_fraction }
+		value = { value = var:mnt_wealth_pool multiply = local_var:mnt_wealth_loot_local_wealth_share }
 	}
 	mnt_wealth_remove_location_wealth = { AMOUNT = local_var:mnt_wealth_loot_local_wealth_amount }
 	set_local_variable = { name = mnt_wealth_loot_local_wealth_looted value = local_var:mnt_wealth_removed_total }
@@ -169,9 +202,13 @@ mnt_wealth_loot_seize_local_wealth = {
 
 mnt_wealth_loot_seize_local_investment = {
 	set_local_variable = { name = mnt_wealth_loot_local_investment_looted value = 0 }
+	set_local_variable = {
+		name = mnt_wealth_loot_local_investment_share
+		value = { value = local_var:mnt_wealth_loot_effective_reach multiply = mnt_wealth_loot_local_investment_base_rate min = 0 max = 1 }
+	}
 
 	if = {
-		limit = { local_var:mnt_wealth_loot_fraction > 0 }
+		limit = { local_var:mnt_wealth_loot_local_investment_share > 0 }
 		mnt_wealth_for_each_estate_in_power_cache = { EFFECT = mnt_wealth_loot_estate_local_investment }
 	}
 	# Investment is intangible, so the looter captures none of it. All of it is destroyed.
@@ -184,7 +221,7 @@ mnt_wealth_loot_estate_local_investment = {
 		name = mnt_wealth_loot_estate_local_investment_looted
 		value = {
 			value = local_var:mnt_wealth_loot_estate_local_investment_before
-			multiply = local_var:mnt_wealth_loot_fraction
+			multiply = local_var:mnt_wealth_loot_local_investment_share
 			min = 0
 		}
 	}
@@ -204,15 +241,18 @@ mnt_wealth_loot_estate_local_investment = {
 			value = local_var:mnt_wealth_loot_estate_local_investment_after
 		}
 
-		# Recompute level and modifiers immediately.
 		mnt_wealth_run_effect_with_estate_name = { EFFECT = mnt_wealth_cache_recompute_estate_investment_level }
 	}
 }
 
 mnt_wealth_loot_destroy_buildings = {
-	# Each building loses a random share of its levels, scaled by how hard this looter loots. Each lost level becomes a
-	# level of rubble. The RGO building for the local raw material keeps at least one level. The looter captures part
-	# of the base cost of the lost levels as gold.
+	# Each building loses the building share of its levels. Each lost level becomes a level of rubble. The RGO building
+	# for the local raw material keeps at least one level. The looter captures part of the base cost of the lost levels
+	# as gold.
+	set_local_variable = {
+		name = mnt_wealth_loot_building_share
+		value = { value = local_var:mnt_wealth_loot_effective_reach multiply = mnt_wealth_loot_building_levels_base_rate min = 0 max = 1 }
+	}
 	set_local_variable = { name = mnt_wealth_loot_building_levels_destroyed     value = 0 }
 	set_local_variable = { name = mnt_wealth_loot_building_looted    value = 0 }
 	set_local_variable = { name = mnt_wealth_loot_building_captured  value = 0 }
@@ -225,19 +265,7 @@ mnt_wealth_loot_destroy_buildings = {
 		}
 		set_local_variable = {
 			name = mnt_wealth_building_levels_lost
-			value = {
-				value = { integer_range = { min = 0 max = 1000 } }
-				divide = 1000
-
-				multiply = {
-					value = mnt_wealth_loot_building_destruction_highest
-					subtract = mnt_wealth_loot_building_destruction_lowest
-				}
-
-				add = mnt_wealth_loot_building_destruction_lowest
-				multiply = local_var:mnt_wealth_loot_fraction
-				multiply = building_level
-			}
+			value = { value = local_var:mnt_wealth_loot_building_share multiply = building_level }
 		}
 		# Round fractional levels: the fraction becomes a chance to lose one more level.
 		set_local_variable = {
@@ -274,7 +302,6 @@ mnt_wealth_loot_destroy_buildings = {
 			}
 		}
 
-		# Remove the lost levels and tally their base cost.
 		if = {
 			limit = { local_var:mnt_wealth_whole_building_levels_lost > 0 }
 			building_type = { save_temporary_scope_as = mnt_wealth_looted_building_type }
@@ -354,16 +381,22 @@ mnt_wealth_loot_pay_looter = {
 }
 
 mnt_wealth_loot_apply_antagonism_and_war_exhaustion = {
-	# Adds antagonism around the location and war exhaustion to its owner. Both grow with development and how hard this
-	# looter loots, and drop with resistance. In the daily scan, the controller's antagonism is added once per province.
+	# Adds antagonism around the location and war exhaustion to its owner. Both grow with development and with their
+	# own share. In the daily scan, the controller's antagonism is added once per province.
+	set_local_variable = {
+		name = mnt_wealth_loot_antagonism_share
+		value = { value = local_var:mnt_wealth_loot_effective_reach multiply = mnt_wealth_loot_antagonism_base_rate min = 0 max = 1 }
+	}
+	set_local_variable = {
+		name = mnt_wealth_loot_war_exhaustion_share
+		value = { value = local_var:mnt_wealth_loot_effective_reach multiply = mnt_wealth_loot_war_exhaustion_base_rate min = 0 max = 1 }
+	}
 	set_local_variable = {
 		name = mnt_wealth_loot_antagonism
 		value = {
 			value = development
 			multiply = scope:mnt_wealth_loot_current_looter.modifier:mnt_wealth_loot_antagonism_per_development
-			multiply = local_var:mnt_wealth_loot_reach
-			multiply = local_var:mnt_wealth_stance_looting_intensity
-			multiply = { value = 1 subtract = local_var:mnt_wealth_loot_resistance }
+			multiply = local_var:mnt_wealth_loot_antagonism_share
 			min = 0
 		}
 	}
@@ -372,9 +405,7 @@ mnt_wealth_loot_apply_antagonism_and_war_exhaustion = {
 		value = {
 			value = development
 			multiply = mnt_wealth_loot_war_exhaustion_per_development
-			multiply = local_var:mnt_wealth_loot_reach
-			multiply = local_var:mnt_wealth_stance_looting_intensity
-			multiply = { value = 1 subtract = local_var:mnt_wealth_loot_resistance }
+			multiply = local_var:mnt_wealth_loot_war_exhaustion_share
 			min = 0
 		}
 	}
@@ -399,15 +430,10 @@ mnt_wealth_loot_apply_antagonism_and_war_exhaustion = {
 }
 
 mnt_wealth_loot_kill_population = {
-	# Removes a share of every pop here, scaled by the share of people reached and reduced by resistance.
+	# Removes the population share of every pop here.
 	set_local_variable = {
 		name = mnt_wealth_loot_population_share
-		value = {
-			value = scope:mnt_wealth_loot_current_looter.modifier:mnt_wealth_loot_population_killed
-			multiply = local_var:mnt_wealth_loot_reach
-			multiply = { value = 1 subtract = local_var:mnt_wealth_loot_resistance }
-			min = 0
-		}
+		value = { value = local_var:mnt_wealth_loot_effective_reach multiply = mnt_wealth_loot_population_killed_base_rate min = 0 max = 1 }
 	}
 	set_local_variable = { name = mnt_wealth_loot_enemy_population_killed value = 0 }
 
@@ -434,7 +460,7 @@ mnt_wealth_loot_add_recently_looted_modifier = {
 		name = mnt_wealth_recently_looted_size
 		value = {
 			value = "location_modifier_strength(mnt_wealth_recently_looted)"
-			add = { value = local_var:mnt_wealth_loot_intensity_reached multiply = 20 }
+			add = { value = local_var:mnt_wealth_loot_recently_looted_share multiply = 20 }
 			min = 0
 			max = 6
 		}
@@ -464,8 +490,8 @@ mnt_wealth_loot_add_recently_looted_modifier = {
 # (generic_actions/MnT_wealth_loot_stance.txt).
 
 mnt_wealth_loot_set_stance = {
-	# Country scope. Swaps to the named stance. Every country has exactly one stance. Only the stance it holds is
-	# removed, so the tooltip shows the stance lost and the stance gained.
+	# Country scope. Swaps to the named stance. Only the stance it holds is removed, so the tooltip shows the stance
+	# lost and the stance gained.
 	# Call: mnt_wealth_loot_set_stance = { STANCE = restrained|moderate|ruthless }
 	if = {
 		limit = { has_country_modifier = mnt_wealth_loot_stance_restrained }
@@ -502,5 +528,23 @@ mnt_wealth_loot_apply_default_stance = {
 			years = -1
 			mode = add
 		}
+	}
+}
+
+mnt_wealth_loot_remove_stance = {
+	# Country scope. Removes every stance from an annexed country.
+	if = {
+		limit = { has_country_modifier = mnt_wealth_loot_stance_restrained }
+		remove_country_modifier = mnt_wealth_loot_stance_restrained
+	}
+
+	if = {
+		limit = { has_country_modifier = mnt_wealth_loot_stance_moderate }
+		remove_country_modifier = mnt_wealth_loot_stance_moderate
+	}
+
+	if = {
+		limit = { has_country_modifier = mnt_wealth_loot_stance_ruthless }
+		remove_country_modifier = mnt_wealth_loot_stance_ruthless
 	}
 }
