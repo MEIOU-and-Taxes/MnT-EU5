@@ -10,16 +10,6 @@ mnt_wealth_loot_occupied_location = {
 	mnt_wealth_loot_set_resistance = yes
 	mnt_wealth_loot_count_soldiers = yes
 	set_local_variable = { name = mnt_wealth_loot_recently_looted_share value = 0 }
-	# One random roll for this loot. Every looter and every system of the loot uses it.
-	set_local_variable = {
-		name = mnt_wealth_loot_location_roll
-		value = {
-			value = { integer_range = { min = 0 max = 1000 } }
-			divide = 1000
-			multiply = { value = mnt_wealth_loot_location_roll_highest subtract = mnt_wealth_loot_location_roll_lowest }
-			add = mnt_wealth_loot_location_roll_lowest
-		}
-	}
 
 	every_in_local_list = {
 		variable = mnt_wealth_looters
@@ -84,10 +74,43 @@ mnt_wealth_loot_count_soldiers = {
 mnt_wealth_loot_read_looter_stance = {
 	# Country scope. Reads this country's stance into local variables for the looting effects.
 	mnt_wealth_loot_apply_default_stance = yes
-	# Looting intensity is a bonus that scales every system of the loot.
+	# The looter's opinion of the location's religion and culture. A location without people has no religion or
+	# culture, so the opinion stays neutral.
+	set_local_variable = { name = mnt_wealth_loot_religious_opinion value = 0 }
+	if = {
+		limit = { exists = scope:mnt_wealth_loot_location.dominant_religion }
+		set_local_variable = {
+			name = mnt_wealth_loot_religious_opinion
+			value = { value = "religion.religious_view_impact(scope:mnt_wealth_loot_location.dominant_religion)" }
+		}
+	}
+	set_local_variable = { name = mnt_wealth_loot_cultural_opinion value = 0 }
+	if = {
+		limit = { exists = scope:mnt_wealth_loot_location.dominant_culture }
+		set_local_variable = {
+			name = mnt_wealth_loot_cultural_opinion
+			value = { value = "culture.culture_opinion_impact(scope:mnt_wealth_loot_location.dominant_culture)" }
+		}
+	}
+	# Looting intensity is a bonus that scales every system of the loot. Dislike of the location's religion or
+	# culture raises it, and approval lowers it.
 	set_local_variable = {
 		name = mnt_wealth_stance_looting_intensity_multiplier
-		value = { value = 1 add = modifier:mnt_wealth_looting_intensity min = 0 }
+		value = {
+			value = 1
+			add = modifier:mnt_wealth_looting_intensity
+			subtract = {
+				value = local_var:mnt_wealth_loot_religious_opinion
+				multiply = mnt_wealth_loot_intensity_per_religious_opinion
+				multiply = { value = 1 add = modifier:mnt_wealth_religious_opinion_looting_impact min = 0 }
+			}
+			subtract = {
+				value = local_var:mnt_wealth_loot_cultural_opinion
+				multiply = mnt_wealth_loot_intensity_per_cultural_opinion
+				multiply = { value = 1 add = modifier:mnt_wealth_cultural_opinion_looting_impact min = 0 }
+			}
+			min = 0
+		}
 	}
 	set_local_variable = { name = mnt_wealth_local_wealth_captured_share     value = mnt_wealth_loot_stance_local_wealth_captured }
 	set_local_variable = {
@@ -104,6 +127,11 @@ mnt_wealth_loot_read_looter_stance = {
 mnt_wealth_loot_for_looter = {
 	# scope:mnt_wealth_loot_current_looter loots its share. Each looter loots what the looters before it left.
 	set_local_variable = { name = mnt_wealth_looter_soldiers value = 0 }
+	# Army indiscipline is the looter's own value plus the value of its armies here, weighted by their soldiers.
+	set_local_variable = {
+		name = mnt_wealth_looter_army_indiscipline
+		value = scope:mnt_wealth_loot_current_looter.modifier:mnt_wealth_army_indiscipline
+	}
 
 	if = {
 		limit = { local_var:mnt_wealth_looting_soldiers_total = 0 }
@@ -113,9 +141,41 @@ mnt_wealth_loot_for_looter = {
 		}
 	}
 	else = {
+		set_local_variable = { name = mnt_wealth_looter_army_indiscipline_by_soldiers value = 0 }
 		every_unit_in_location = {
 			limit = { is_army = yes owner ?= scope:mnt_wealth_loot_current_looter }
 			change_local_variable = { name = mnt_wealth_looter_soldiers add = unit_strength }
+			change_local_variable = {
+				name = mnt_wealth_looter_army_indiscipline_by_soldiers
+				add = { value = unit_strength multiply = modifier:mnt_wealth_army_indiscipline }
+			}
+		}
+		if = {
+			limit = { local_var:mnt_wealth_looter_soldiers > 0 }
+			change_local_variable = {
+				name = mnt_wealth_looter_army_indiscipline
+				add = { value = local_var:mnt_wealth_looter_army_indiscipline_by_soldiers divide = local_var:mnt_wealth_looter_soldiers }
+			}
+		}
+	}
+
+	# The soldiers add a random share of their army indiscipline to the looting intensity. Their armies here lose the
+	# same share of their morale.
+	set_local_variable = {
+		name = mnt_wealth_looter_indiscipline_intensity
+		value = {
+			value = { integer_range = { min = 0 max = 1000 } }
+			divide = 1000
+			multiply = local_var:mnt_wealth_looter_army_indiscipline
+			min = 0
+		}
+	}
+	change_local_variable = { name = mnt_wealth_stance_looting_intensity_multiplier add = local_var:mnt_wealth_looter_indiscipline_intensity }
+	if = {
+		limit = { local_var:mnt_wealth_looter_indiscipline_intensity > 0 }
+		every_unit_in_location = {
+			limit = { is_army = yes owner ?= scope:mnt_wealth_loot_current_looter }
+			damage_unit_morale_percent = local_var:mnt_wealth_looter_indiscipline_intensity
 		}
 	}
 
@@ -135,7 +195,7 @@ mnt_wealth_loot_for_looter = {
 		}
 	}
 
-	# The part every system shares: the people reached, less resistance, scaled by the stance and the roll. Each
+	# The part every system shares: the people reached, less resistance, scaled by the looting intensity. Each
 	# system multiplies it by its own base rate.
 	set_local_variable = {
 		name = mnt_wealth_loot_effective_reach
@@ -143,7 +203,6 @@ mnt_wealth_loot_for_looter = {
 			value = local_var:mnt_wealth_loot_reach
 			multiply = { value = 1 subtract = local_var:mnt_wealth_loot_resistance }
 			multiply = local_var:mnt_wealth_stance_looting_intensity_multiplier
-			multiply = local_var:mnt_wealth_loot_location_roll
 		}
 	}
 
@@ -154,7 +213,6 @@ mnt_wealth_loot_for_looter = {
 			value = local_var:mnt_wealth_loot_reach
 			multiply = mnt_wealth_loot_recently_looted_base_rate
 			multiply = local_var:mnt_wealth_stance_looting_intensity_multiplier
-			multiply = local_var:mnt_wealth_loot_location_roll
 		}
 	}
 
