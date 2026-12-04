@@ -41,7 +41,7 @@ from pathlib import Path
 SCRIPT_FOLDER = Path(__file__).resolve().parent
 MOD_FOLDER = SCRIPT_FOLDER.parents[3]
 sys.path.insert(0, str(MOD_FOLDER))
-sys.path.insert(0, str(MOD_FOLDER / "tools" / "recipe_ledger"))
+sys.path.insert(0, str(MOD_FOLDER / "tools" / "shared"))
 from pdx_tree import get, parse, read  # noqa: E402
 
 

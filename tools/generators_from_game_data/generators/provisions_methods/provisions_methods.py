@@ -33,7 +33,7 @@ MOD_FOLDER = SCRIPT_FOLDER.parents[3]
 
 # The mod's folder has to be importable before the shared tools are, whatever folder this is run from
 sys.path.insert(0, str(MOD_FOLDER))
-sys.path.insert(0, str(MOD_FOLDER / "tools" / "recipe_ledger"))
+sys.path.insert(0, str(MOD_FOLDER / "tools" / "shared"))
 from tools.generators_from_game_data.generators.building_setup.building_setup import (  # noqa: E402
     Problem, long_path, read_multipliers, read_number, read_settings_file)
 from tools.shared.fetch_logs import get_from_config  # noqa: E402
