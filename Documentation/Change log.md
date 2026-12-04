@@ -770,6 +770,7 @@ Date: 21/05/2026
 ### Balance
 - Nerf lumber output by roughly 30% and nerf iron output by roughly 20% (earlier buffs were a bit much)
 - Consolidate Fiber Crops Farm and Fiber RGO building into a unified building. Add a temporary script to clean up savefiles (and assure this does not break compatibility)
+- Add a free building level per building for remaining rural buildings that didn't have this yet (cities get full, the countryside doesn't)
 
 ### Backend changes
 - Use REPLACE_OR_CREATE for both pop_types and goods, to make our mod more easily compatible with other mods
