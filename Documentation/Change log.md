@@ -768,7 +768,7 @@ Date: 21/05/2026
 - Fix Vanilla behavior where upon the annexation of the Leader Country of a Patriarchate a random nation is chosen -> chose the nation with the most Great Power Score instead
 
 ### Balance
-- Nerf lumber output by roughly 30% and nerf iron output by roughly 20% (earlier buffs were a bit much)
+- Nerf lumber output of the Timberworks (Lvl 2 Lumber RGO building) by roughly 30% and nerf iron output by roughly 20% (earlier buffs were a bit much)
 - Consolidate Fiber Crops Farm and Fiber RGO building into a unified building. Add a temporary script to clean up savefiles (and assure this does not break compatibility)
 - Add a free building level per building for remaining rural buildings that didn't have this yet (cities get full, the countryside doesn't)
 
