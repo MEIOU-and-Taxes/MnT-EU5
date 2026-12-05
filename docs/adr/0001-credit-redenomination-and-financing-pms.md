@@ -18,6 +18,6 @@ Each Financed PM scales its base Production Slot recipe's physical inputs and ou
 
 - Any future Credit supply, demand, or price-threshold script must assume `default_market_price = 10` (price band `6.7d–40.0d`) rather than `1`.
 - Adding or rebalancing a base PM on any of the 142 buildings requires regenerating its matching `mnt_fin_*` entry to preserve the `12.5d` break-even invariant.
-- **Art TODOs (pending GitHub issue — Issues are currently disabled on `Genny4Real1/MnT-EU5`)**:
+- **Art TODOs (tracked in [Genny4Real1/MnT-EU5#2](https://github.com/Genny4Real1/MnT-EU5/issues/2))**:
   1. Create dedicated icons for the Financed PMs (`in_game/common/production_methods/MnT_credit_financing.txt`, currently inheriting each base PM's icon).
   2. Create a dedicated icon for the `mnt_financing` advance (`in_game/common/advances/MnT_credit_bank_advances.txt`, currently using `banking_advance`).
