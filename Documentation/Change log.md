@@ -1,6 +1,8 @@
 ﻿# Release
 
 #### Credit
+- Convert all Credit-using buildings from hard dependencies to soft dependencies so no building ceases to function without Credit: Core Trade, Estate Trade (`local_markets`), Market Centers, Foreign/Special Trade, and Trade Company buildings now offer dual Unfinanced (100% physical upkeep) and Financed (70% physical upkeep + Credit) maintenance methods, while Credit upkeep is removed from Port Authorities, Market Warehouses, Infrastructure, Naval buildings, and Urban Amenities.
+- Expand optional `Financing` / `No Financing` production method slots across all urban production buildings, commercial/raw RGOs, and food RGOs (using tight-margin Credit pricing on food RGOs so over-financing turns unprofitable during a Credit crunch), and add Stone/Clay Credit financing options to Masons for +50% output at higher raw-material efficiency.
 - Burgher Trade Capacity generates Credit demand in each market, shown in the Burghers Trades tooltip. The local Credit price adjusts Burgher Trade Capacity from −70% at the price ceiling to +300% at the price floor.
 - Replace random AI borrowing with affordable construction loans and cheaper refinancing, limited to one debt operation per six months; lengthen the AI debt-saving horizon to ten years.
 - Show loan demand in a readable table of clickable borrower countries, outstanding debt, and Credit used, with goods icons and totals.
