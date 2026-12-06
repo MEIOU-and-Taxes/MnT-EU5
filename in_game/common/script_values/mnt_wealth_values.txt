@@ -379,7 +379,35 @@ mnt_wealth_industry_pick_weight = {
 			}
 			multiply = mnt_wealth_town_right_pick_weight_multiple
 		}
+		# The market needs more of a short good, so the estates build where it runs out. With nothing covering demand,
+		# the building weighs the full critical shortage multiple.
+		multiply = {
+			value = mnt_wealth_critical_shortage_pick_weight_multiple
+			subtract = 1
+			multiply = mnt_wealth_goods_shortage_severity
+			add = 1
+		}
 	}
+}
+
+mnt_wealth_goods_shortage_severity = {
+	# Goods scope, location in scope:mnt_wealth_planning_location. The share of the good's monthly demand in the
+	# location's market that neither its supply nor its stockpile covers, from 0 to 1. A stockpile that holds one month
+	# of the gap covers it.
+	value = 0
+	save_temporary_scope_as = mnt_wealth_shortage_goods
+	scope:mnt_wealth_planning_location = {
+		market = {
+			if = {
+				limit = { "goods_demand_in_market(scope:mnt_wealth_shortage_goods)" > 0 }
+				add = "goods_demand_in_market(scope:mnt_wealth_shortage_goods)"
+				subtract = "goods_supply_in_market(scope:mnt_wealth_shortage_goods)"
+				subtract = "stockpile_in_market(scope:mnt_wealth_shortage_goods)"
+				divide = "goods_demand_in_market(scope:mnt_wealth_shortage_goods)"
+			}
+		}
+	}
+	min = 0
 }
 
 # The years an estate that found no building waits before it picks again. Each time script reads this value, it gets
@@ -862,6 +890,17 @@ mnt_wealth_get_investment_rate = {
 	}
 }
 
+mnt_wealth_get_investment_decay_rate = {
+	value = 0
+	if = {
+		limit = {
+			has_variable_map = mnt_wealth_cached_estate_investment_decay_rate
+			is_key_in_variable_map = { name = mnt_wealth_cached_estate_investment_decay_rate target = local_var:mnt_wealth_estate_key }
+		}
+		value = "variable_map(mnt_wealth_cached_estate_investment_decay_rate|local_var:mnt_wealth_estate_key)"
+	}
+}
+
 mnt_wealth_get_capital_flow_baseline = {
 	value = 0
 	if = {
@@ -1139,6 +1178,111 @@ mnt_wealth_invested_wealth_after_months = {
 	add = scope:mnt_wealth_projection_wealth_before
 	add = scope:mnt_wealth_projection_net
 	subtract = scope:mnt_wealth_projection_wealth_after
+	subtract = mnt_wealth_invested_wealth_decay_over_months
+}
+
+# Invested wealth that decays over the period. Each month the decay rate destroys that share of the estate's invested
+# wealth. The caller also saves scope:mnt_wealth_projection_rate and scope:mnt_wealth_projection_decay_rate. Debt does
+# not decay, so a period that starts at 0 invested wealth or below has no decay.
+mnt_wealth_invested_wealth_decay_over_months = {
+	value = 0
+
+	if = {
+		limit = {
+			scope:mnt_wealth_projection_decay_rate > 0
+			scope:mnt_wealth_projection_months > 0
+			scope:mnt_wealth_projection_invested_before > 0
+		}
+		# Share of the starting invested wealth that survives the period.
+		value = 1
+		subtract = scope:mnt_wealth_projection_decay_rate
+		pow = scope:mnt_wealth_projection_months
+		save_temporary_value_as = mnt_wealth_decay_kept_share
+
+		# The starting invested wealth loses the rest.
+		value = 1
+		subtract = scope:mnt_wealth_decay_kept_share
+		multiply = scope:mnt_wealth_projection_invested_before
+		save_temporary_value_as = mnt_wealth_decay_of_starting_investment
+
+		# Gold invested during the period decays for the months left after it arrives. Without an investment rate, no
+		# gold arrives.
+		value = 0
+		if = {
+			limit = { scope:mnt_wealth_projection_rate > 0 }
+
+			# Share of the starting estate wealth still uninvested after the period.
+			value = 1
+			subtract = scope:mnt_wealth_projection_rate
+			pow = scope:mnt_wealth_projection_months
+			save_temporary_value_as = mnt_wealth_decay_uninvested_share
+
+			# Each month's investment shrinks by the investment rate for the months before it and by the decay rate for
+			# the months after it. This sums those shrink factors over the period. From one month to the next, one month
+			# of decay turns into one month of investment, so the sum has a closed form. When the two rates are equal,
+			# every month adds the same amount.
+			if = {
+				limit = { scope:mnt_wealth_projection_rate = scope:mnt_wealth_projection_decay_rate }
+				value = scope:mnt_wealth_decay_uninvested_share
+				divide = { value = 1 subtract = scope:mnt_wealth_projection_rate }
+				multiply = scope:mnt_wealth_projection_months
+			}
+			else = {
+				value = scope:mnt_wealth_decay_kept_share
+				subtract = scope:mnt_wealth_decay_uninvested_share
+				divide = { value = scope:mnt_wealth_projection_rate subtract = scope:mnt_wealth_projection_decay_rate }
+			}
+			save_temporary_value_as = mnt_wealth_decay_overlap
+
+			# Invested gold that survives: the starting estate wealth's investment plus the income's investment.
+			value = 1
+			subtract = scope:mnt_wealth_decay_kept_share
+			divide = scope:mnt_wealth_projection_decay_rate
+			subtract = scope:mnt_wealth_decay_overlap
+			multiply = scope:mnt_wealth_projection_net
+			divide = scope:mnt_wealth_projection_months
+			save_temporary_value_as = mnt_wealth_decay_income_investment_kept
+			value = scope:mnt_wealth_projection_wealth_before
+			multiply = scope:mnt_wealth_projection_rate
+			multiply = scope:mnt_wealth_decay_overlap
+			add = scope:mnt_wealth_decay_income_investment_kept
+			save_temporary_value_as = mnt_wealth_decay_period_investment_kept
+
+			# All gold invested during the period: what estate wealth did not keep before its floor at 0.
+			value = 1
+			subtract = scope:mnt_wealth_decay_uninvested_share
+			divide = scope:mnt_wealth_projection_rate
+			multiply = scope:mnt_wealth_projection_net
+			divide = scope:mnt_wealth_projection_months
+			save_temporary_value_as = mnt_wealth_decay_income_kept
+			value = scope:mnt_wealth_projection_wealth_before
+			multiply = scope:mnt_wealth_decay_uninvested_share
+			add = scope:mnt_wealth_decay_income_kept
+			multiply = -1
+			add = scope:mnt_wealth_projection_wealth_before
+			add = scope:mnt_wealth_projection_net
+
+			subtract = scope:mnt_wealth_decay_period_investment_kept
+		}
+		add = scope:mnt_wealth_decay_of_starting_investment
+		save_temporary_value_as = mnt_wealth_decay_from_rate
+
+		# Invested wealth loses at least 0.01 gold a month. The minimum also stops the decay from falling below 0 when
+		# estate wealth runs out during the period and the sum takes gold back out of investment, because decay never
+		# creates gold.
+		value = 0.01
+		multiply = scope:mnt_wealth_projection_months
+		min = scope:mnt_wealth_decay_from_rate
+		save_temporary_value_as = mnt_wealth_decay_uncapped
+
+		# Only the other changes can push invested wealth into debt, so decay takes at most what they leave.
+		value = scope:mnt_wealth_projection_invested_before
+		add = scope:mnt_wealth_projection_wealth_before
+		add = scope:mnt_wealth_projection_net
+		subtract = scope:mnt_wealth_projection_wealth_after
+		min = 0
+		max = scope:mnt_wealth_decay_uncapped
+	}
 }
 
 # The whole investment level that scope:mnt_wealth_level_invested_wealth_size buys. The cache and the display both use
