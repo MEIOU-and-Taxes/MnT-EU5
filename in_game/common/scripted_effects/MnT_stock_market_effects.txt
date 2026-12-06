@@ -1317,10 +1317,12 @@ mnt_stock_recalculate_company_valuation = {
 		}
 		change_local_variable = { name = mnt_stock_new_sentiment subtract = 0.03 }
 	}
-	# Speculative bubble burst when euphoria meets war, deficits, or tight Credit.
+	# Speculative bubble burst when euphoria (sentiment > 1.45) OR severe price overvaluation (> 1.50x Fair Value)
+	# meets war, deficits, or tight Credit (> 11.5). Contagion fires below once post-crash Fair Value is known.
+	set_local_variable = { name = mnt_sw_burst_src value = 0 }
+	set_local_variable = { name = mnt_sw_burst_pre_price value = mnt_stock_current_share_price }
 	if = {
 		limit = {
-			local_var:mnt_stock_new_sentiment > 1.45
 			OR = {
 				at_war = yes
 				monthly_balance < 0
@@ -1328,8 +1330,26 @@ mnt_stock_recalculate_company_valuation = {
 			}
 		}
 		if = {
+			limit = { local_var:mnt_stock_new_sentiment > 1.45 }
+			set_local_variable = { name = mnt_sw_burst_src value = 1 }
+		}
+		else_if = {
+			limit = {
+				has_variable = mnt_stock_is_listed
+				var:mnt_stock_is_listed = 1
+				has_variable = mnt_stock_fair_price
+				var:mnt_stock_fair_price > 0
+				has_variable = mnt_stock_share_price
+				var:mnt_stock_share_price > { value = var:mnt_stock_fair_price multiply = 1.50 }
+			}
+			set_local_variable = { name = mnt_sw_burst_src value = 2 }
+		}
+	}
+	if = {
+		limit = { local_var:mnt_sw_burst_src > 0 }
+		if = {
 			limit = { mnt_stock_market_debug_logging = yes }
-			error_log = "MNT-Stock [GetCurrentYear] BUBBLE-BURST company=[THIS.GetCountry.GetTag] prev_sentiment=[SCOPE.GetLocalVariable('mnt_stock_new_sentiment').GetValue] credit_price=[SCOPE.GetLocalVariable('mnt_stock_credit_price').GetValue]"
+			error_log = "MNT-Stock [GetCurrentYear] BUBBLE-BURST company=[THIS.GetCountry.GetTag] src=[SCOPE.GetLocalVariable('mnt_sw_burst_src').GetValue|0] prev_sentiment=[SCOPE.GetLocalVariable('mnt_stock_new_sentiment').GetValue] credit_price=[SCOPE.GetLocalVariable('mnt_stock_credit_price').GetValue]"
 		}
 		set_local_variable = { name = mnt_stock_new_sentiment value = 0.75 }
 	}
@@ -1408,6 +1428,8 @@ mnt_stock_recalculate_company_valuation = {
 			}
 		}
 	}
+	# 3b. Host-City Economic Fundamentals (Gross Output, Specialization Charters, Rubble, Local Neglect).
+	mnt_stock_compute_host_city_growth_adj = yes
 	# Ensure Gordon Growth denominator (r - g) >= 4% so valuation stays finite and realistic.
 	set_local_variable = {
 		name = mnt_stock_rg_spread
@@ -1491,6 +1513,43 @@ mnt_stock_recalculate_company_valuation = {
 			divide = { value = var:mnt_stock_total_shares min = 1 }
 			min = 0.5
 		}
+	}
+
+	# If a speculative BUBBLE-BURST fired above, snap live price partway toward crashed Fair Value
+	# and propagate margin-weighted crash contagion into shareholder cities & the Exchange hub.
+	if = {
+		limit = {
+			local_var:mnt_sw_burst_src > 0
+			has_variable = mnt_stock_is_listed
+			var:mnt_stock_is_listed = 1
+		}
+		set_local_variable = {
+			name = mnt_sw_burst_drop
+			value = {
+				value = local_var:mnt_sw_burst_pre_price
+				subtract = var:mnt_stock_fair_price
+				min = { value = local_var:mnt_sw_burst_pre_price multiply = 0.20 }
+				max = { value = local_var:mnt_sw_burst_pre_price multiply = 0.65 }
+			}
+		}
+		set_local_variable = {
+			name = mnt_sw_post_price
+			value = {
+				value = local_var:mnt_sw_burst_pre_price
+				subtract = local_var:mnt_sw_burst_drop
+				min = 0.5
+			}
+		}
+		set_variable = { name = mnt_stock_last_trade_price value = local_var:mnt_sw_post_price }
+		set_variable = { name = mnt_stock_share_price value = local_var:mnt_sw_post_price }
+		set_variable = { name = mnt_stock_traded_this_month value = 1 }
+
+		set_local_variable = { name = mnt_sw_pre_price value = local_var:mnt_sw_burst_pre_price }
+		set_local_variable = { name = mnt_sw_loss_per_share value = local_var:mnt_sw_burst_drop }
+		set_local_variable = { name = mnt_sw_is_collapse value = 0 }
+		set_local_variable = { name = mnt_sw_source_code value = local_var:mnt_sw_burst_src }
+		set_local_variable = { name = mnt_sw_credit_price value = local_var:mnt_stock_credit_price }
+		mnt_stock_apply_crash_contagion = yes
 	}
 
 	# Last-Trade-Driven Market Price Discovery:
@@ -3361,6 +3420,23 @@ mnt_stock_ai_monthly_investing = {
 	}
 
 	# --- 3. Landed Countries' Burgher Estates invest autonomously from real estate_gold (AI + Player!) ---
+	# Coordinated with Location Wealth & Wages:
+	#   - Dividends stay national (estate_gold), flowing down via MnT_wealth_estate_capital_flow.txt.
+	#   - New bids (3c) ONLY spend 30% of surplus ABOVE mnt_wealth_estate_savings_goal (inside/above the
+	#     dead zone), so stock buying never triggers false city wealth seizures.
+	#   - Macro liquidity stress (3a) sells shares when at war, under savings_goal, during active city
+	#     seizures (mnt_wealth_get_seizure_demand > 0), or during post-crash liquidity stress.
+	set_local_variable = { name = mnt_sw_hb_checked value = 0 }
+	set_local_variable = { name = mnt_sw_hb_buyers_ok value = 0 }
+	set_local_variable = { name = mnt_sw_hb_bids_placed value = 0 }
+	set_local_variable = { name = mnt_sw_hb_blocked_goal value = 0 }
+	set_local_variable = { name = mnt_sw_hb_blocked_seizure value = 0 }
+	set_local_variable = { name = mnt_sw_hb_blocked_stress value = 0 }
+	set_local_variable = { name = mnt_sw_hb_blocked_budget value = 0 }
+	set_local_variable = { name = mnt_sw_hb_sellers_liq value = 0 }
+	set_local_variable = { name = mnt_sw_hb_stressed_cos value = 0 }
+	set_local_variable = { name = mnt_sw_hb_missing_goal value = 0 }
+
 	every_country = {
 		limit = {
 			NOT = { country_type = building }
@@ -3383,57 +3459,177 @@ mnt_stock_ai_monthly_investing = {
 			}
 		}
 		save_temporary_scope_as = mnt_stock_ai_actor
-		# 3a. Burgher Liquidation when country is at war or Burgher estate liquidity is low (throttled; skips existing Asks)
+		change_local_variable = { name = mnt_sw_hb_checked add = 1 }
+
+		"estate(estate_type:burghers_estate)" = {
+			save_temporary_scope_as = mnt_stock_ai_burgher_estate
+			set_local_variable = { name = mnt_sw_bgold value = estate_gold }
+			set_local_variable = { name = mnt_sw_savings_goal value = mnt_wealth_estate_savings_goal }
+			set_local_variable = { name = mnt_sw_savings_ceiling value = mnt_wealth_estate_savings_ceiling }
+		}
+		# Silent-failure guard: if mnt_wealth_estate_savings_goal unexpectedly returns <= 0, log and fallback.
+		if = {
+			limit = { local_var:mnt_sw_savings_goal <= 0 }
+			change_local_variable = { name = mnt_sw_hb_missing_goal add = 1 }
+			set_local_variable = { name = mnt_sw_savings_goal value = 160 }
+		}
+		set_local_variable = { name = mnt_wealth_estate_key value = estate_type:burghers_estate }
+		set_local_variable = { name = mnt_sw_seizure_demand value = mnt_wealth_get_seizure_demand }
+		set_local_variable = { name = mnt_sw_stress_mo value = 0 }
+		if = {
+			limit = {
+				has_variable = mnt_stock_liquidity_stress_months
+				var:mnt_stock_liquidity_stress_months > 0
+			}
+			set_local_variable = { name = mnt_sw_stress_mo value = var:mnt_stock_liquidity_stress_months }
+			change_local_variable = { name = mnt_sw_hb_stressed_cos add = 1 }
+		}
+
+		# 3a. Burgher Liquidation under macro liquidity pressure:
+		#     reason 4 = post-crash stress, 3 = active city seizure, 1 = at war, 2 = treasury below savings goal.
+		set_local_variable = { name = mnt_sw_sell_reason value = 0 }
+		if = {
+			limit = { local_var:mnt_sw_stress_mo > 0 }
+			set_local_variable = { name = mnt_sw_sell_reason value = 4 }
+		}
+		else_if = {
+			limit = { local_var:mnt_sw_seizure_demand > 0 }
+			set_local_variable = { name = mnt_sw_sell_reason value = 3 }
+		}
+		else_if = {
+			limit = { at_war = yes }
+			set_local_variable = { name = mnt_sw_sell_reason value = 1 }
+		}
+		else_if = {
+			limit = { local_var:mnt_sw_bgold < local_var:mnt_sw_savings_goal }
+			set_local_variable = { name = mnt_sw_sell_reason value = 2 }
+		}
+
 		if = {
 			limit = {
 				has_variable = mnt_stock_burgher_portfolio_count
 				var:mnt_stock_burgher_portfolio_count > 0
-				OR = {
-					at_war = yes
-					"estate(estate_type:burghers_estate)" = { estate_gold < 100 }
-				}
+				local_var:mnt_sw_sell_reason > 0
 			}
-			random_list = {
-				35 = {
-					ordered_in_list = {
-						variable = mnt_stock_burgher_portfolio
-						limit = {
-							country_exists = this
-							has_variable = mnt_stock_is_listed
-							var:mnt_stock_is_listed = 1
-							has_variable_map = mnt_stock_burgher_shares_map
-							is_key_in_variable_map = { name = mnt_stock_burgher_shares_map target = scope:mnt_stock_ai_actor }
-							NOT = {
-								AND = {
-									has_variable_map = mnt_stock_ask_qty_map
-									is_key_in_variable_map = { name = mnt_stock_ask_qty_map target = scope:mnt_stock_ai_actor }
-								}
-							}
-							# Do not overwrite an active Crown Ask by the same country
-							NOT = {
-								AND = {
-									has_variable_map = mnt_stock_ask_is_burgher_map
-									is_key_in_variable_map = { name = mnt_stock_ask_is_burgher_map target = scope:mnt_stock_ai_actor }
-									"variable_map(mnt_stock_ask_is_burgher_map|scope:mnt_stock_ai_actor)" = 0
-								}
-							}
-						}
-						order_by = { value = mnt_stock_current_share_price }
-						max = 1
-						check_range_bounds = no
-						scope:mnt_stock_ai_actor = { save_temporary_scope_as = mnt_stock_order_actor }
-						random_list = {
-							25 = { set_local_variable = { name = mnt_stock_order_qty value = 1 } }
-							30 = { set_local_variable = { name = mnt_stock_order_qty value = 2 } }
-							25 = { set_local_variable = { name = mnt_stock_order_qty value = 4 } }
-							20 = { set_local_variable = { name = mnt_stock_order_qty value = 6 } }
-						}
-						set_local_variable = { name = mnt_stock_order_mode value = 1 }
-						mnt_stock_compute_personal_ask_price = yes
-						mnt_stock_place_burgher_ask_and_match = yes
+			# Severe stress (crash/seizure/war or <70% of goal) sells at higher urgency than mild under-goal drift.
+			if = {
+				limit = {
+					OR = {
+						local_var:mnt_sw_sell_reason = 4
+						local_var:mnt_sw_sell_reason = 3
+						local_var:mnt_sw_sell_reason = 1
+						local_var:mnt_sw_bgold < { value = local_var:mnt_sw_savings_goal multiply = 0.70 }
 					}
 				}
-				65 = { }
+				set_local_variable = { name = mnt_sw_sell_severe value = 1 }
+			}
+			else = {
+				set_local_variable = { name = mnt_sw_sell_severe value = 0 }
+			}
+
+			if = {
+				limit = { local_var:mnt_sw_sell_severe = 1 }
+				random_list = {
+					45 = {
+						ordered_in_list = {
+							variable = mnt_stock_burgher_portfolio
+							limit = {
+								country_exists = this
+								has_variable = mnt_stock_is_listed
+								var:mnt_stock_is_listed = 1
+								has_variable_map = mnt_stock_burgher_shares_map
+								is_key_in_variable_map = { name = mnt_stock_burgher_shares_map target = scope:mnt_stock_ai_actor }
+								NOT = {
+									AND = {
+										has_variable_map = mnt_stock_ask_qty_map
+										is_key_in_variable_map = { name = mnt_stock_ask_qty_map target = scope:mnt_stock_ai_actor }
+									}
+								}
+								# Do not overwrite an active Crown Ask by the same country
+								NOT = {
+									AND = {
+										has_variable_map = mnt_stock_ask_is_burgher_map
+										is_key_in_variable_map = { name = mnt_stock_ask_is_burgher_map target = scope:mnt_stock_ai_actor }
+										"variable_map(mnt_stock_ask_is_burgher_map|scope:mnt_stock_ai_actor)" = 0
+									}
+								}
+							}
+							order_by = { value = mnt_stock_current_share_price }
+							max = 1
+							check_range_bounds = no
+							scope:mnt_stock_ai_actor = { save_temporary_scope_as = mnt_stock_order_actor }
+							random_list = {
+								20 = { set_local_variable = { name = mnt_stock_order_qty value = 1 } }
+								30 = { set_local_variable = { name = mnt_stock_order_qty value = 2 } }
+								28 = { set_local_variable = { name = mnt_stock_order_qty value = 4 } }
+								22 = { set_local_variable = { name = mnt_stock_order_qty value = 6 } }
+							}
+							set_local_variable = { name = mnt_stock_order_mode value = 1 }
+							mnt_stock_compute_personal_ask_price = yes
+							set_local_variable = { name = mnt_sw_log_qty value = local_var:mnt_stock_order_qty }
+							set_local_variable = { name = mnt_sw_log_price value = local_var:mnt_stock_order_price }
+							mnt_stock_place_burgher_ask_and_match = yes
+							change_local_variable = { name = mnt_sw_hb_sellers_liq add = 1 }
+							if = {
+								limit = { mnt_stock_market_debug_logging = yes }
+								scope:mnt_stock_ai_actor = {
+									error_log = "MNT-StockWealth [GetCurrentYear] LIQ-SELL-TRIGGER country=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] severe=1 reason=[SCOPE.GetLocalVariable('mnt_sw_sell_reason').GetValue|0] qty=[SCOPE.GetLocalVariable('mnt_sw_log_qty').GetValue|0] ask=[SCOPE.GetLocalVariable('mnt_sw_log_price').GetValue|2] bgold=[SCOPE.GetLocalVariable('mnt_sw_bgold').GetValue|1] goal=[SCOPE.GetLocalVariable('mnt_sw_savings_goal').GetValue|1] seizure=[SCOPE.GetLocalVariable('mnt_sw_seizure_demand').GetValue|2] stress_mo=[SCOPE.GetLocalVariable('mnt_sw_stress_mo').GetValue|0]"
+								}
+							}
+						}
+					}
+					55 = { }
+				}
+			}
+			else = {
+				random_list = {
+					18 = {
+						ordered_in_list = {
+							variable = mnt_stock_burgher_portfolio
+							limit = {
+								country_exists = this
+								has_variable = mnt_stock_is_listed
+								var:mnt_stock_is_listed = 1
+								has_variable_map = mnt_stock_burgher_shares_map
+								is_key_in_variable_map = { name = mnt_stock_burgher_shares_map target = scope:mnt_stock_ai_actor }
+								NOT = {
+									AND = {
+										has_variable_map = mnt_stock_ask_qty_map
+										is_key_in_variable_map = { name = mnt_stock_ask_qty_map target = scope:mnt_stock_ai_actor }
+									}
+								}
+								NOT = {
+									AND = {
+										has_variable_map = mnt_stock_ask_is_burgher_map
+										is_key_in_variable_map = { name = mnt_stock_ask_is_burgher_map target = scope:mnt_stock_ai_actor }
+										"variable_map(mnt_stock_ask_is_burgher_map|scope:mnt_stock_ai_actor)" = 0
+									}
+								}
+							}
+							order_by = { value = mnt_stock_current_share_price }
+							max = 1
+							check_range_bounds = no
+							scope:mnt_stock_ai_actor = { save_temporary_scope_as = mnt_stock_order_actor }
+							random_list = {
+								55 = { set_local_variable = { name = mnt_stock_order_qty value = 1 } }
+								45 = { set_local_variable = { name = mnt_stock_order_qty value = 2 } }
+							}
+							set_local_variable = { name = mnt_stock_order_mode value = 2 }
+							mnt_stock_compute_personal_ask_price = yes
+							set_local_variable = { name = mnt_sw_log_qty value = local_var:mnt_stock_order_qty }
+							set_local_variable = { name = mnt_sw_log_price value = local_var:mnt_stock_order_price }
+							mnt_stock_place_burgher_ask_and_match = yes
+							change_local_variable = { name = mnt_sw_hb_sellers_liq add = 1 }
+							if = {
+								limit = { mnt_stock_market_debug_logging = yes }
+								scope:mnt_stock_ai_actor = {
+									error_log = "MNT-StockWealth [GetCurrentYear] LIQ-SELL-TRIGGER country=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] severe=0 reason=[SCOPE.GetLocalVariable('mnt_sw_sell_reason').GetValue|0] qty=[SCOPE.GetLocalVariable('mnt_sw_log_qty').GetValue|0] ask=[SCOPE.GetLocalVariable('mnt_sw_log_price').GetValue|2] bgold=[SCOPE.GetLocalVariable('mnt_sw_bgold').GetValue|1] goal=[SCOPE.GetLocalVariable('mnt_sw_savings_goal').GetValue|1] seizure=[SCOPE.GetLocalVariable('mnt_sw_seizure_demand').GetValue|2] stress_mo=[SCOPE.GetLocalVariable('mnt_sw_stress_mo').GetValue|0]"
+								}
+							}
+						}
+					}
+					82 = { }
+				}
 			}
 		}
 		else = {
@@ -3541,197 +3737,239 @@ mnt_stock_ai_monthly_investing = {
 					70 = { }
 				}
 			}
-			# 3c. Surplus Burgher Estates place diversified Limit Bids (runs independently of 3b)
+			# 3c. Surplus Burgher Estates place diversified Limit Bids strictly out of surplus ABOVE savings_goal.
 			if = {
-				limit = {
-					at_war = no
-					"estate(estate_type:burghers_estate)" = { estate_gold >= 160 }
+				limit = { at_war = no }
+				if = {
+					limit = { local_var:mnt_sw_stress_mo > 0 }
+					change_local_variable = { name = mnt_sw_hb_blocked_stress add = 1 }
 				}
-				"estate(estate_type:burghers_estate)" = { save_temporary_scope_as = mnt_stock_ai_burgher_estate }
-				set_local_variable = { name = mnt_stock_ai_bgold value = scope:mnt_stock_ai_burgher_estate.estate_gold }
-				random_list = {
-					70 = {
-						random_in_global_list = {
-							variable = mnt_stock_listed_companies
-							limit = {
-								country_exists = this
-								has_variable = mnt_stock_share_price
-								NOT = {
-									AND = {
-										has_variable_map = mnt_stock_bid_qty_map
-										is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = scope:mnt_stock_ai_actor }
+				else_if = {
+					limit = { local_var:mnt_sw_seizure_demand > 0 }
+					change_local_variable = { name = mnt_sw_hb_blocked_seizure add = 1 }
+				}
+				else_if = {
+					limit = { local_var:mnt_sw_bgold <= local_var:mnt_sw_savings_goal }
+					change_local_variable = { name = mnt_sw_hb_blocked_goal add = 1 }
+				}
+				else = {
+					set_local_variable = {
+						name = mnt_sw_surplus
+						value = {
+							value = local_var:mnt_sw_bgold
+							subtract = local_var:mnt_sw_savings_goal
+							min = 0
+						}
+					}
+					# Allocate 30% of surplus above savings_goal to equities so 70% stays for capital_flow / local cities.
+					set_local_variable = {
+						name = mnt_sw_stock_budget
+						value = {
+							value = local_var:mnt_sw_surplus
+							multiply = 0.30
+						}
+					}
+					if = {
+						limit = { local_var:mnt_sw_stock_budget < 5 }
+						change_local_variable = { name = mnt_sw_hb_blocked_budget add = 1 }
+					}
+					else = {
+						change_local_variable = { name = mnt_sw_hb_buyers_ok add = 1 }
+						random_list = {
+							70 = {
+								random_in_global_list = {
+									variable = mnt_stock_listed_companies
+									limit = {
+										country_exists = this
+										has_variable = mnt_stock_share_price
+										NOT = {
+											AND = {
+												has_variable_map = mnt_stock_bid_qty_map
+												is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = scope:mnt_stock_ai_actor }
+											}
+										}
+										NOT = {
+											AND = {
+												has_variable_map = mnt_stock_ask_qty_map
+												is_key_in_variable_map = { name = mnt_stock_ask_qty_map target = scope:mnt_stock_ai_actor }
+											}
+										}
+										# Do not overwrite an active Crown Bid by the same country
+										NOT = {
+											AND = {
+												has_variable_map = mnt_stock_bid_is_burgher_map
+												is_key_in_variable_map = { name = mnt_stock_bid_is_burgher_map target = scope:mnt_stock_ai_actor }
+												"variable_map(mnt_stock_bid_is_burgher_map|scope:mnt_stock_ai_actor)" = 0
+											}
+										}
+										scope:mnt_stock_ai_actor = {
+											within_diplomatic_range = prev
+										}
+										local_var:mnt_sw_stock_budget >= {
+											value = var:mnt_stock_share_price
+											multiply = 1.12
+										}
+										OR = {
+											NOT = { has_variable_map = mnt_stock_burgher_shares_map }
+											NOT = { is_key_in_variable_map = { name = mnt_stock_burgher_shares_map target = scope:mnt_stock_ai_actor } }
+											"variable_map(mnt_stock_burgher_shares_map|scope:mnt_stock_ai_actor)" < {
+												value = var:mnt_stock_total_shares
+												multiply = 0.25
+											}
+										}
 									}
-								}
-								NOT = {
-									AND = {
-										has_variable_map = mnt_stock_ask_qty_map
-										is_key_in_variable_map = { name = mnt_stock_ask_qty_map target = scope:mnt_stock_ai_actor }
-									}
-								}
-								# Do not overwrite an active Crown Bid by the same country
-								NOT = {
-									AND = {
-										has_variable_map = mnt_stock_bid_is_burgher_map
-										is_key_in_variable_map = { name = mnt_stock_bid_is_burgher_map target = scope:mnt_stock_ai_actor }
-										"variable_map(mnt_stock_bid_is_burgher_map|scope:mnt_stock_ai_actor)" = 0
-									}
-								}
-								scope:mnt_stock_ai_actor = {
-									within_diplomatic_range = prev
-								}
-								local_var:mnt_stock_ai_bgold >= {
-									value = var:mnt_stock_share_price
-									multiply = 1.12
-									add = 100
-								}
-								OR = {
-									NOT = { has_variable_map = mnt_stock_burgher_shares_map }
-									NOT = { is_key_in_variable_map = { name = mnt_stock_burgher_shares_map target = scope:mnt_stock_ai_actor } }
-									"variable_map(mnt_stock_burgher_shares_map|scope:mnt_stock_ai_actor)" < {
-										value = var:mnt_stock_total_shares
-										multiply = 0.25
-									}
-								}
-							}
-							weight = {
-								base = 10
-								# Home-market preference
-								modifier = {
-									add = 28
-									exists = capital.market
-									scope:mnt_stock_ai_actor = {
-										exists = capital.market
-										capital.market = prev.capital.market
-									}
-								}
-								# Value hunting: strongly prefer stocks trading below Fair Value (NAV/DCF)
-								modifier = {
-									add = 22
-									has_variable = mnt_stock_fair_price
-									var:mnt_stock_fair_price > 0
-									var:mnt_stock_share_price < { value = var:mnt_stock_fair_price multiply = 0.92 }
-								}
-								# Income preference: Burghers love steady dividend payers
-								modifier = {
-									add = 20
-									has_variable = mnt_stock_dividend_yield
-									var:mnt_stock_dividend_yield >= 3.0
-								}
-								modifier = {
-									add = 10
-									has_variable = mnt_stock_dividend_yield
-									var:mnt_stock_dividend_yield >= 1.0
-								}
-								# Safety preference: lower discount risk (r < 14%)
-								modifier = {
-									add = 10
-									has_variable = mnt_stock_discount_rate
-									var:mnt_stock_discount_rate < 14
-								}
-								modifier = {
-									add = 6
-									has_variable = mnt_stock_public_float
-									var:mnt_stock_public_float >= 5
-								}
-								# Shy away from overvalued bubbles (> 1.25x Fair Value) or high-risk non-payers
-								modifier = {
-									factor = 0.35
-									has_variable = mnt_stock_fair_price
-									var:mnt_stock_fair_price > 0
-									var:mnt_stock_share_price > { value = var:mnt_stock_fair_price multiply = 1.25 }
-								}
-								modifier = {
-									factor = 0.35
-									has_variable = mnt_stock_discount_rate
-									var:mnt_stock_discount_rate > 20
-									has_variable = mnt_stock_dividend_yield
-									var:mnt_stock_dividend_yield < 0.5
-								}
-							}
-							scope:mnt_stock_ai_actor = { save_temporary_scope_as = mnt_stock_order_actor }
-							if = {
-								limit = {
-									local_var:mnt_stock_ai_bgold >= {
-										value = var:mnt_stock_share_price
-										multiply = 5.5
-										add = 180
-									}
-								}
-								random_list = {
-									15 = { set_local_variable = { name = mnt_stock_order_qty value = 1 } }
-									25 = { set_local_variable = { name = mnt_stock_order_qty value = 2 } }
-									25 = { set_local_variable = { name = mnt_stock_order_qty value = 3 } }
-									20 = { set_local_variable = { name = mnt_stock_order_qty value = 5 } }
-									15 = { set_local_variable = { name = mnt_stock_order_qty value = 6 } }
-								}
-							}
-							else_if = {
-								limit = {
-									local_var:mnt_stock_ai_bgold >= {
-										value = var:mnt_stock_share_price
-										multiply = 2.6
-										add = 150
-									}
-								}
-								random_list = {
-									35 = { set_local_variable = { name = mnt_stock_order_qty value = 1 } }
-									40 = { set_local_variable = { name = mnt_stock_order_qty value = 2 } }
-									25 = { set_local_variable = { name = mnt_stock_order_qty value = 3 } }
-								}
-							}
-							else = {
-								set_local_variable = { name = mnt_stock_order_qty value = 1 }
-							}
-							# Value-aware bidding mode: bid aggressively on undervalued bargains or high-yield stocks;
-							# bid patiently below market when already trading above Fair Value.
-							if = {
-								limit = {
-									OR = {
-										AND = {
+									weight = {
+										base = 10
+										# Home-market preference
+										modifier = {
+											add = 28
+											exists = capital.market
+											scope:mnt_stock_ai_actor = {
+												exists = capital.market
+												capital.market = prev.capital.market
+											}
+										}
+										# Value hunting: strongly prefer stocks trading below Fair Value (NAV/DCF)
+										modifier = {
+											add = 22
 											has_variable = mnt_stock_fair_price
 											var:mnt_stock_fair_price > 0
 											var:mnt_stock_share_price < { value = var:mnt_stock_fair_price multiply = 0.92 }
 										}
-										AND = {
+										# Income preference: Burghers love steady dividend payers
+										modifier = {
+											add = 20
 											has_variable = mnt_stock_dividend_yield
-											var:mnt_stock_dividend_yield >= 2.5
-											var:mnt_stock_public_float < 10
+											var:mnt_stock_dividend_yield >= 3.0
+										}
+										modifier = {
+											add = 10
+											has_variable = mnt_stock_dividend_yield
+											var:mnt_stock_dividend_yield >= 1.0
+										}
+										# Safety preference: lower discount risk (r < 14%)
+										modifier = {
+											add = 10
+											has_variable = mnt_stock_discount_rate
+											var:mnt_stock_discount_rate < 14
+										}
+										modifier = {
+											add = 6
+											has_variable = mnt_stock_public_float
+											var:mnt_stock_public_float >= 5
+										}
+										# Shy away from overvalued bubbles (> 1.25x Fair Value) or high-risk non-payers
+										modifier = {
+											factor = 0.35
+											has_variable = mnt_stock_fair_price
+											var:mnt_stock_fair_price > 0
+											var:mnt_stock_share_price > { value = var:mnt_stock_fair_price multiply = 1.25 }
+										}
+										modifier = {
+											factor = 0.35
+											has_variable = mnt_stock_discount_rate
+											var:mnt_stock_discount_rate > 20
+											has_variable = mnt_stock_dividend_yield
+											var:mnt_stock_dividend_yield < 0.5
+										}
+									}
+									scope:mnt_stock_ai_actor = { save_temporary_scope_as = mnt_stock_order_actor }
+									if = {
+										limit = {
+											local_var:mnt_sw_stock_budget >= {
+												value = var:mnt_stock_share_price
+												multiply = 6.72
+											}
+										}
+										random_list = {
+											15 = { set_local_variable = { name = mnt_stock_order_qty value = 1 } }
+											25 = { set_local_variable = { name = mnt_stock_order_qty value = 2 } }
+											25 = { set_local_variable = { name = mnt_stock_order_qty value = 3 } }
+											20 = { set_local_variable = { name = mnt_stock_order_qty value = 5 } }
+											15 = { set_local_variable = { name = mnt_stock_order_qty value = 6 } }
+										}
+									}
+									else_if = {
+										limit = {
+											local_var:mnt_sw_stock_budget >= {
+												value = var:mnt_stock_share_price
+												multiply = 3.36
+											}
+										}
+										random_list = {
+											35 = { set_local_variable = { name = mnt_stock_order_qty value = 1 } }
+											40 = { set_local_variable = { name = mnt_stock_order_qty value = 2 } }
+											25 = { set_local_variable = { name = mnt_stock_order_qty value = 3 } }
+										}
+									}
+									else = {
+										set_local_variable = { name = mnt_stock_order_qty value = 1 }
+									}
+									# Value-aware bidding mode: bid aggressively on undervalued bargains or high-yield stocks;
+									# bid patiently below market when already trading above Fair Value.
+									if = {
+										limit = {
+											OR = {
+												AND = {
+													has_variable = mnt_stock_fair_price
+													var:mnt_stock_fair_price > 0
+													var:mnt_stock_share_price < { value = var:mnt_stock_fair_price multiply = 0.92 }
+												}
+												AND = {
+													has_variable = mnt_stock_dividend_yield
+													var:mnt_stock_dividend_yield >= 2.5
+													var:mnt_stock_public_float < 10
+												}
+											}
+										}
+										random_list = {
+											60 = { set_local_variable = { name = mnt_stock_order_mode value = 1 } }
+											25 = { set_local_variable = { name = mnt_stock_order_mode value = 2 } }
+											15 = { set_local_variable = { name = mnt_stock_order_mode value = 3 } }
+										}
+									}
+									else_if = {
+										limit = {
+											has_variable = mnt_stock_fair_price
+											var:mnt_stock_fair_price > 0
+											var:mnt_stock_share_price > { value = var:mnt_stock_fair_price multiply = 1.08 }
+										}
+										random_list = {
+											10 = { set_local_variable = { name = mnt_stock_order_mode value = 1 } }
+											25 = { set_local_variable = { name = mnt_stock_order_mode value = 2 } }
+											65 = { set_local_variable = { name = mnt_stock_order_mode value = 3 } }
+										}
+									}
+									else = {
+										random_list = {
+											25 = { set_local_variable = { name = mnt_stock_order_mode value = 1 } }
+											50 = { set_local_variable = { name = mnt_stock_order_mode value = 2 } }
+											25 = { set_local_variable = { name = mnt_stock_order_mode value = 3 } }
+										}
+									}
+									mnt_stock_compute_personal_bid_price = yes
+									set_local_variable = { name = mnt_sw_log_qty value = local_var:mnt_stock_order_qty }
+									set_local_variable = { name = mnt_sw_log_price value = local_var:mnt_stock_order_price }
+									mnt_stock_place_burgher_bid_and_match = yes
+									change_local_variable = { name = mnt_sw_hb_bids_placed add = 1 }
+									if = {
+										limit = { mnt_stock_market_debug_logging = yes }
+										scope:mnt_stock_ai_actor = {
+											error_log = "MNT-StockWealth [GetCurrentYear] LIQ-BUY-BUDGET country=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_sw_log_qty').GetValue|0] bid=[SCOPE.GetLocalVariable('mnt_sw_log_price').GetValue|2] bgold=[SCOPE.GetLocalVariable('mnt_sw_bgold').GetValue|1] goal=[SCOPE.GetLocalVariable('mnt_sw_savings_goal').GetValue|1] ceil=[SCOPE.GetLocalVariable('mnt_sw_savings_ceiling').GetValue|1] surplus=[SCOPE.GetLocalVariable('mnt_sw_surplus').GetValue|1] budget=[SCOPE.GetLocalVariable('mnt_sw_stock_budget').GetValue|1]"
 										}
 									}
 								}
-								random_list = {
-									60 = { set_local_variable = { name = mnt_stock_order_mode value = 1 } }
-									25 = { set_local_variable = { name = mnt_stock_order_mode value = 2 } }
-									15 = { set_local_variable = { name = mnt_stock_order_mode value = 3 } }
-								}
 							}
-							else_if = {
-								limit = {
-									has_variable = mnt_stock_fair_price
-									var:mnt_stock_fair_price > 0
-									var:mnt_stock_share_price > { value = var:mnt_stock_fair_price multiply = 1.08 }
-								}
-								random_list = {
-									10 = { set_local_variable = { name = mnt_stock_order_mode value = 1 } }
-									25 = { set_local_variable = { name = mnt_stock_order_mode value = 2 } }
-									65 = { set_local_variable = { name = mnt_stock_order_mode value = 3 } }
-								}
-							}
-							else = {
-								random_list = {
-									25 = { set_local_variable = { name = mnt_stock_order_mode value = 1 } }
-									50 = { set_local_variable = { name = mnt_stock_order_mode value = 2 } }
-									25 = { set_local_variable = { name = mnt_stock_order_mode value = 3 } }
-								}
-							}
-							mnt_stock_compute_personal_bid_price = yes
-							mnt_stock_place_burgher_bid_and_match = yes
+							30 = { }
 						}
 					}
-					30 = { }
 				}
 			}
 		}
+	}
+	if = {
+		limit = { mnt_stock_market_debug_logging = yes }
+		error_log = "MNT-StockWealth [GetCurrentYear] WEALTH-SYNC-HEARTBEAT checked=[SCOPE.GetLocalVariable('mnt_sw_hb_checked').GetValue|0] buyers_ok=[SCOPE.GetLocalVariable('mnt_sw_hb_buyers_ok').GetValue|0] bids=[SCOPE.GetLocalVariable('mnt_sw_hb_bids_placed').GetValue|0] blk_goal=[SCOPE.GetLocalVariable('mnt_sw_hb_blocked_goal').GetValue|0] blk_seize=[SCOPE.GetLocalVariable('mnt_sw_hb_blocked_seizure').GetValue|0] blk_stress=[SCOPE.GetLocalVariable('mnt_sw_hb_blocked_stress').GetValue|0] blk_budget=[SCOPE.GetLocalVariable('mnt_sw_hb_blocked_budget').GetValue|0] liq_sells=[SCOPE.GetLocalVariable('mnt_sw_hb_sellers_liq').GetValue|0] stressed=[SCOPE.GetLocalVariable('mnt_sw_hb_stressed_cos').GetValue|0] missing_goal=[SCOPE.GetLocalVariable('mnt_sw_hb_missing_goal').GetValue|0]"
 	}
 }
 
@@ -3808,16 +4046,40 @@ mnt_stock_world_monthly_update = {
 		mnt_stock_init_company = yes
 	}
 
-	# 2. Prune dissolved/annexed companies from global registry.
+	# 2. Prune dissolved/annexed companies from global registry (firing permanent collapse contagion first!).
 	every_in_global_list = {
 		variable = mnt_stock_all_companies
 		limit = { NOT = { country_exists = this } }
 		save_temporary_scope_as = mnt_stock_dead_co
+		if = {
+			limit = {
+				has_variable = mnt_stock_is_listed
+				var:mnt_stock_is_listed = 1
+				has_variable = mnt_stock_share_price
+				var:mnt_stock_share_price > 0
+			}
+			set_local_variable = { name = mnt_sw_pre_price value = var:mnt_stock_share_price }
+			set_local_variable = { name = mnt_sw_post_price value = 0 }
+			set_local_variable = { name = mnt_sw_loss_per_share value = var:mnt_stock_share_price }
+			set_local_variable = { name = mnt_sw_is_collapse value = 1 }
+			set_local_variable = { name = mnt_sw_source_code value = 4 }
+			set_local_variable = { name = mnt_sw_credit_price value = 10 }
+			mnt_stock_apply_crash_contagion = yes
+		}
 		remove_list_global_variable = { name = mnt_stock_all_companies target = scope:mnt_stock_dead_co }
 		if = {
 			limit = { mnt_stock_market_debug_logging = yes }
 			error_log = "MNT-Stock [GetCurrentYear] PRUNED-DEAD-COMPANY"
 		}
+	}
+
+	# 2b. Tick down post-crash Burgher liquidity stress timers.
+	every_country = {
+		limit = {
+			has_variable = mnt_stock_liquidity_stress_months
+			var:mnt_stock_liquidity_stress_months > 0
+		}
+		change_variable = { name = mnt_stock_liquidity_stress_months subtract = 1 }
 	}
 
 	# 3. Reset monthly dividend tracking for all Crown/BBC and Burgher Estate investors.
@@ -3830,10 +4092,11 @@ mnt_stock_world_monthly_update = {
 		set_variable = { name = mnt_stock_burgher_monthly_dividends value = 0 }
 	}
 
-	# 4. Update valuations, 12-month price charts, pay monthly dividends, and audit invariants.
+	# 4. Flush any queued major HQ vault-looting contagion, update valuations, 12-month price charts, pay dividends, and audit.
 	every_in_global_list = {
 		variable = mnt_stock_all_companies
 		limit = { country_exists = this }
+		mnt_stock_flush_pending_loot_crash = yes
 		mnt_stock_refresh_shareholder_pcts = yes
 		mnt_stock_recalculate_company_valuation = yes
 		mnt_stock_push_price_history = yes
