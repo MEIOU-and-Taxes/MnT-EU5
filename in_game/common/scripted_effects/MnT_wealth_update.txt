@@ -1,0 +1,214 @@
+﻿# The update brings a location's estate wealth up to date: wages, estate investment and seizure, estate building
+# maintenance and local investment. It applies the cached rates over every month since the last update, however
+# many there are.
+
+mnt_wealth_update_location = {
+	# Moves each estate here forward by the amount of months since its last update. The cache, the survey, 
+	# looting and the owner-change path run it when they need current numbers.
+	set_local_variable = {
+		name = mnt_wealth_update_months
+		value = { value = global_var:mnt_schedule_months_elapsed subtract = var:mnt_wealth_last_update_month }
+	}
+
+	if = {
+		limit = { local_var:mnt_wealth_update_months > 0 }
+		# When the location changes owner (mnt_wealth_transfer_location_between_owners), read the old owner's running
+		# total, so the location is up to date before it moves to the new owner. Otherwise read the current owner's.
+		if = {
+			limit = { exists = scope:mnt_wealth_previous_owner }
+			scope:mnt_wealth_previous_owner = { save_temporary_scope_as = mnt_wealth_capital_flow_country }
+		}
+		else = {
+			owner = { save_temporary_scope_as = mnt_wealth_capital_flow_country }
+		}
+
+		set_local_variable = { name = mnt_wealth_update_local_wages  value = var:mnt_wealth_local_wages }
+		set_local_variable = { name = mnt_wealth_update_pool_before  value = var:mnt_wealth_pool }
+		# Each estate writes its own estate wealth and invested wealth, expenses included; the pool is their sum.
+		set_local_variable = { name = mnt_wealth_update_pool_after   value = 0 }
+		mnt_wealth_for_each_estate_in_power_cache = { EFFECT = mnt_wealth_update_estate }
+		set_variable = { name = mnt_wealth_pool value = local_var:mnt_wealth_update_pool_after }
+		mnt_wealth_update_record_month = yes
+		# When an estate is charged, it invests gold from its treasury, or seizes gold back into it. A location gets its
+		# share later, at its own update. So the country keeps a running total per estate: all gold invested
+		# minus all gold seized, per million raw power. Each update records that total here as the baseline. The next
+		# update gives this location the change in the total since the baseline, times its raw power. During a rebuild
+		# the baseline stays, so the next update also covers the skipped months. A location that changes owner or updates
+		# late still gets the whole change since its baseline.
+		if = {
+			# After a civil war, the engine copies the loser's variables onto the winner. If the rebels win, it also gives
+			# them the original country's tag. Until mnt_wealth_economy.33 resets the baselines the next day, the running
+			# totals belong to the other tag, so do not record them while mnt_wealth_raw_power_rebuilding is set.
+			limit = { scope:mnt_wealth_capital_flow_country = { NOT = { has_variable = mnt_wealth_raw_power_rebuilding } } }
+			mnt_wealth_update_record_capital_flow_baseline = { COUNTRY = scope:mnt_wealth_capital_flow_country }
+		}
+	}
+}
+
+mnt_wealth_update_estate = {
+	# Moves one estate's estate wealth and invested wealth forward by the owed months at the cached rates.
+	set_local_variable = { name = mnt_wealth_update_wealth_before value = mnt_wealth_get_estate_wealth }
+	set_local_variable = { name = mnt_wealth_update_invested_before value = mnt_wealth_get_invested_wealth }
+	set_local_variable = { name = mnt_wealth_update_invested_after    value = local_var:mnt_wealth_update_invested_before }
+	# Stays 0 if the rebuild check skips investment and seizure.
+	set_local_variable = { name = mnt_wealth_location_share_of_capital_flow value = 0 }
+
+	# No investment or seizure while the country's map is being rebuilt. After a civil war, its running total can hold the
+	# other side's values until the next-day reset.
+	if = {
+		limit = { scope:mnt_wealth_capital_flow_country = { NOT = { has_variable = mnt_wealth_raw_power_rebuilding } } }
+		mnt_wealth_update_compute_location_share_of_capital_flow = { COUNTRY = scope:mnt_wealth_capital_flow_country }
+	}
+
+	mnt_wealth_update_compute_estate_net_income = yes # update_net_income comes from here
+	mnt_wealth_update_repay_estate_debt = { GAIN = update_net_income INVESTED = update_invested_after }
+	mnt_wealth_update_project_estate_wealth = yes
+	# The building plan reads the total change in estate wealth per month, local investment and debt repaid included.
+	set_local_variable = {
+		name = mnt_wealth_update_monthly_net_income
+		value = {
+			value = local_var:mnt_wealth_update_wealth_after
+			subtract = local_var:mnt_wealth_update_wealth_before
+			divide = local_var:mnt_wealth_update_months
+		}
+	}
+	add_to_variable_map = {
+		name = mnt_wealth_estate_monthly_net_income
+		key = local_var:mnt_wealth_estate_key
+		value = local_var:mnt_wealth_update_monthly_net_income
+	}
+	mnt_wealth_update_write_estate_wealth = yes
+}
+
+# Call: mnt_wealth_update_compute_location_share_of_capital_flow = { COUNTRY = <country_scope> }
+mnt_wealth_update_compute_location_share_of_capital_flow = {
+	# This location's share of investment and seizure since the last update: its raw power times the change in the
+	# country's running total. COUNTRY is the owner, or the old owner when a location changes owner. The country stores
+	# the total per million raw power for precision, so this divides the scale off after it multiplies.
+	set_local_variable = { name = mnt_wealth_location_share_of_capital_flow value = 0 }
+	set_local_variable = { name = mnt_wealth_update_estate_raw_power value = mnt_wealth_get_estate_raw_power }
+	set_local_variable = { name = mnt_wealth_capital_flow_baseline value = mnt_wealth_get_capital_flow_baseline }
+
+	$COUNTRY$ ?= {
+		if = {
+			limit = {
+				local_var:mnt_wealth_update_estate_raw_power > 0
+				has_variable_map = mnt_wealth_capital_flow_per_million_raw_power
+				is_key_in_variable_map = { name = mnt_wealth_capital_flow_per_million_raw_power target = local_var:mnt_wealth_estate_key }
+			}
+			set_local_variable = {
+				name = mnt_wealth_location_share_of_capital_flow
+				value = {
+					value = "variable_map(mnt_wealth_capital_flow_per_million_raw_power|local_var:mnt_wealth_estate_key)"
+					subtract = local_var:mnt_wealth_capital_flow_baseline
+					multiply = local_var:mnt_wealth_update_estate_raw_power
+					divide = mnt_wealth_capital_flow_raw_power_scale
+				}
+			}
+		}
+	}
+}
+
+mnt_wealth_update_compute_estate_net_income = {
+	# Sets the estate's net gold over the owed months: its share of the wages, less its building maintenance, for each
+	# month, plus the gold the estate invested here, less the gold it seized. The wage share follows relative power.
+	set_local_variable = { name = mnt_wealth_update_wage_share value = mnt_wealth_get_relative_power }
+
+	# Needed for mnt_wealth_update_repay_estate_debt and mnt_wealth_update_project_estate_wealth
+	set_local_variable = {
+		name = mnt_wealth_update_net_income
+		value = {
+			value = local_var:mnt_wealth_update_wage_share
+			multiply = local_var:mnt_wealth_update_local_wages
+			subtract = mnt_wealth_get_estate_building_maintenance
+			multiply = local_var:mnt_wealth_update_months
+			add = local_var:mnt_wealth_location_share_of_capital_flow
+		}
+	}
+}
+
+# Call: mnt_wealth_update_repay_estate_debt = { GAIN = <local name after mnt_wealth_> INVESTED = <local name after mnt_wealth_> }
+mnt_wealth_update_repay_estate_debt = {
+	# Pays negative invested wealth back from a gain before estate wealth gets any of it. Both locals change in place.
+	if = {
+		limit = { local_var:mnt_wealth_$GAIN$ > 0 local_var:mnt_wealth_$INVESTED$ < 0 }
+
+		# Repay as much debt as the gain covers.
+		set_local_variable = {
+			name = mnt_wealth_debt_repaid
+			value = {
+				value = local_var:mnt_wealth_$INVESTED$
+				multiply = -1
+				max = local_var:mnt_wealth_$GAIN$
+			}
+		}
+
+		change_local_variable = { name = mnt_wealth_$INVESTED$ add = local_var:mnt_wealth_debt_repaid }
+		change_local_variable = { name = mnt_wealth_$GAIN$ subtract = local_var:mnt_wealth_debt_repaid }
+	}
+}
+
+mnt_wealth_update_project_estate_wealth = {
+	# Sets the estate wealth at the end of the owed months.
+	save_temporary_scope_value_as = { name = mnt_wealth_projection_wealth_before value = local_var:mnt_wealth_update_wealth_before }
+	save_temporary_scope_value_as = { name = mnt_wealth_projection_net           value = local_var:mnt_wealth_update_net_income }
+	save_temporary_scope_value_as = { name = mnt_wealth_projection_rate          value = mnt_wealth_get_investment_rate }
+	save_temporary_scope_value_as = { name = mnt_wealth_projection_decay_rate    value = mnt_wealth_get_investment_decay_rate }
+	save_temporary_scope_value_as = { name = mnt_wealth_projection_months        value = local_var:mnt_wealth_update_months }
+	set_local_variable = { name = mnt_wealth_update_wealth_after value = mnt_wealth_estate_wealth_after_months }
+}
+
+mnt_wealth_update_write_estate_wealth = {
+	# Writes the new estate wealth and invested wealth. mnt_wealth_update_project_estate_wealth saved the starting
+	# wealth and the net.
+	save_temporary_scope_value_as = { name = mnt_wealth_projection_invested_before value = local_var:mnt_wealth_update_invested_after }
+	save_temporary_scope_value_as = { name = mnt_wealth_projection_wealth_after     value = local_var:mnt_wealth_update_wealth_after }
+	set_local_variable = { name = mnt_wealth_update_invested_after value = mnt_wealth_invested_wealth_after_months }
+
+	if = {
+		limit = { NOT = { local_var:mnt_wealth_update_invested_after = local_var:mnt_wealth_update_invested_before } }
+		add_to_variable_map = {
+			name = mnt_wealth_invested_wealth
+			key = local_var:mnt_wealth_estate_key
+			value = local_var:mnt_wealth_update_invested_after
+		}
+	}
+
+	add_to_variable_map = {
+		name = mnt_wealth_estate_wealth
+		key = local_var:mnt_wealth_estate_key
+		value = local_var:mnt_wealth_update_wealth_after
+	}
+
+	change_local_variable = { name = mnt_wealth_update_pool_after add = local_var:mnt_wealth_update_wealth_after }
+}
+
+mnt_wealth_update_record_month = {
+	# Records the month of this update. The update and the display count the owed months from it.
+	set_variable = { name = mnt_wealth_last_update_month value = global_var:mnt_schedule_months_elapsed }
+}
+
+# Call: mnt_wealth_update_record_capital_flow_baseline = { COUNTRY = <country_scope> }
+mnt_wealth_update_record_capital_flow_baseline = {
+	# Replaces this location's baseline with a fresh copy of the country's running totals. The update has already
+	# credited the change since the old baseline, so the old values are no longer needed. Clear the map first, so no
+	# estate from a previous owner keeps an old value that the next update would read against this country's totals.
+	save_temporary_scope_as = mnt_wealth_baseline_location
+	clear_variable_map = mnt_wealth_capital_flow_baseline_per_million
+
+	$COUNTRY$ ?= {
+		save_temporary_scope_as = mnt_wealth_baseline_country
+		every_key_in_variable_map = {
+			variable = mnt_wealth_capital_flow_per_million_raw_power
+			save_temporary_scope_as = mnt_wealth_baseline_estate
+
+			scope:mnt_wealth_baseline_location = {
+				add_to_variable_map = {
+					name = mnt_wealth_capital_flow_baseline_per_million
+					key = scope:mnt_wealth_baseline_estate
+					value = "scope:mnt_wealth_baseline_country.variable_map(mnt_wealth_capital_flow_per_million_raw_power|scope:mnt_wealth_baseline_estate)"
+				}
+			}
+		}
+	}
+}

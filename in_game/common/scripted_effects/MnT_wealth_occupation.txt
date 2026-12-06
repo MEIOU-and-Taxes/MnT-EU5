@@ -1,0 +1,408 @@
+﻿# The occupation tracker finds every occupation and runs looting for it (MnT_wealth_looting.txt). Its on_actions are in
+# mnt_wealth_economy_on_actions.txt.
+
+# Root = none.
+
+mnt_occupation_initialize = {
+	mnt_occupation_build_initial_state = yes
+	mnt_occupation_schedule_daily_scans = yes
+}
+
+# Game start: records the occupations that already exist. Setup does not loot, so the became-occupied hook does not fire.
+
+mnt_occupation_build_initial_state = {
+	every_in_list = {
+		list = mnt_start_countries
+
+		every_owned_location = {
+			limit = { NOT = { controller = owner } }
+			mnt_occupation_record_existing_occupation = yes
+			mnt_occupation_watch_province_capital = yes
+		}
+	}
+}
+
+# Monthly dispatch: one independent on_action per day of the month.
+
+mnt_occupation_schedule_daily_scans = {
+	set_local_variable = { name = mnt_occupation_day value = 0 }
+
+	while = {
+		limit = { local_var:mnt_occupation_day < global_var:mnt_schedule_current_days_in_month }
+		trigger_event_silently = { on_action = mnt_daily_occupation_scan days = local_var:mnt_occupation_day }
+		change_local_variable = { name = mnt_occupation_day add = 1 }
+	}
+}
+
+# Collector: called from on_location_occupied and on_siege_won. ROOT = occupier country, scope:target = location.
+
+mnt_occupation_collect_new_occupation = {
+	scope:target = {
+		if = {
+			limit = { NOT = { controller = owner } }
+			mnt_occupation_mark_occupied = yes
+			mnt_occupation_watch_province_capital = yes
+		}
+	}
+}
+
+# Scope: an occupied location. Watches its province capital for the location's owner and fills the at-risk list.
+
+mnt_occupation_watch_province_capital = {
+	save_temporary_scope_as = mnt_occupation_occupied_location
+
+	province = {
+		random_location_in_province = {
+			limit = { is_province_capital = yes owner = { this = scope:mnt_occupation_occupied_location.owner } }
+			save_temporary_scope_as = mnt_occupation_watched_capital
+
+			add_to_global_variable_map = {
+				name = mnt_occupation_watch
+				key = scope:mnt_occupation_watched_capital
+				value = owner
+			}
+
+			mnt_occupation_fill_at_risk_list = yes
+		}
+	}
+}
+
+# mnt_occupation_detected marks an occupied location, and the global list mnt_occupied_locations holds every marked
+# location. An occupation ends in one of two ways:
+#   The owner controls the location again. The mark is cleared and no hook fires.
+#   The location changes owner while occupied. mnt_on_location_occupation_conquered fires from
+#   on_location_changed_owner, with scope:loser and scope:winner set.
+# The effects below set and clear every mark.
+
+# Scope: location that just became occupied.
+
+mnt_occupation_mark_occupied = {
+	mnt_occupation_record_existing_occupation = yes
+	trigger_event_silently = { on_action = mnt_on_location_became_occupied }
+}
+
+# Scope: location. Records the occupation without firing a hook. A location that is already marked gets nothing new.
+
+mnt_occupation_record_existing_occupation = {
+	if = {
+		limit = { NOT = { has_variable = mnt_occupation_detected } }
+		set_variable = mnt_occupation_detected
+		add_to_global_variable_list = { name = mnt_occupied_locations target = this }
+		if = { limit = { has_variable = mnt_occupation_at_risk_key } mnt_occupation_leave_at_risk_list = yes }
+	}
+}
+
+# The engine can pass a province's locations to an occupier from the province capital, without a siege.
+# on_location_occupied does not fire for these, so a daily scan finds them. The watch map holds the capital of each
+# province that has an occupied location, with the capital's owner. The scan checks only that owner's unoccupied
+# locations there, the at-risk list.
+
+# Daily scan of every at-risk location. A location whose owner or watch has changed leaves the list. A location its
+# owner no longer controls is occupied. The scan collects the locations first, because both cases edit the list.
+
+mnt_occupation_scan_watched_capitals = {
+	clear_local_variable_list = mnt_occupation_leaving
+	clear_local_variable_list = mnt_occupation_newly_occupied
+
+	every_in_global_list = {
+		variable = mnt_occupation_at_risk
+		save_temporary_scope_as = mnt_occupation_risk_location
+
+		if = {
+			# The location leaves unless it is still unoccupied and its watch key is still watched for the same owner.
+			limit = {
+				NAND = {
+					has_owner = yes
+					has_variable = mnt_occupation_at_risk_key
+					NOT = { has_variable = mnt_occupation_detected }
+					var:mnt_occupation_at_risk_key = {
+						mnt_occupation_is_watch_key = yes
+						owner ?= { this = scope:mnt_occupation_risk_location.owner }
+					}
+				}
+			}
+			add_to_local_variable_list = { name = mnt_occupation_leaving target = this }
+		}
+		else_if = {
+			limit = { NOT = { controller = owner } }
+			add_to_local_variable_list = { name = mnt_occupation_newly_occupied target = this }
+		}
+	}
+
+	every_in_local_list = { variable = mnt_occupation_leaving mnt_occupation_leave_at_risk_list = yes }
+
+	set_global_variable = mnt_wealth_loot_antagonism_batched
+	every_in_local_list = { variable = mnt_occupation_newly_occupied mnt_occupation_mark_occupied = yes }
+	remove_global_variable = mnt_wealth_loot_antagonism_batched
+	mnt_occupation_add_batched_loot_antagonism = yes
+}
+
+# Adds the antagonism once per occupier, owner and province for each scan, at the first location of the group, with
+# the group's total. A location leaves the group when its value is added.
+
+mnt_occupation_add_batched_loot_antagonism = {
+	every_in_global_list = {
+		variable = mnt_wealth_batched_antagonism_locations
+
+		if = {
+			limit = { has_variable = mnt_wealth_batched_antagonism has_owner = yes }
+			save_temporary_scope_as = mnt_wealth_antagonism_target
+			var:mnt_wealth_batched_occupier = { save_temporary_scope_as = mnt_wealth_antagonism_occupier }
+			owner                           = { save_temporary_scope_as = mnt_wealth_antagonism_victim }
+			province                        = { save_temporary_scope_as = mnt_wealth_antagonism_province }
+			set_local_variable = { name = mnt_wealth_antagonism_total value = 0 }
+
+			every_in_global_list = {
+				variable = mnt_wealth_batched_antagonism_locations
+
+				limit = {
+					has_variable = mnt_wealth_batched_antagonism
+					var:mnt_wealth_batched_occupier = { this = scope:mnt_wealth_antagonism_occupier }
+					owner                           ?= { this = scope:mnt_wealth_antagonism_victim }
+					province                        = { this = scope:mnt_wealth_antagonism_province }
+				}
+				change_local_variable = { name = mnt_wealth_antagonism_total add = var:mnt_wealth_batched_antagonism }
+				remove_variable = mnt_wealth_batched_antagonism
+			}
+
+			scope:mnt_wealth_antagonism_occupier = {
+				drop_antagonism_bomb = {
+					target = scope:mnt_wealth_antagonism_target
+					value = local_var:mnt_wealth_antagonism_total
+					modifier = mnt_wealth_looted_location
+				}
+			}
+		}
+
+		# Only a location with no owner still holds its value here.
+		if = { limit = { has_variable = mnt_wealth_batched_antagonism } remove_variable = mnt_wealth_batched_antagonism }
+		remove_variable = mnt_wealth_batched_occupier
+	}
+
+	clear_global_variable_list = mnt_wealth_batched_antagonism_locations
+}
+
+# Root = none. Daily: every marked location whose owner controls it again has returned. Collected first, because
+# mnt_occupation_clear_occupied edits the list.
+
+mnt_occupation_check_returned = {
+	clear_local_variable_list = mnt_occupation_returned
+
+	every_in_global_list = {
+		variable = mnt_occupied_locations
+		limit = { has_owner = yes controller = owner }
+		add_to_local_variable_list = { name = mnt_occupation_returned target = this }
+	}
+
+	every_in_local_list = { variable = mnt_occupation_returned mnt_occupation_clear_occupied = yes }
+}
+
+# Scope: location that is no longer occupied.
+
+mnt_occupation_clear_occupied = {
+	remove_variable = mnt_occupation_detected
+	remove_list_global_variable = { name = mnt_occupied_locations target = this }
+	mnt_occupation_refresh_province_watch = yes
+}
+
+# Scope: location, last step of mnt_on_location_occupation_conquered. A location its new owner controls is no longer
+# occupied. A location that the new owner does not control stays marked: the occupation goes on under the new owner.
+
+mnt_occupation_resolve_conquered_location = {
+	if = {
+		limit = { OR = { has_owner = no controller = owner } }
+		mnt_occupation_clear_occupied = yes
+	}
+}
+
+# These effects keep the at-risk list and the watch map current when a location changes owner or an occupation ends.
+
+# Root = a watch key. Adds every unoccupied location of the key's owner in the province to the at-risk list. An
+# occupied location that is not marked yet is marked now. Safe to repeat.
+
+mnt_occupation_fill_at_risk_list = {
+	save_temporary_scope_as = mnt_occupation_fill_key
+	clear_local_variable_list = mnt_occupation_fill_unmarked
+
+	province = {
+		every_location_in_province = {
+			limit = { owner ?= { this = scope:mnt_occupation_fill_key.owner } NOT = { has_variable = mnt_occupation_detected } }
+
+			if = {
+				limit = { controller = owner }
+
+				if = {
+					limit = { NOT = { has_variable = mnt_occupation_at_risk_key } }
+					add_to_global_variable_list = { name = mnt_occupation_at_risk target = this }
+				}
+
+				set_variable = { name = mnt_occupation_at_risk_key value = scope:mnt_occupation_fill_key }
+			}
+			else = {
+				add_to_local_variable_list = { name = mnt_occupation_fill_unmarked target = this }
+			}
+		}
+	}
+
+	every_in_local_list = { variable = mnt_occupation_fill_unmarked mnt_occupation_mark_occupied = yes }
+}
+
+# Root = a location that just changed owner. If its province is watched for the new owner, it is at risk now, not at
+# the monthly refill.
+
+mnt_occupation_join_at_risk_list_if_watched = {
+	if = {
+		limit = { has_owner = yes }
+		save_temporary_scope_as = mnt_occupation_new_owner_location
+
+		province = {
+			every_location_in_province = {
+				limit = {
+					mnt_occupation_is_watch_key = yes
+					owner ?= { this = scope:mnt_occupation_new_owner_location.owner }
+				}
+				mnt_occupation_fill_at_risk_list = yes
+			}
+		}
+	}
+}
+
+# Root = location.
+
+mnt_occupation_leave_at_risk_list = {
+	remove_list_global_variable = { name = mnt_occupation_at_risk target = this }
+	if = { limit = { has_variable = mnt_occupation_at_risk_key } remove_variable = mnt_occupation_at_risk_key }
+}
+
+# Root = a location whose occupation just ended. Drops each watch key in its province whose owner has no occupied
+# location left there. Its at-risk locations leave the list at the next scan. If the province is still watched for
+# this location's owner, the location is at risk again.
+
+mnt_occupation_refresh_province_watch = {
+	save_temporary_scope_as = mnt_occupation_ended_location
+
+	province = {
+		every_location_in_province = {
+			limit = { mnt_occupation_is_watch_key = yes }
+			save_temporary_scope_as = mnt_occupation_refresh_key
+			mnt_occupation_drop_watch_if_no_occupation = yes
+
+			if = {
+				limit = {
+					mnt_occupation_is_watch_key = yes
+					owner ?= { this = scope:mnt_occupation_ended_location.owner }
+				}
+				mnt_occupation_fill_at_risk_list = yes
+			}
+		}
+	}
+}
+
+# Root = a watch key, also saved as scope:mnt_occupation_refresh_key. Dropped when no location of the stored owner in the
+# province is occupied.
+
+mnt_occupation_drop_watch_if_no_occupation = {
+	if = {
+		limit = {
+			province = {
+				NOT = {
+					any_location_in_province = {
+						has_variable = mnt_occupation_detected
+						has_owner = yes
+						owner = "global_variable_map(mnt_occupation_watch|scope:mnt_occupation_refresh_key)"
+					}
+				}
+			}
+		}
+		remove_from_global_variable_map = { name = mnt_occupation_watch key = this }
+	}
+}
+
+# A watch key goes stale only when its location stops being the province capital or changes owner. The owner change
+# hook rechecks that location. The monthly pulse, a new country, a capital move and a civil war annex recheck the
+# whole map. The daily scan does not check.
+
+# Root = none.
+
+mnt_occupation_recheck_all_capitals = {
+	clear_local_variable_list = mnt_occupation_recheck_targets
+
+	every_key_in_global_variable_map = {
+		variable = mnt_occupation_watch
+		save_temporary_scope_as = mnt_occupation_collect_key
+		add_to_local_variable_list = { name = mnt_occupation_recheck_targets target = scope:mnt_occupation_collect_key }
+	}
+
+	every_in_local_list = {
+		variable = mnt_occupation_recheck_targets
+		save_temporary_scope_as = mnt_occupation_capital
+		mnt_occupation_recheck_one_capital = yes
+	}
+}
+
+# Root = a location. Rechecks it if it is a watched key.
+
+mnt_occupation_recheck_location = {
+	if = {
+		limit = {
+			mnt_occupation_is_watch_key = yes
+		}
+		save_temporary_scope_as = mnt_occupation_capital
+		mnt_occupation_recheck_one_capital = yes
+	}
+}
+
+mnt_occupation_recheck_one_capital = {
+	if = {
+		limit = {
+			OR = {
+				NOT = { is_province_capital = yes }
+				NOT = { owner = "global_variable_map(mnt_occupation_watch|scope:mnt_occupation_capital)" }
+			}
+		}
+		mnt_occupation_replace_stale_capital_key = yes
+	}
+	else = {
+		save_temporary_scope_as = mnt_occupation_refresh_key
+		mnt_occupation_drop_watch_if_no_occupation = yes
+
+		if = {
+			limit = {
+				mnt_occupation_is_watch_key = yes
+			}
+			mnt_occupation_fill_at_risk_list = yes
+		}
+	}
+}
+
+# Re-key a stale entry: find the new province capital for the stored owner, or remove if none.
+
+mnt_occupation_replace_stale_capital_key = {
+	save_temporary_scope_as = mnt_occupation_stale_capital
+	set_local_variable = { name = mnt_occupation_found_new_capital value = 0 }
+
+	province = {
+		random_location_in_province = {
+			limit = {
+				is_province_capital = yes
+				owner = "global_variable_map(mnt_occupation_watch|scope:mnt_occupation_stale_capital)"
+			}
+			save_temporary_scope_as = mnt_occupation_new_capital
+			set_local_variable = { name = mnt_occupation_found_new_capital value = 1 }
+		}
+	}
+
+	remove_from_global_variable_map = { name = mnt_occupation_watch key = scope:mnt_occupation_stale_capital }
+
+	if = {
+		limit = { local_var:mnt_occupation_found_new_capital = 1 }
+
+		add_to_global_variable_map = {
+			name = mnt_occupation_watch
+			key = scope:mnt_occupation_new_capital
+			value = scope:mnt_occupation_new_capital.owner
+		}
+
+		scope:mnt_occupation_new_capital = { mnt_occupation_fill_at_risk_list = yes }
+	}
+}

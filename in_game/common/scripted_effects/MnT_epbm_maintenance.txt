@@ -1,0 +1,572 @@
+﻿# EPBM (estates pay building maintenance) prices building maintenance and charges it to the estates. A building's
+# maintenance is the market price of its maintenance method's inputs. The script bills each estate building to the
+# estate that owns it, out of that estate's local wealth. It puts every other building into a shared bill and splits
+# that bill over the estate treasuries by estate power. mnt_wealth_charge_estates (MnT_wealth_estate_capital_flow.txt)
+# charges the estates the bills, and a building_upkeep_multiplier refund lowers the country's own maintenance by what
+# the estates paid.
+
+# Root = none. Initializes the EPBM system at game start.
+
+mnt_epbm_initialize = {
+	mnt_epbm_fill_ai_price_caches = yes
+}
+
+# Root = market. Clears cached building prices for a market's location.
+
+mnt_epbm_clear_market_price_caches = {
+	location = {
+		if = {
+			limit = { has_variable_map = mnt_epbm_production_method_cache }
+			clear_variable_map = mnt_epbm_production_method_cache
+		}
+	}
+}
+
+mnt_epbm_fill_ai_price_caches = {
+	# Fills the AI price caches. Countries without land are included, because they can hold foreign buildings.
+	# The monthly epbm.1 computes and charges the bills, so the player needs no starting prices.
+	every_in_list = {
+		list = mnt_start_countries
+		limit = { is_ai = yes any_estate = { estate_type != estate_type:crown_estate } }
+		every_owned_location = { mnt_epbm_price_location_buildings = yes }
+		mnt_epbm_price_foreign_buildings = yes
+	}
+}
+
+# The shared bill, for every building that is not an estate building.
+
+# The player path runs this effect every month. The AI path splits the work: the balanced sweep prices locations,
+# foreign buildings are priced yearly, and mnt_epbm_aggregate_maintenance adds the totals monthly before the estates
+# are charged.
+
+mnt_epbm_calculate_maintenance = {
+	set_local_variable = { name = mnt_epbm_total_cost value = 0 }
+
+	every_owned_building = {
+		limit = { mnt_epbm_building_has_shared_maintenance = yes }
+		save_temporary_scope_as = mnt_epbm_building
+		mnt_epbm_price_building = yes
+
+		if = {
+			limit = { local_var:mnt_epbm_building_cost > 0 }
+			change_local_variable = { name = mnt_epbm_total_cost add = local_var:mnt_epbm_building_cost }
+		}
+	}
+
+	every_owned_foreign_building = {
+		limit = { mnt_epbm_building_has_shared_maintenance = yes }
+		save_temporary_scope_as = mnt_epbm_building
+		mnt_epbm_price_building = yes
+
+		if = {
+			limit = { local_var:mnt_epbm_building_cost > 0 }
+			change_local_variable = { name = mnt_epbm_total_cost add = local_var:mnt_epbm_building_cost }
+		}
+	}
+
+	mnt_epbm_scale_costs = yes
+}
+
+# Scope: country. The post-iteration phase shared by mnt_epbm_calculate_maintenance
+# and mnt_epbm_aggregate_maintenance. Expects local_var:mnt_epbm_total_cost. The
+# per-estate split happens in mnt_wealth_charge_estates.
+
+mnt_epbm_scale_costs = {
+	set_variable = {
+		name = mnt_epbm_charge_factor
+		value = { value = mnt_epbm_cost_share multiply = mnt_epbm_inflation_factor }
+	}
+
+	change_local_variable = { name = mnt_epbm_total_cost multiply = var:mnt_epbm_charge_factor }
+}
+
+# Scope: location (AI-owned). Prices every domestic building here that is not an estate building or blacklisted, and
+# stores the total in mnt_epbm_location_cost. The balanced sweep calls this once a year per location, and game start calls it
+# once for every AI location. The change in mnt_epbm_location_cost goes into the owner's mnt_epbm_location_cost_total.
+
+mnt_epbm_price_location_buildings = {
+	if = {
+		limit = { owner = { is_ai = yes } }
+		set_local_variable = { name = mnt_epbm_location_cost_before value = 0 }
+
+		if = {
+			limit = { has_variable = mnt_epbm_location_cost }
+			set_local_variable = { name = mnt_epbm_location_cost_before value = var:mnt_epbm_location_cost }
+		}
+
+		set_variable = { name = mnt_epbm_location_cost value = 0 }
+
+		every_buildings_in_location = {
+			limit = { mnt_epbm_building_has_shared_maintenance = yes is_building_owned_by = location.owner }
+			save_temporary_scope_as = mnt_epbm_building
+			mnt_epbm_price_building = yes
+
+			if = {
+				limit = { local_var:mnt_epbm_building_cost > 0 }
+				location = { change_variable = { name = mnt_epbm_location_cost add = local_var:mnt_epbm_building_cost } }
+			}
+		}
+
+		set_local_variable = {
+			name = mnt_epbm_location_cost_change
+			value = { value = var:mnt_epbm_location_cost subtract = local_var:mnt_epbm_location_cost_before }
+		}
+
+		owner = {
+			if = {
+				limit = { has_variable = mnt_epbm_location_cost_total }
+				change_variable = { name = mnt_epbm_location_cost_total add = local_var:mnt_epbm_location_cost_change }
+			}
+		}
+	}
+}
+
+# Scope: country. mnt_epbm_location_cost_total is the sum of mnt_epbm_location_cost over the owned locations. The location pass
+# and the owner change hook keep it exact. This full sum creates it for a new country. It also rebuilds it after a
+# civil war, because the engine gives the survivor the other side's variables outside the owner change hook.
+
+mnt_epbm_recount_location_cost_total = {
+	set_local_variable = { name = mnt_epbm_location_cost_sum value = 0 }
+
+	every_owned_location = {
+		limit = { has_variable = mnt_epbm_location_cost }
+		change_local_variable = { name = mnt_epbm_location_cost_sum add = var:mnt_epbm_location_cost }
+	}
+
+	set_variable = { name = mnt_epbm_location_cost_total value = local_var:mnt_epbm_location_cost_sum }
+}
+
+# Scope: location, from on_location_changed_owner. Moves this location's
+# priced cost from the loser's total to the winner's total.
+
+mnt_epbm_move_location_cost_to_new_owner = {
+	if = {
+		limit = { has_variable = mnt_epbm_location_cost }
+		set_local_variable = { name = mnt_epbm_moved_cost value = var:mnt_epbm_location_cost }
+
+		scope:loser ?= {
+			if = {
+				limit = { has_variable = mnt_epbm_location_cost_total }
+				change_variable = { name = mnt_epbm_location_cost_total subtract = local_var:mnt_epbm_moved_cost }
+			}
+		}
+
+		scope:winner ?= {
+			if = {
+				limit = { has_variable = mnt_epbm_location_cost_total }
+				change_variable = { name = mnt_epbm_location_cost_total add = local_var:mnt_epbm_moved_cost }
+			}
+		}
+	}
+}
+
+# Scope: country (AI). Prices foreign buildings. Runs yearly via epbm.2.
+
+mnt_epbm_price_foreign_buildings = {
+	set_variable = { name = mnt_epbm_foreign_cost value = 0 }
+
+	every_owned_foreign_building = {
+		limit = { mnt_epbm_building_has_shared_maintenance = yes }
+		save_temporary_scope_as = mnt_epbm_building
+		mnt_epbm_price_building = yes
+
+		if = {
+			limit = { local_var:mnt_epbm_building_cost > 0 }
+			owner = { change_variable = { name = mnt_epbm_foreign_cost add = local_var:mnt_epbm_building_cost } }
+		}
+	}
+}
+
+# Scope: country (AI). Monthly aggregation: reads the running total of the
+# location-level costs written by the balanced sweep, adds the yearly foreign
+# costs, then runs the shared post-iteration phase.
+
+mnt_epbm_aggregate_maintenance = {
+	if = {
+		limit = { NOT = { has_variable = mnt_epbm_location_cost_total } }
+		mnt_epbm_recount_location_cost_total = yes
+	}
+
+	set_local_variable = { name = mnt_epbm_total_cost value = var:mnt_epbm_location_cost_total }
+
+	if = {
+		limit = { has_variable = mnt_epbm_foreign_cost }
+		change_local_variable = { name = mnt_epbm_total_cost add = var:mnt_epbm_foreign_cost }
+	}
+
+	mnt_epbm_scale_costs = yes
+}
+
+# Pricing one building. Each market caches the price of each method. mnt_epbm_clear_market_price_caches clears the
+# caches each month through monthly_market_pulse_MnT (epbm_on_actions.txt).
+
+mnt_epbm_price_building = {
+	# Sets mnt_epbm_building_cost to the building's monthly maintenance: the price of its maintenance method's inputs in its market, at
+	# its level and efficiency.
+	set_local_variable = { name = mnt_epbm_building_cost value = 0 }
+	set_local_variable = { name = mnt_epbm_method_found  value = 0 }
+
+	random_production_method_of_building = {
+		# The existence check comes first, because it is cheaper than iterating the goods list and it rejects most methods.
+		limit = {
+			NOT = { exists = produced_goods }
+			any_required_goods = { count >= 1 }
+			is_available_for = scope:mnt_epbm_building.owner
+			is_allowed_for = scope:mnt_epbm_building.owner
+			is_visible_for = scope:mnt_epbm_building.owner
+		}
+		save_temporary_scope_as = mnt_epbm_production_method
+		set_local_variable = { name = mnt_epbm_method_found value = 1 }
+
+		prev = {
+			# Saved here, not by the callers: most buildings have no maintenance method and never reach this point.
+			building_type ?= { save_temporary_scope_as = mnt_epbm_building_type }
+			location ?= { market ?= { save_temporary_scope_as = mnt_epbm_market } }
+			mnt_epbm_read_cached_method_price = yes
+
+			if = { limit = { local_var:mnt_epbm_production_method_cache_hit = 0 } mnt_epbm_price_method_from_inputs = yes }
+
+			mnt_epbm_apply_building_level_and_efficiency = yes
+		}
+	}
+
+	mnt_epbm_record_building_type_without_maintenance = yes
+}
+
+mnt_epbm_read_cached_method_price = {
+	# Sets mnt_epbm_per_level_price to the market's cached per-level price of the maintenance method. A cached 0 counts as a price, so a
+	# method with free inputs is not priced again.
+	set_local_variable = { name = mnt_epbm_per_level_price             value = 0 }
+	set_local_variable = { name = mnt_epbm_production_method_cache_hit value = 0 }
+
+	scope:mnt_epbm_market = {
+		location = {
+			if = {
+				limit = {
+					has_variable_map = mnt_epbm_production_method_cache
+					is_key_in_variable_map = { name = mnt_epbm_production_method_cache target = scope:mnt_epbm_production_method }
+				}
+				set_local_variable = {
+					name = mnt_epbm_per_level_price
+					value = "variable_map(mnt_epbm_production_method_cache|scope:mnt_epbm_production_method)"
+				}
+				set_local_variable = { name = mnt_epbm_production_method_cache_hit value = 1 }
+			}
+		}
+	}
+}
+
+mnt_epbm_price_method_from_inputs = {
+	# Sum the input prices in the market, then divide out market access and efficiency to get a base per-level price.
+	scope:mnt_epbm_production_method = {
+		every_required_goods = {
+			save_temporary_scope_as = mnt_epbm_current_good
+			set_local_variable = { name = mnt_epbm_price value = "price_in_market(scope:mnt_epbm_market)" }
+
+			scope:mnt_epbm_building = {
+				set_local_variable = { name = mnt_epbm_quantity value = "building_goods_input(scope:mnt_epbm_current_good)" }
+			}
+
+			change_local_variable = {
+				name = mnt_epbm_building_cost
+				add = { value = local_var:mnt_epbm_price multiply = local_var:mnt_epbm_quantity }
+			}
+		}
+	}
+
+	set_local_variable = { name = mnt_epbm_location_market_access value = "location.market_access" }
+	set_local_variable = {
+		name = mnt_epbm_building_efficiency
+		value = "location.building_efficiency(scope:mnt_epbm_building_type)"
+	}
+
+	if = {
+		limit = { local_var:mnt_epbm_location_market_access > 0 }
+		change_local_variable = { name = mnt_epbm_building_cost divide = local_var:mnt_epbm_location_market_access }
+	}
+
+	if = {
+		limit = { local_var:mnt_epbm_building_efficiency > 0 }
+		change_local_variable = { name = mnt_epbm_building_cost divide = local_var:mnt_epbm_building_efficiency }
+	}
+
+	set_local_variable = {
+		name = mnt_epbm_per_level_price
+		value = { value = local_var:mnt_epbm_building_cost divide = building_level }
+	}
+
+	mnt_epbm_cache_method_price = yes
+}
+
+mnt_epbm_cache_method_price = {
+	# Stores the per-level price in the market's cache and in the building tooltip's display map. Only a building with
+	# staff and market access writes it. An unstaffed, cut-off or foreign building reads 0 inputs, and a cached 0 would
+	# stop every building with this method in the market from pricing.
+	if = {
+		limit = { local_var:mnt_epbm_building_efficiency > 0 local_var:mnt_epbm_location_market_access > 0 }
+		scope:mnt_epbm_market = {
+			location = {
+				add_to_variable_map = {
+					name = mnt_epbm_production_method_cache
+					key = scope:mnt_epbm_production_method
+					value = local_var:mnt_epbm_per_level_price
+				}
+
+				# Not cleared monthly, so the building tooltip keeps the latest price between pricings.
+				if = {
+					limit = {
+						has_variable_map = mnt_epbm_building_type_display
+						is_key_in_variable_map = { name = mnt_epbm_building_type_display target = scope:mnt_epbm_building_type }
+					}
+					remove_from_variable_map = { name = mnt_epbm_building_type_display key = scope:mnt_epbm_building_type }
+				}
+
+				add_to_variable_map = {
+					name = mnt_epbm_building_type_display
+					key = scope:mnt_epbm_building_type
+					value = local_var:mnt_epbm_per_level_price
+				}
+			}
+		}
+	}
+}
+
+mnt_epbm_apply_building_level_and_efficiency = {
+	# Sets mnt_epbm_building_cost to the per-level price times the building's level and efficiency. Foreign buildings always
+	# read efficiency 0, so they use the level only.
+	if = {
+		limit = { is_building_owned_by = location.owner }
+		set_local_variable = {
+			name = mnt_epbm_building_efficiency
+			value = "location.building_efficiency(scope:mnt_epbm_building_type)"
+		}
+	}
+	else = {
+		set_local_variable = { name = mnt_epbm_building_efficiency value = 1 }
+	}
+
+	set_local_variable = {
+		name = mnt_epbm_building_cost
+		value = {
+			value = local_var:mnt_epbm_per_level_price
+			multiply = building_level
+			multiply = local_var:mnt_epbm_building_efficiency
+		}
+	}
+}
+
+mnt_epbm_record_building_type_without_maintenance = {
+	# A building type with no maintenance method never prices, so mnt_epbm_no_maintenance_types records it and the pricing loops skip
+	# its buildings. The map is never cleared. A building type's methods are all maintenance or all production, so the active
+	# methods decide for the whole type. The test leaves out the owner checks, so an owner-gated maintenance method does not
+	# record its type. An unopened building can have no active method, so it records nothing.
+	if = {
+		limit = {
+			local_var:mnt_epbm_method_found = 0
+			is_opened = yes
+			NOT = {
+				any_production_method_of_building = { NOT = { exists = produced_goods } any_required_goods = { count >= 1 } }
+			}
+		}
+		building_type = { save_temporary_scope_as = mnt_epbm_no_maintenance_type }
+
+		add_to_global_variable_map = {
+			name = mnt_epbm_no_maintenance_types
+			key = scope:mnt_epbm_no_maintenance_type
+			value = yes
+		}
+	}
+}
+
+# Estate buildings. The rate cache at each gold update prices them (MnT_wealth_update.txt).
+
+# Scope: location. Prices the location's estate buildings for the estate that owns each one, in gold per month after
+# the owner's mnt_epbm_charge_factor. The prices go in mnt_epbm_estate_building_cost, keyed by estate type, and the sum goes in
+# mnt_epbm_estate_building_cost_total. Runs in mnt_wealth_cache_location_rates, so the prices hold until the next update.
+# The crown pays for its own buildings.
+
+mnt_epbm_price_location_estate_buildings = {
+	if = { limit = { has_variable_map = mnt_epbm_estate_building_cost } clear_variable_map = mnt_epbm_estate_building_cost }
+
+	if = {
+		limit = { has_variable = mnt_epbm_estate_building_cost_total }
+		remove_variable = mnt_epbm_estate_building_cost_total
+	}
+
+	if = {
+		limit = { has_owner = yes }
+
+		owner = {
+			set_local_variable = {
+				name = mnt_epbm_estate_charge_factor
+				value = { value = mnt_epbm_cost_share multiply = mnt_epbm_inflation_factor }
+			}
+		}
+
+		every_buildings_in_location = {
+			limit = {
+				mnt_epbm_building_type_has_maintenance = yes
+				building_category = estate_category
+				exists = estate_type
+				estate_type != estate_type:crown_estate
+			}
+			save_temporary_scope_as = mnt_epbm_building
+			estate_type = { save_temporary_scope_as = mnt_epbm_current_estate_type }
+			mnt_epbm_price_building = yes
+
+			if = { limit = { local_var:mnt_epbm_building_cost > 0 } location = { mnt_epbm_add_location_estate_cost = yes } }
+		}
+	}
+}
+
+# Scope: location. Adds local_var:mnt_epbm_building_cost, after mnt_epbm_charge_factor, to the entry of
+# scope:mnt_epbm_current_estate_type and to the sum.
+
+mnt_epbm_add_location_estate_cost = {
+	set_local_variable = {
+		name = mnt_epbm_estate_cost_added
+		value = { value = local_var:mnt_epbm_building_cost multiply = local_var:mnt_epbm_estate_charge_factor }
+	}
+	set_local_variable = { name = mnt_epbm_estate_cost_here value = local_var:mnt_epbm_estate_cost_added }
+
+	if = {
+		limit = {
+			has_variable_map = mnt_epbm_estate_building_cost
+			is_key_in_variable_map = { name = mnt_epbm_estate_building_cost target = scope:mnt_epbm_current_estate_type }
+		}
+		change_local_variable = {
+			name = mnt_epbm_estate_cost_here
+			add = "variable_map(mnt_epbm_estate_building_cost|scope:mnt_epbm_current_estate_type)"
+		}
+	}
+
+	add_to_variable_map = {
+		name = mnt_epbm_estate_building_cost
+		key = scope:mnt_epbm_current_estate_type
+		value = local_var:mnt_epbm_estate_cost_here
+	}
+
+	if = {
+		limit = { has_variable = mnt_epbm_estate_building_cost_total }
+		change_variable = { name = mnt_epbm_estate_building_cost_total add = local_var:mnt_epbm_estate_cost_added }
+	}
+	else = {
+		set_variable = { name = mnt_epbm_estate_building_cost_total value = local_var:mnt_epbm_estate_cost_added }
+	}
+}
+
+# Charges one estate its maintenance. mnt_wealth_charge_estates (MnT_wealth_estate_capital_flow.txt) runs this once
+# for each estate.
+
+mnt_epbm_charge_estate_maintenance = {
+	# Charges the estate its share of the shared building bill, split by estate power, for each month since it was last
+	# charged. The estate's own buildings are charged to the locations that hold them (mnt_wealth_update_estate).
+	set_local_variable = {
+		name = mnt_wealth_charge_power
+		value = "estate_power(scope:mnt_wealth_charge_estate.estate_type)"
+	}
+	set_local_variable = {
+		name = mnt_epbm_estate_shared_maintenance
+		value = { value = local_var:mnt_epbm_total_cost multiply = local_var:mnt_wealth_charge_power }
+	}
+
+	# Scale for this estate's building_upkeep_multiplier refund.
+	set_local_variable = {
+		name = mnt_epbm_new_maintenance_scale
+		value = { value = local_var:mnt_wealth_charge_power multiply = var:mnt_epbm_charge_factor }
+	}
+
+	# Players pay last month's stored bill and store this month's; the AI pays this month's bill now.
+	if = {
+		limit = { is_ai = no }
+		mnt_epbm_defer_player_maintenance_bill = yes
+	}
+	else = {
+		set_local_variable = { name = mnt_wealth_charge_maintenance value = local_var:mnt_epbm_estate_shared_maintenance }
+		add_to_variable_map = {
+			name = mnt_epbm_maintenance_scale_last_month
+			key = scope:mnt_wealth_charge_estate.estate_type
+			value = local_var:mnt_epbm_new_maintenance_scale
+		}
+	}
+
+	if = {
+		limit = { local_var:mnt_wealth_charge_maintenance > 0 }
+		change_local_variable = {
+			name = mnt_wealth_charge_net
+			subtract = { value = local_var:mnt_wealth_charge_maintenance multiply = local_var:mnt_wealth_charge_months }
+		}
+	}
+}
+
+mnt_epbm_defer_player_maintenance_bill = {
+	# Charges the player the bill stored last month and stores this month's bill to charge next month. A player estate
+	# with no stored bill pays this month's bill.
+	set_local_variable = { name = mnt_wealth_charge_maintenance   value = local_var:mnt_epbm_estate_shared_maintenance }
+	set_local_variable = { name = mnt_epbm_bill_maintenance_scale value = local_var:mnt_epbm_new_maintenance_scale }
+
+	if = {
+		limit = {
+			has_variable_map = mnt_epbm_maintenance_charge
+			is_key_in_variable_map = { name = mnt_epbm_maintenance_charge target = scope:mnt_wealth_charge_estate }
+		}
+		set_local_variable = {
+			name = mnt_wealth_charge_maintenance
+			value = "variable_map(mnt_epbm_maintenance_charge|scope:mnt_wealth_charge_estate)"
+		}
+		set_local_variable = { name = mnt_epbm_bill_maintenance_scale value = 0 }
+
+		if = {
+			limit = {
+				has_variable_map = mnt_epbm_maintenance_scale
+				is_key_in_variable_map = { name = mnt_epbm_maintenance_scale target = scope:mnt_wealth_charge_estate.estate_type }
+			}
+			set_local_variable = {
+				name = mnt_epbm_bill_maintenance_scale
+				value = "variable_map(mnt_epbm_maintenance_scale|scope:mnt_wealth_charge_estate.estate_type)"
+			}
+		}
+	}
+
+	mnt_epbm_record_maintenance_display_tiers = yes
+
+	# The refund scale, which the building maintenance refund reads for every country.
+	add_to_variable_map = {
+		name = mnt_epbm_maintenance_scale_last_month
+		key = scope:mnt_wealth_charge_estate.estate_type
+		value = local_var:mnt_epbm_bill_maintenance_scale
+	}
+
+	# This month's bill, charged next month.
+	add_to_variable_map = {
+		name = mnt_epbm_maintenance_charge
+		key = scope:mnt_wealth_charge_estate
+		value = local_var:mnt_epbm_estate_shared_maintenance
+	}
+	add_to_variable_map = {
+		name = mnt_epbm_maintenance_scale
+		key = scope:mnt_wealth_charge_estate.estate_type
+		value = local_var:mnt_epbm_new_maintenance_scale
+	}
+}
+
+mnt_epbm_record_maintenance_display_tiers = {
+	# Moves last month's maintenance to the two-months-ago tier and records the maintenance charged now as last month's.
+	if = {
+		limit = {
+			has_variable_map = mnt_epbm_maintenance_charged_last_month
+			is_key_in_variable_map = { name = mnt_epbm_maintenance_charged_last_month target = scope:mnt_wealth_charge_estate }
+		}
+		add_to_variable_map = {
+			name = mnt_epbm_maintenance_charged_two_months_ago
+			key = scope:mnt_wealth_charge_estate
+			value = "variable_map(mnt_epbm_maintenance_charged_last_month|scope:mnt_wealth_charge_estate)"
+		}
+	}
+
+	add_to_variable_map = {
+		name = mnt_epbm_maintenance_charged_last_month
+		key = scope:mnt_wealth_charge_estate
+		value = local_var:mnt_wealth_charge_maintenance
+	}
+}

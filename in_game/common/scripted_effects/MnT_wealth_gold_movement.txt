@@ -1,0 +1,233 @@
+﻿# Hooks that move gold into or out of a location. The location hook spreads the change over the estates, and the
+# estate hook changes one estate. A loss larger than an estate's wealth becomes debt in its invested wealth.
+
+mnt_wealth_change_location_wealth = {
+	# Call: mnt_wealth_change_location_wealth = { AMOUNT = <signed gold> }
+	set_local_variable = { name = mnt_wealth_location_wealth_change value = $AMOUNT$ }
+
+	if = {
+		limit = { local_var:mnt_wealth_location_wealth_change != 0 }
+
+		save_temporary_scope_as = mnt_wealth_change_location
+
+		# Each estate gets a share by its wealth here.
+		if = {
+			limit = { var:mnt_wealth_pool > 0 }
+
+			set_local_variable = {
+				name = mnt_wealth_location_wealth_change_per_gold
+				value = {
+					value = local_var:mnt_wealth_location_wealth_change
+					divide = var:mnt_wealth_pool
+				}
+			}
+
+			every_key_in_variable_map = {
+				variable = mnt_wealth_estate_wealth
+				save_temporary_scope_as = mnt_wealth_change_key
+
+				scope:mnt_wealth_change_location = {
+					set_local_variable = { name = mnt_wealth_estate_key value = scope:mnt_wealth_change_key }
+
+					set_local_variable = {
+						name = mnt_wealth_estate_share_of_change
+						value = {
+							value = mnt_wealth_get_estate_wealth
+							multiply = local_var:mnt_wealth_location_wealth_change_per_gold
+						}
+					}
+
+					mnt_wealth_change_estate_wealth = {
+						ESTATE = local_var:mnt_wealth_estate_key
+						AMOUNT = local_var:mnt_wealth_estate_share_of_change
+					}
+				}
+			}
+		}
+		# The pool is empty, so each estate gets a share by relative power instead.
+		else = {
+			every_key_in_variable_map = {
+				variable = mnt_wealth_cached_local_relative_estate_power
+				save_temporary_scope_as = mnt_wealth_change_key
+
+				scope:mnt_wealth_change_location = {
+					set_local_variable = { name = mnt_wealth_estate_key value = scope:mnt_wealth_change_key }
+
+					set_local_variable = {
+						name = mnt_wealth_estate_share_of_change
+						value = {
+							value = local_var:mnt_wealth_location_wealth_change
+							multiply = mnt_wealth_get_relative_power
+						}
+					}
+
+					mnt_wealth_change_estate_wealth = {
+						ESTATE = local_var:mnt_wealth_estate_key
+						AMOUNT = local_var:mnt_wealth_estate_share_of_change
+					}
+				}
+			}
+		}
+	}
+}
+
+mnt_wealth_change_estate_wealth = {
+	# Call: mnt_wealth_change_estate_wealth = { ESTATE = <estate_type> AMOUNT = <signed gold> }
+	set_local_variable = { name = mnt_wealth_estate_key value = $ESTATE$ }
+	set_local_variable = { name = mnt_wealth_change_estate_wealth_before value = mnt_wealth_get_estate_wealth }
+
+	set_local_variable = {
+		name = mnt_wealth_change_estate_wealth_after
+		value = {
+			value = local_var:mnt_wealth_change_estate_wealth_before
+			add = $AMOUNT$
+		}
+	}
+
+	# A loss larger than the estate wealth here takes it to 0, and the rest becomes debt in invested wealth.
+	if = {
+		limit = { local_var:mnt_wealth_change_estate_wealth_after < 0 }
+
+		set_local_variable = {
+			name = mnt_wealth_change_estate_wealth_invested_after
+			value = {
+				value = mnt_wealth_get_invested_wealth
+				add = local_var:mnt_wealth_change_estate_wealth_after
+			}
+		}
+
+		add_to_variable_map = {
+			name = mnt_wealth_invested_wealth
+			key = local_var:mnt_wealth_estate_key
+			value = local_var:mnt_wealth_change_estate_wealth_invested_after
+		}
+
+		set_local_variable = { name = mnt_wealth_change_estate_wealth_after value = 0 }
+	}
+
+	add_to_variable_map = {
+		name = mnt_wealth_estate_wealth
+		key = local_var:mnt_wealth_estate_key
+		value = local_var:mnt_wealth_change_estate_wealth_after
+	}
+
+	# Debt is outside the pool, so the pool changes by the estate wealth change only.
+	change_variable = { name = mnt_wealth_pool add = local_var:mnt_wealth_change_estate_wealth_after }
+	change_variable = { name = mnt_wealth_pool subtract = local_var:mnt_wealth_change_estate_wealth_before }
+
+	mnt_wealth_repay_estate_debt_from_wealth = yes
+}
+
+mnt_wealth_repay_estate_debt_from_wealth = {
+	# Pays the estate's debt here from its wealth here. Debt is negative invested wealth, so the payment moves gold from
+	# estate wealth into invested wealth until the debt is gone or the wealth runs out. The cache calls it when it drifts
+	# estate wealth, and the survey and mnt_wealth_change_estate_wealth call it too, so wealth does not wait next to debt.
+	# Reads local_var:mnt_wealth_estate_key.
+	if = {
+		limit = { mnt_wealth_get_invested_wealth < 0 mnt_wealth_get_estate_wealth > 0 }
+		set_local_variable = {
+			name = mnt_wealth_debt_repaid_from_wealth
+			value = { value = mnt_wealth_get_invested_wealth multiply = -1 max = mnt_wealth_get_estate_wealth }
+		}
+		set_local_variable = {
+			name = mnt_wealth_debt_repaid_wealth_after
+			value = { value = mnt_wealth_get_estate_wealth subtract = local_var:mnt_wealth_debt_repaid_from_wealth }
+		}
+		set_local_variable = {
+			name = mnt_wealth_debt_repaid_invested_after
+			value = { value = mnt_wealth_get_invested_wealth add = local_var:mnt_wealth_debt_repaid_from_wealth }
+		}
+		add_to_variable_map = { name = mnt_wealth_estate_wealth key = local_var:mnt_wealth_estate_key value = local_var:mnt_wealth_debt_repaid_wealth_after }
+		add_to_variable_map = { name = mnt_wealth_invested_wealth key = local_var:mnt_wealth_estate_key value = local_var:mnt_wealth_debt_repaid_invested_after }
+		change_variable = { name = mnt_wealth_pool subtract = local_var:mnt_wealth_debt_repaid_from_wealth }
+	}
+}
+
+# Estate construction. The estate deposits its building budget into its national estate gold, runs
+# construct_estate_building and takes back the rest. Its wealth here pays the measured cost times the level factor.
+# The engine charges estates no increase per level.
+
+mnt_wealth_start_estate_construction = {
+	# Call: mnt_wealth_start_estate_construction = { ESTATE = nobles|clergy|burghers|peasants|... }
+	# Reads the planned building in scope:mnt_wealth_building_candidate, scope:mnt_wealth_planning_location and
+	# local_var:mnt_wealth_estate_key. mnt_wealth_plan_price_estate_building has already set the plan price and level factor.
+	set_local_variable = { name = mnt_wealth_construction_deposit value = mnt_wealth_estate_building_budget }
+	owner = {
+		"estate(local_var:mnt_wealth_estate_key)" = { save_temporary_scope_as = mnt_wealth_construction_estate }
+		set_local_variable = { name = mnt_wealth_estate_gold_before value = scope:mnt_wealth_construction_estate.estate_gold }
+		add_gold_to_estate = { estate_type = estate_type:$ESTATE$_estate value = local_var:mnt_wealth_construction_deposit }
+	}
+	construct_estate_building = {
+		building_type = scope:mnt_wealth_building_candidate
+		estate_type = estate_type:$ESTATE$_estate
+	}
+	set_local_variable = {
+		name = mnt_wealth_construction_price
+		value = {
+			value = local_var:mnt_wealth_estate_gold_before
+			add = local_var:mnt_wealth_construction_deposit
+			subtract = scope:mnt_wealth_construction_estate.estate_gold
+		}
+	}
+	# The national estate gold ends where it started.
+	owner = {
+		add_gold_to_estate = {
+			estate_type = estate_type:$ESTATE$_estate
+			value = { value = local_var:mnt_wealth_estate_gold_before subtract = scope:mnt_wealth_construction_estate.estate_gold }
+		}
+	}
+	# A cost more than 1% away from the plan price means that the estimate no longer matches the game. 
+	# Log an error so we can know it's happening.
+	set_local_variable = {
+		name = mnt_wealth_construction_price_ratio
+		value = { value = local_var:mnt_wealth_construction_price divide = local_var:mnt_wealth_planned_building_price }
+	}
+	if = {
+		limit = {
+			local_var:mnt_wealth_construction_price > 0
+			OR = {
+				local_var:mnt_wealth_construction_price_ratio > 1.01
+				local_var:mnt_wealth_construction_price_ratio < 0.99
+			}
+		}
+		scope:mnt_wealth_building_candidate = {
+			error_log = "MNT_WEALTH_PLAN_PRICE [THIS.GetBuildingType.GetNameWithNoTooltip] in [PREV.GetLocation.GetTag]: plan price [SCOPE.GetLocalVariable('mnt_wealth_planned_building_price').GetValue|2], charge [SCOPE.GetLocalVariable('mnt_wealth_construction_price').GetValue|2]"
+		}
+	}
+	set_local_variable = {
+		name = mnt_wealth_construction_charge
+		value = {
+			value = local_var:mnt_wealth_construction_price
+			multiply = local_var:mnt_wealth_planned_building_price_factor
+			multiply = -1
+		}
+	}
+	mnt_wealth_change_estate_wealth = { ESTATE = local_var:mnt_wealth_estate_key AMOUNT = local_var:mnt_wealth_construction_charge }
+	# The wealth tooltips show gold changes in the following month. Changes in the same month add together. A change in a new month overwrites the old ones.
+	set_local_variable = { name = mnt_wealth_construction_charged_month_now value = mnt_wealth_months_since_campaign_start }
+	if = {
+		limit = {
+			NAND = {
+				has_variable = mnt_wealth_construction_charged_month
+				var:mnt_wealth_construction_charged_month = local_var:mnt_wealth_construction_charged_month_now
+			}
+		}
+		clear_variable_map = mnt_wealth_estate_construction_charged
+		set_variable = { name = mnt_wealth_construction_charged_month value = local_var:mnt_wealth_construction_charged_month_now }
+	}
+	set_local_variable = {
+		name = mnt_wealth_estate_construction_charged_here
+		value = { value = local_var:mnt_wealth_construction_charge multiply = -1 }
+	}
+	if = {
+		limit = {
+			has_variable_map = mnt_wealth_estate_construction_charged
+			is_key_in_variable_map = { name = mnt_wealth_estate_construction_charged target = local_var:mnt_wealth_estate_key }
+		}
+		change_local_variable = {
+			name = mnt_wealth_estate_construction_charged_here
+			add = "variable_map(mnt_wealth_estate_construction_charged|local_var:mnt_wealth_estate_key)"
+		}
+	}
+	add_to_variable_map = { name = mnt_wealth_estate_construction_charged key = local_var:mnt_wealth_estate_key value = local_var:mnt_wealth_estate_construction_charged_here }
+}
