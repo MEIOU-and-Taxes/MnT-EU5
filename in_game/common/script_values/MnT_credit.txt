@@ -51,12 +51,251 @@ mnt_credit_loan_demand_multiplier = {
 	}
 }
 
-# Native supply, read only when capturing a new interest calculation.
-mnt_credit_current_market_supply = {
+# Native building/trade supply only (excluding bank treasury staking).
+# Reads the pre-injection snapshot cached by mnt_bank_staking_monthly_update so add_goods_supply is never double-counted.
+mnt_credit_native_market_supply = {
     value = 0
-    if = { limit = { exists = capital.market }
+    if = {
+        limit = {
+            exists = capital.market
+            exists = capital.market.location
+            capital.market.location = { has_variable = mnt_bank_stake_mkt_native_supply }
+        }
+        value = "capital.market.location.var:mnt_bank_stake_mkt_native_supply"
+    }
+    else_if = { limit = { exists = capital.market }
         value = "capital.market.goods_supply_in_market(goods:credit)"
     }
+}
+
+# Location scope: scales mnt_credit_market_attraction_auto (0 to +0.15 local_trade_center_power).
+mnt_credit_market_attraction_auto_scale = {
+    value = 0
+    if = {
+        limit = { has_variable = mnt_credit_market_attraction_bonus }
+        value = var:mnt_credit_market_attraction_bonus
+        min = 0
+        max = 0.15
+    }
+}
+
+# Country scope: +5% global_credit_output_modifier per granted mnt_banking_charter, capped at +20% (4 charters).
+mnt_chartered_banking_houses_scale = {
+    value = 0
+    every_related_country = {
+        type = mnt_banking_charter
+        add = 0.05
+    }
+    min = 0
+    max = 0.20
+}
+
+# Country scope: scales mnt_stock_dividends_income_auto (monthly_gold_income = 1).
+mnt_stock_dividends_income_scale = {
+    value = 0
+    if = {
+        limit = { has_variable = mnt_stock_monthly_dividends }
+        value = var:mnt_stock_monthly_dividends
+        min = 0
+    }
+}
+
+# Country scope: scales mnt_bank_staking_income_auto (monthly_gold_income = 1).
+mnt_bank_staking_income_scale = {
+    value = 0
+    if = {
+        limit = { has_variable = mnt_bank_stake_monthly_income }
+        value = var:mnt_bank_stake_monthly_income
+        min = 0
+    }
+}
+
+# Country scope: scales mnt_bank_staking_loss_auto (monthly_gold_expense = 1).
+mnt_bank_staking_loss_scale = {
+    value = 0
+    if = {
+        limit = {
+            is_during_bankruptcy = no
+            has_variable = mnt_bank_stake_monthly_loss
+        }
+        value = var:mnt_bank_stake_monthly_loss
+        min = 0
+    }
+}
+
+# Country scope: total capital (liquid treasury + locked staked vault) used to sort banking houses globally.
+mnt_bank_total_capital = {
+    value = gold
+    if = {
+        limit = { has_variable = mnt_bank_staked_capital }
+        add = var:mnt_bank_staked_capital
+    }
+}
+
+# Country scope (expects scope:mnt_stk_mloc): bank's local gold stake in that market for tooltip descending sort.
+mnt_bank_stake_local_sort_val = {
+    value = 0
+    if = {
+        limit = {
+            exists = scope:mnt_stk_mloc
+            has_variable_map = mnt_bank_stake_co_gold_map
+            is_key_in_variable_map = { name = mnt_bank_stake_co_gold_map target = scope:mnt_stk_mloc }
+        }
+        value = "variable_map(mnt_bank_stake_co_gold_map|scope:mnt_stk_mloc)"
+    }
+}
+
+# Location scope (expects scope:mnt_stk_bank): bank's monthly staking yield in this market for descending sort.
+mnt_bank_stake_mkt_yield_sort_val = {
+    value = 0
+    if = {
+        limit = {
+            exists = scope:mnt_stk_bank
+            has_variable_map = mnt_bank_stake_mkt_yield_map
+            is_key_in_variable_map = { name = mnt_bank_stake_mkt_yield_map target = scope:mnt_stk_bank }
+        }
+        value = "variable_map(mnt_bank_stake_mkt_yield_map|scope:mnt_stk_bank)"
+    }
+}
+
+# Location scope (expects scope:mnt_stk_bank): bank's crisis write-down gold in this market for descending sort.
+mnt_bank_stake_mkt_loss_sort_val = {
+    value = 0
+    if = {
+        limit = {
+            exists = scope:mnt_stk_bank
+            has_variable_map = mnt_bank_stake_mkt_loss_map
+            is_key_in_variable_map = { name = mnt_bank_stake_mkt_loss_map target = scope:mnt_stk_bank }
+        }
+        value = "variable_map(mnt_bank_stake_mkt_loss_map|scope:mnt_stk_bank)"
+    }
+}
+
+# Company scope (expects scope:mnt_stock_inv_country): monthly dividend paid to that investor (tie-broken by shares * price) for descending sort.
+mnt_stock_inv_div_sort_val = {
+    value = 0
+    if = {
+        limit = {
+            exists = scope:mnt_stock_inv_country
+            has_variable_map = mnt_stock_co_div_paid_map
+            is_key_in_variable_map = { name = mnt_stock_co_div_paid_map target = scope:mnt_stock_inv_country }
+        }
+        value = "variable_map(mnt_stock_co_div_paid_map|scope:mnt_stock_inv_country)"
+        multiply = 1000
+    }
+    if = {
+        limit = {
+            exists = scope:mnt_stock_inv_country
+            has_variable_map = mnt_stock_shares_map
+            is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_stock_inv_country }
+        }
+        add = {
+            value = "variable_map(mnt_stock_shares_map|scope:mnt_stock_inv_country)"
+            multiply = mnt_stock_current_share_price
+            multiply = 0.0001
+        }
+    }
+}
+
+# Location scope (market center): exact negative temporary demand offset currently baked into
+# market.goods_demand_in_market(goods:credit) (prev_neg on Days 4-30 before Day-1 refresh; neg_dem on Days 1-3).
+mnt_credit_display_active_neg = {
+    value = 0
+    if = {
+        limit = {
+            exists = market
+            market = {
+                OR = {
+                    has_temporary_demand = demand:mnt_bank_liquidity_supply1
+                    has_temporary_demand = demand:mnt_bank_liquidity_supply2
+                }
+            }
+        }
+        if = {
+            limit = {
+                has_variable = mnt_bank_stake_mkt_dem_net_prev
+                has_variable = mnt_bank_stake_mkt_prev_neg
+                "market.goods_demand_in_market(goods:credit)" = var:mnt_bank_stake_mkt_dem_net_prev
+            }
+            value = var:mnt_bank_stake_mkt_prev_neg
+        }
+        else_if = {
+            limit = { has_variable = mnt_bank_stake_mkt_neg_dem }
+            value = var:mnt_bank_stake_mkt_neg_dem
+        }
+    }
+    min = 0
+}
+
+# Location scope (market center): true displayed Credit supply = native production/imports + active staked liquidity.
+# Strips Day-4 add_goods_supply's temporary UI increment so staked liquidity is always counted ONCE (never twice!).
+mnt_credit_display_supply = {
+    value = 0
+    if = {
+        limit = { exists = market }
+        value = "market.goods_supply_in_market(goods:credit)"
+        if = {
+            limit = {
+                has_variable = mnt_bank_stake_mkt_injected
+                var:mnt_bank_stake_mkt_injected > 0.001
+                OR = {
+                    AND = {
+                        has_variable = mnt_bank_stake_mkt_sup_after
+                        "market.goods_supply_in_market(goods:credit)" = var:mnt_bank_stake_mkt_sup_after
+                    }
+                    AND = {
+                        has_variable = mnt_bank_stake_mkt_dem_net_prev
+                        has_variable = mnt_bank_stake_mkt_native_supply
+                        "market.goods_demand_in_market(goods:credit)" = var:mnt_bank_stake_mkt_dem_net_prev
+                        "market.goods_supply_in_market(goods:credit)" >= {
+                            value = var:mnt_bank_stake_mkt_native_supply
+                            add = var:mnt_bank_stake_mkt_injected
+                            subtract = 0.05
+                        }
+                    }
+                }
+            }
+            subtract = var:mnt_bank_stake_mkt_injected
+        }
+        add = mnt_credit_display_active_neg
+        min = 0
+    }
+}
+
+# Location scope (market center): true displayed Credit demand = raw pre-offset demand (with negative offset restored).
+mnt_credit_display_demand = {
+    value = 0
+    if = {
+        limit = { exists = market }
+        value = "market.goods_demand_in_market(goods:credit)"
+        add = mnt_credit_display_active_neg
+        min = 0
+    }
+}
+
+# Location scope (market center): true displayed Credit balance (matches engine Day-1 price balance on ALL days 1-30).
+mnt_credit_display_balance = {
+    value = mnt_credit_display_supply
+    subtract = mnt_credit_display_demand
+}
+
+# Credit supply backed by banking-country staked treasuries in capital market.
+mnt_credit_staked_market_supply = {
+    value = 0
+    if = {
+        limit = {
+            exists = capital.market
+            exists = capital.market.location
+            capital.market.location = { has_variable = mnt_bank_stake_mkt_total_credit }
+        }
+        value = "capital.market.location.var:mnt_bank_stake_mkt_total_credit"
+    }
+}
+
+# Total effective credit supply (native buildings + staked bank treasury liquidity), read when capturing a new interest calculation.
+mnt_credit_current_market_supply = {
+    value = mnt_credit_native_market_supply
+    add = mnt_credit_staked_market_supply
 }
 
 # Country scope: replace only the cached loan component with the live ledger.
@@ -74,6 +313,22 @@ mnt_credit_current_lending_demand = {
     }
     else_if = { limit = { exists = capital.market }
         value = "capital.market.goods_demand_in_market(goods:credit)"
+        if = {
+            limit = {
+                exists = capital.market.location
+                capital.market.location = {
+                    has_variable = mnt_bank_stake_mkt_neg_dem
+                    var:mnt_bank_stake_mkt_neg_dem > 0
+                }
+                capital.market = {
+                    OR = {
+                        has_temporary_demand = demand:mnt_bank_liquidity_supply1
+                        has_temporary_demand = demand:mnt_bank_liquidity_supply2
+                    }
+                }
+            }
+            add = "capital.market.location.var:mnt_bank_stake_mkt_neg_dem"
+        }
     }
     else = { value = 0 }
 }
@@ -124,6 +379,43 @@ mnt_credit_tooltip_market_supply = {
 mnt_credit_tooltip_market_balance = {
     value = mnt_credit_tooltip_market_supply
     subtract = mnt_credit_lending_demand
+}
+
+# Country-scope tooltip helpers for capital market's staking breakdown in interest tooltip.
+mnt_credit_tooltip_staked_gold = {
+    value = 0
+    if = {
+        limit = {
+            exists = capital.market
+            exists = capital.market.location
+            capital.market.location = { has_variable = mnt_bank_stake_mkt_total_gold }
+        }
+        value = "capital.market.location.var:mnt_bank_stake_mkt_total_gold"
+    }
+}
+
+mnt_credit_tooltip_market_rate_pct = {
+    value = 10
+    if = {
+        limit = {
+            exists = capital.market
+            exists = capital.market.location
+            capital.market.location = { has_variable = mnt_bank_stake_mkt_rate_pct }
+        }
+        value = "capital.market.location.var:mnt_bank_stake_mkt_rate_pct"
+    }
+}
+
+mnt_credit_tooltip_market_util_pct = {
+    value = 0
+    if = {
+        limit = {
+            exists = capital.market
+            exists = capital.market.location
+            capital.market.location = { has_variable = mnt_bank_stake_mkt_util_pct }
+        }
+        value = "capital.market.location.var:mnt_bank_stake_mkt_util_pct"
+    }
 }
 
 # Market scope; the goods price is separate from the inputs used for loan interest.
