@@ -559,9 +559,11 @@ def unit_price_text(base, the_plan, prices):
 
 def modifier_texts(base, the_plan, prices):
     """The modifier type, icon and English name of each unit type price the game has no modifier type for. The game
-    looks for <price>_cost_modifier for every price."""
+    looks for <price>_cost_modifier for every price. A price the game does not have also gets its own English name."""
     types, icons, names = [HEADER], [HEADER], ["﻿l_english:\n"]
     for name in sorted(prices):
+        if f"{name}_maintenance" not in base["prices"]:
+            names.append(f' {name}_maintenance: "${name}$ Maintenance"\n')
         modifier = f"{name}_maintenance_cost_modifier"
         if modifier in base["modifier_types"]:
             continue
