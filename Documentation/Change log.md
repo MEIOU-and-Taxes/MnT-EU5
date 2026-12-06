@@ -132,6 +132,7 @@ Date: 21/05/2026
     - Local food capacity: 500 → 400  
     - Local food production: \-33% → \-25%  
   - RGOs provide less food
+  - The "monthly food" modifier has been removed
 - Estate buildings:  
   - Toll castle:  
     - No longer give fort defense value of 25%  
@@ -166,9 +167,10 @@ Date: 21/05/2026
 - Introducing new PM's for iron and bog iron RGO buildings to replace some large % output modifiers
 - Scales the construction cost of mining RGO's by 110% per level
 - Ups the base level of RGO possible, shift ideal multiplier to base dev scaling.
+- now farm based RGOs use peasants as their workforce, while other RGOs use laborers.
 - Remove the market attraction impact from prestige, trade income vs tax base and staffed building levels to stabalize market size
 - Reduced market attraction from trade attraction buildings by roughly half. Whilst increasing effects of same province/area so markets don't get too small and crowded out by others.
-	
+
 ##### Population
 
 - Cored locations' population growth is not restricted to those of primary culture anymore  
@@ -298,6 +300,7 @@ Date: 21/05/2026
 - Updated the location window RGO value readout to show current RGO building level versus location-specific maximum level.
 - Added a row in the loading screen showing MnT version
 - Added M&T logo in the main menu and remove PDX marketing
+- fixed gui to allign with the food consolidation
 
 ##### Modding
 - Added automated check for correct encodings and line endings via GitHub Actions
@@ -617,6 +620,7 @@ Date: 21/05/2026
 - Development now directly reduced by looting and sieges.
 - Development will now decay at low enough prosperity levels.
 - Promotion rules changed, peasants unable to promote to nobles, many other classes able to promote 'upward'.
+- Adjusted red turban situation integration action, ensuring China has some possibility of unifying.
 
 ##### Population
 - Entire max population system reworked to be more climate related, and lower in general.
