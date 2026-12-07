@@ -832,9 +832,15 @@ mnt_bank_patronage_ai_match_cycle = {
 					}
 					set_local_variable = { name = mnt_bw_src_code value = 3 }
 					if = {
-						limit = { has_variable = mnt_bank_recently_flipped }
+						limit = {
+							OR = {
+								has_variable = mnt_bank_recently_flipped
+								has_variable = mnt_bank_betrayal_flip_pending
+							}
+						}
 						set_local_variable = { name = mnt_bw_src_code value = 5 }
-						remove_variable = mnt_bank_recently_flipped
+						if = { limit = { has_variable = mnt_bank_recently_flipped } remove_variable = mnt_bank_recently_flipped }
+						if = { limit = { has_variable = mnt_bank_betrayal_flip_pending } remove_variable = mnt_bank_betrayal_flip_pending }
 					}
 					set_local_variable = { name = mnt_bw_log_score value = local_var:mnt_bw_best_score }
 					mnt_bank_on_patronage_formed = yes
@@ -1947,8 +1953,11 @@ mnt_bank_raise_war_mercenaries = {
 			}
 		}
 		else_if = {
-			limit = { NOT = { has_global_variable = mnt_bank_war_condottieri_mode } }
-			# Primary mode: BANK-OWNED mercenary stack!
+			limit = {
+				has_global_variable = mnt_bank_war_condottieri_mode
+				global_var:mnt_bank_war_condottieri_mode < 0
+			}
+			# Opt-in legacy bank-owned mode (note: country_type = building owns no land and exiles in EU5).
 			hire_mercenary = scope:mnt_bw_merc_co
 			set_local_variable = { name = mnt_bw_post_bank_army value = army_size }
 			if = {
@@ -1984,7 +1993,8 @@ mnt_bank_raise_war_mercenaries = {
 			}
 		}
 		else = {
-			# Global fallback toggle active: Patron-commanded Condottieri
+			# Default mode: Patron-commanded Condottieri funded by bank gold + monthly upkeep subsidy
+			# (avoids permanent exile/starvation on landless country_type = building tags).
 			if = {
 				limit = { exists = scope:mnt_bw_cmdr }
 				scope:mnt_bw_cmdr = { move_country = scope:mnt_bw_patron }
@@ -2115,6 +2125,10 @@ mnt_bank_apply_war_tier_1 = {
 			}
 		}
 		set_variable = { name = mnt_bank_war_tier value = 1 }
+		if = {
+			limit = { exists = scope:mnt_bw_war }
+			set_variable = { name = mnt_bank_active_war value = scope:mnt_bw_war }
+		}
 		set_variable = { name = mnt_bank_active_war_patron value = scope:mnt_bw_patron }
 		set_variable = { name = mnt_bank_active_war_opp value = scope:mnt_bw_opponent }
 		set_variable = { name = mnt_bank_war_subsidy_months value = 24 }
@@ -2599,7 +2613,17 @@ mnt_bank_war_cleanup = {
 		remove_list_variable = { name = mnt_bw_occ_seized_banks target = scope:mnt_bw_cb }
 	}
 	clear_variable_list = mnt_bank_war_occupied_branches
-	if = { limit = { has_variable = mnt_bank_active_war } remove_variable = mnt_bank_active_war }
+	if = {
+		limit = { has_variable = mnt_bank_active_war }
+		if = {
+			limit = {
+				exists = var:mnt_bank_active_war
+				NOT = { is_target_in_variable_list = { name = mnt_bank_war_finished_wars target = var:mnt_bank_active_war } }
+			}
+			add_to_variable_list = { name = mnt_bank_war_finished_wars target = var:mnt_bank_active_war }
+		}
+		remove_variable = mnt_bank_active_war
+	}
 	if = { limit = { has_variable = mnt_bank_active_war_patron } remove_variable = mnt_bank_active_war_patron }
 	if = { limit = { has_variable = mnt_bank_active_war_opp } remove_variable = mnt_bank_active_war_opp }
 	if = { limit = { has_variable = mnt_bank_compact_tier } remove_variable = mnt_bank_compact_tier }
@@ -2916,15 +2940,28 @@ mnt_bank_war_monthly_update = {
 					}
 				}
 
-				# One-time reinforcement at month 24 if first bank-owned stack was wiped/depleted
+				# One-time reinforcement at month 24 if first hired stack was wiped/depleted
 				if = {
 					limit = {
 						var:mnt_bank_war_months_active = 24
 						has_variable = mnt_bank_war_reinforce_count
 						var:mnt_bank_war_reinforce_count = 0
 						has_variable = mnt_bank_war_merc_mode
-						var:mnt_bank_war_merc_mode = 1
-						army_size < 2
+						var:mnt_bank_war_merc_mode >= 1
+						OR = {
+							AND = {
+								var:mnt_bank_war_merc_mode = 1
+								army_size < 2
+							}
+							AND = {
+								var:mnt_bank_war_merc_mode >= 2
+								OR = {
+									NOT = { has_variable = mnt_bank_war_merc_1 }
+									NOT = { exists = var:mnt_bank_war_merc_1 }
+									var:mnt_bank_war_merc_1 = { has_customer = no }
+								}
+							}
+						}
 						has_variable = mnt_bank_active_war_patron
 						var:mnt_bank_active_war_patron = { country_exists = this at_war = yes }
 					}
@@ -2938,6 +2975,23 @@ mnt_bank_war_monthly_update = {
 				}
 			}
 		}
+	}
+
+	# Prune finished-war memory once Patron is at peace (or Patron is gone) so the list stays empty between wars.
+	every_country = {
+		limit = {
+			has_variable_list = mnt_bank_war_finished_wars
+			OR = {
+				NOT = { has_variable = mnt_bank_patron }
+				var:mnt_bank_patron = {
+					OR = {
+						NOT = { country_exists = this }
+						at_war = no
+					}
+				}
+			}
+		}
+		clear_variable_list = mnt_bank_war_finished_wars
 	}
 
 	# Mid-war catch-up sweep: evaluates State Banks and Private Patronized Banks whose Patron
@@ -2997,6 +3051,12 @@ mnt_bank_war_monthly_update = {
 					limit = {
 						exists = attacker_leader
 						exists = defender_leader
+						NOT = {
+							scope:mnt_bw_cw_bank = {
+								has_variable_list = mnt_bank_war_finished_wars
+								is_target_in_variable_list = { name = mnt_bank_war_finished_wars target = prev }
+							}
+						}
 						OR = {
 							AND = {
 								any_attacker = { this = scope:mnt_bw_cw_pat }
@@ -3752,6 +3812,7 @@ mnt_bank_war_on_location_occupied = {
 					limit = { local_var:mnt_bw_actual_gold > 0 }
 					if = {
 						limit = { local_var:mnt_bw_occ_has_war = 1 }
+						scope:mnt_bw_br_bank = { save_temporary_scope_as = mnt_bw_loser_bank }
 						set_local_variable = { name = mnt_bw_split_pool value = local_var:mnt_bw_actual_gold }
 						mnt_bank_war_split_and_pay = yes
 					}
@@ -4832,20 +4893,26 @@ mnt_bank_war_execute_lobby_war = {
 			}
 		}
 		scope:actor.var:mnt_bank_patron = { save_temporary_scope_as = mnt_bw_lby_patron }
-		# Real-gold lobbying contribution to Patron war chest: 15% of liquid gold (min 500, max 5,000)
+		# Real-gold lobbying contribution to Patron war chest: 15% of total capital (min 500, max 5,000),
+		# recalling liquid gold from the staked vault when needed.
 		scope:actor = {
-			set_local_variable = {
-				name = mnt_bw_lby_max_pay
-				value = { value = gold subtract = 100 min = 0 }
-			}
 			set_local_variable = {
 				name = mnt_bw_lby_fee
 				value = {
-					value = gold
+					value = mnt_bank_total_capital
 					multiply = 0.15
 					min = 500
 					max = 5000
 				}
+			}
+			set_local_variable = {
+				name = mnt_bw_need_gold
+				value = { value = local_var:mnt_bw_lby_fee add = 100 }
+			}
+			mnt_bank_war_ensure_liquid_gold = yes
+			set_local_variable = {
+				name = mnt_bw_lby_max_pay
+				value = { value = gold subtract = 100 min = 0 }
 			}
 			if = {
 				limit = { local_var:mnt_bw_lby_fee > local_var:mnt_bw_lby_max_pay }

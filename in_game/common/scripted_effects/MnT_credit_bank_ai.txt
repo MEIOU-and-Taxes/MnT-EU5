@@ -590,10 +590,12 @@ mnt_bank_on_loan_repaid = {
 			add_trust_equilibrium = { target = scope:mnt_repaid_borrower modifier = trust_mnt_bank_loan_repaid }
 		}
 		# Remove cached creditor only if no other loans remain with that bank.
+		# on_loan_repaid fires before the engine deletes scope:target, so exclude it explicitly.
 		if = {
 			limit = {
 				NOT = {
 					any_loan = {
+						NOT = { this = scope:target }
 						owner ?= scope:owner
 					}
 				}
@@ -1077,7 +1079,8 @@ mnt_bank_handle_bankruptcy = {
 					if = {
 						limit = { mnt_bank_ai_debug_enabled = yes }
 						set_local_variable = { name = mnt_run_dbg_v value = var:mnt_bank_staked_capital }
-						debug_log = "MNT-BankStake [GetCurrentYear] STAKE-BANK-RUN-BANK bank=[THIS.GetCountry.GetTag] defaulter=[SCOPE.sCountry('mnt_defaulter').GetTag] mkt=[PREV.GetLocation.GetNameWithNoTooltip] local_stake=[SCOPE.GetLocalVariable('mnt_run_local_stake').GetValue|1] loss=[SCOPE.GetLocalVariable('mnt_run_loss').GetValue|2] vault_after=[SCOPE.GetLocalVariable('mnt_run_dbg_v').GetValue|1]"
+						set_local_variable = { name = mnt_run_dbg_def value = scope:mnt_defaulter }
+						debug_log = "MNT-BankStake [GetCurrentYear] STAKE-BANK-RUN-BANK bank=[THIS.GetCountry.GetTag] defaulter=[SCOPE.GetLocalVariable('mnt_run_dbg_def').GetCountry.GetTag] mkt=[PREV.GetLocation.GetNameWithNoTooltip] local_stake=[SCOPE.GetLocalVariable('mnt_run_local_stake').GetValue|1] loss=[SCOPE.GetLocalVariable('mnt_run_loss').GetValue|2] vault_after=[SCOPE.GetLocalVariable('mnt_run_dbg_v').GetValue|1]"
 					}
 				}
 			}
@@ -1087,7 +1090,8 @@ mnt_bank_handle_bankruptcy = {
 				mnt_bank_ai_debug_enabled = yes
 				local_var:mnt_run_banks_hit > 0
 			}
-			debug_log = "MNT-BankStake [GetCurrentYear] STAKE-BANK-RUN defaulter=[SCOPE.sCountry('mnt_defaulter').GetTag] mkt=[THIS.GetLocation.GetNameWithNoTooltip] def_inc=[SCOPE.GetLocalVariable('mnt_run_inc').GetValue|1] mkt_val=[SCOPE.GetLocalVariable('mnt_run_mval').GetValue|1] shock_pct=[SCOPE.GetLocalVariable('mnt_run_shock_pct').GetValue|2] banks_hit=[SCOPE.GetLocalVariable('mnt_run_banks_hit').GetValue|0] total_loss=[SCOPE.GetLocalVariable('mnt_run_tot_loss').GetValue|2]"
+			set_local_variable = { name = mnt_run_dbg_mkt value = capital.market.location }
+			debug_log = "MNT-BankStake [GetCurrentYear] STAKE-BANK-RUN defaulter=[THIS.GetCountry.GetTag] mkt=[SCOPE.GetLocalVariable('mnt_run_dbg_mkt').GetLocation.GetNameWithNoTooltip] def_inc=[SCOPE.GetLocalVariable('mnt_run_inc').GetValue|1] mkt_val=[SCOPE.GetLocalVariable('mnt_run_mval').GetValue|1] shock_pct=[SCOPE.GetLocalVariable('mnt_run_shock_pct').GetValue|2] banks_hit=[SCOPE.GetLocalVariable('mnt_run_banks_hit').GetValue|0] total_loss=[SCOPE.GetLocalVariable('mnt_run_tot_loss').GetValue|2]"
 		}
 	}
 }
@@ -1567,7 +1571,21 @@ mnt_bank_try_merger_buyout = {
 					limit = { gold > 0 }
 					set_gold = 0
 				}
+				set_local_variable = { name = mnt_stock_buyout_paid value = 0 }
 				mnt_stock_distribute_buyout_proceeds = yes
+				# Conserve real gold: unpaid founder/float portion of the pool transfers to the acquiring bank.
+				set_local_variable = {
+					name = mnt_buyout_unpaid
+					value = {
+						value = local_var:mnt_stock_buyout_pool
+						subtract = local_var:mnt_stock_buyout_paid
+						min = 0
+					}
+				}
+				if = {
+					limit = { local_var:mnt_buyout_unpaid > 0.01 }
+					scope:mnt_buyer_bank = { add_gold = local_var:mnt_buyout_unpaid }
+				}
 			}
 			else_if = {
 				limit = { local_var:mnt_buyout_vault > 0 }
@@ -2137,6 +2155,36 @@ mnt_bank_staking_monthly_update = {
 		set_local_variable = { name = mnt_stk_vref value = local_var:mnt_stk_vref_raw }
 	}
 	set_global_variable = { name = mnt_bank_stake_world_vref value = local_var:mnt_stk_vref }
+
+	# Self-heal stale cached creditors (cleans repaid/dead creditors on loaded saves so bankruptcy never fires fake bank runs).
+	every_country = {
+		limit = {
+			country_exists = this
+			is_during_bankruptcy = no
+			has_variable_list = mnt_bank_active_creditors
+		}
+		save_temporary_scope_as = mnt_cred_prune_borrower
+		every_in_list = {
+			variable = mnt_bank_active_creditors
+			save_temporary_scope_as = mnt_cred_prune_bank
+			if = {
+				limit = {
+					OR = {
+						NOT = { country_exists = this }
+						scope:mnt_cred_prune_borrower = {
+							NOT = { any_loan = { owner ?= scope:mnt_cred_prune_bank } }
+						}
+					}
+				}
+				scope:mnt_cred_prune_borrower = {
+					remove_list_variable = {
+						name = mnt_bank_active_creditors
+						target = scope:mnt_cred_prune_bank
+					}
+				}
+			}
+		}
+	}
 
 	# --- Pass 0: Clear previous month's per-market staking maps, tick cooldowns, recover raw demand, update EMA ---
 	every_market_in_world = {
@@ -2962,23 +3010,27 @@ mnt_bank_staking_monthly_update = {
 					change_local_variable = { name = mnt_stk_r_code add = 8 }
 				}
 			}
-			# #3a: Famine (hub province starving or market food < 10%, +0.40%/mo)
+			# #3a: Famine (actual hub province starvation, +0.40%/mo — avoids penalizing healthy urban markets with low food buffer)
 			if = {
 				limit = {
-					OR = {
-						local_var:mnt_stk_m_food_pct < 0.10
-						AND = {
-							exists = province
-							province = { is_starving = yes }
-						}
-					}
+					exists = province
+					province = { is_starving = yes }
 				}
 				set_local_variable = { name = mnt_stk_r_famine value = 0.0040 }
 				change_local_variable = { name = mnt_stk_r_code add = 16 }
 			}
-			# #3b: Plague / disease presence (+0.35%/mo)
+			# #3b: Severe Epidemic / Plague outbreak (+0.35%/mo — excludes minor endemic illnesses)
 			if = {
-				limit = { has_any_disease_present = yes }
+				limit = {
+					has_any_disease_present = yes
+					OR = {
+						"disease_presence(disease:bubonic_plague)" >= 0.05
+						"disease_presence(disease:great_pestilence)" >= 0.05
+						"disease_presence(disease:egyptian_plague)" >= 0.05
+						"disease_presence(disease:smallpox)" >= 0.15
+						"disease_presence(disease:typhus)" >= 0.15
+					}
+				}
 				set_local_variable = { name = mnt_stk_r_plague value = 0.0035 }
 				change_local_variable = { name = mnt_stk_r_code add = 32 }
 			}
