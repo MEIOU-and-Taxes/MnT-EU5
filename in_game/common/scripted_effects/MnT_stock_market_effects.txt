@@ -59,10 +59,24 @@ mnt_stock_set_holding = {
 			name = mnt_stock_shareholders
 			target = scope:mnt_stock_investor
 		}
+		if = {
+			limit = {
+				has_variable_map = mnt_stock_frozen_shares_map
+				is_key_in_variable_map = { name = mnt_stock_frozen_shares_map target = scope:mnt_stock_investor }
+			}
+			remove_from_variable_map = { name = mnt_stock_frozen_shares_map key = scope:mnt_stock_investor }
+		}
 		scope:mnt_stock_investor = {
 			remove_list_variable = {
 				name = mnt_stock_portfolio
 				target = scope:mnt_stock_company
+			}
+			if = {
+				limit = {
+					has_variable_map = mnt_stock_inv_frozen_map
+					is_key_in_variable_map = { name = mnt_stock_inv_frozen_map target = scope:mnt_stock_company }
+				}
+				remove_from_variable_map = { name = mnt_stock_inv_frozen_map key = scope:mnt_stock_company }
 			}
 		}
 	}
@@ -2242,9 +2256,12 @@ mnt_stock_pay_company_dividends = {
 			}
 		}
 		set_local_variable = { name = mnt_stock_special_div value = 0 }
+		set_local_variable = { name = mnt_stock_spec_rate value = 0 }
 		set_local_variable = { name = mnt_stock_div_pool value = local_var:mnt_stock_reg_div }
-		# Surplus Capital Recycling: mature houses hoarding massive vaults (gold + staked vault > 12k AND > 600x net monthly profit)
-		# distribute 0.5%/mo (~6%/yr) of excess capital above 12k as special cash dividends (still capped at 40% of liquid gold).
+		# Surplus Capital Recycling (profit-proportional smooth ramp, no binary cliff):
+		# Mature houses at peace holding (gold + staked vault) > 12k and > 200x Avg Monthly Profit (EMA)
+		# pay an extra 0% -> +100% of current monthly balance, ramping linearly from 200x to 600x EMA reserve
+		# (total pool still capped at 40% of liquid gold).
 		set_local_variable = {
 			name = mnt_stock_liq_plus_vault
 			value = {
@@ -2258,19 +2275,45 @@ mnt_stock_pay_company_dividends = {
 				}
 			}
 		}
+		set_local_variable = { name = mnt_stock_ema_base value = local_var:mnt_stock_div_net_bal }
+		if = {
+			limit = {
+				has_variable = mnt_stock_smoothed_income
+				var:mnt_stock_smoothed_income > 0
+			}
+			set_local_variable = { name = mnt_stock_ema_base value = var:mnt_stock_smoothed_income }
+		}
+		set_local_variable = {
+			name = mnt_stock_res_months
+			value = {
+				value = local_var:mnt_stock_liq_plus_vault
+				divide = { value = local_var:mnt_stock_ema_base min = 1 }
+				min = 0
+				max = 9999
+			}
+		}
 		if = {
 			limit = {
 				local_var:mnt_stock_liq_plus_vault > 12000
-				local_var:mnt_stock_liq_plus_vault > { value = local_var:mnt_stock_div_net_bal multiply = 600 }
+				local_var:mnt_stock_res_months > 200
 				at_war = no
 				is_during_bankruptcy = no
 			}
 			set_local_variable = {
+				name = mnt_stock_spec_rate
+				value = {
+					value = local_var:mnt_stock_res_months
+					subtract = 200
+					divide = 400
+					min = 0
+					max = 1
+				}
+			}
+			set_local_variable = {
 				name = mnt_stock_special_div
 				value = {
-					value = local_var:mnt_stock_liq_plus_vault
-					subtract = 12000
-					multiply = 0.005
+					value = local_var:mnt_stock_div_net_bal
+					multiply = local_var:mnt_stock_spec_rate
 					min = 0
 				}
 			}
@@ -2280,7 +2323,7 @@ mnt_stock_pay_company_dividends = {
 					mnt_stock_market_debug_logging = yes
 					local_var:mnt_stock_special_div >= 10
 				}
-				error_log = "MNT-Stock [GetCurrentYear] SPECIAL-DIVIDEND company=[THIS.GetCountry.GetTag] extra_pool=[SCOPE.GetLocalVariable('mnt_stock_special_div').GetValue|1] reg_pool=[SCOPE.GetLocalVariable('mnt_stock_reg_div').GetValue|1] total_pool=[SCOPE.GetLocalVariable('mnt_stock_div_pool').GetValue|1] net_bal=[SCOPE.GetLocalVariable('mnt_stock_div_net_bal').GetValue|1]"
+				error_log = "MNT-Stock [GetCurrentYear] SPECIAL-DIVIDEND company=[THIS.GetCountry.GetTag] extra_pool=[SCOPE.GetLocalVariable('mnt_stock_special_div').GetValue|1] rate=[SCOPE.GetLocalVariable('mnt_stock_spec_rate').GetValue|2] res_x=[SCOPE.GetLocalVariable('mnt_stock_res_months').GetValue|0] reg_pool=[SCOPE.GetLocalVariable('mnt_stock_reg_div').GetValue|1] total_pool=[SCOPE.GetLocalVariable('mnt_stock_div_pool').GetValue|1] net_bal=[SCOPE.GetLocalVariable('mnt_stock_div_net_bal').GetValue|1]"
 			}
 		}
 		set_local_variable = {
@@ -2293,6 +2336,8 @@ mnt_stock_pay_company_dividends = {
 		}
 		set_variable = { name = mnt_stock_last_reg_div value = local_var:mnt_stock_reg_div }
 		set_variable = { name = mnt_stock_last_spec_div value = local_var:mnt_stock_special_div }
+		set_variable = { name = mnt_stock_last_spec_rate_pct value = { value = local_var:mnt_stock_spec_rate multiply = 100 } }
+		set_variable = { name = mnt_stock_last_reserve_months value = local_var:mnt_stock_res_months }
 		set_variable = { name = mnt_stock_last_div_pool value = local_var:mnt_stock_div_pool }
 		set_variable = {
 			name = mnt_stock_last_retained_earnings
@@ -2417,6 +2462,30 @@ mnt_stock_pay_company_dividends = {
 		set_variable = { name = mnt_stock_dividend_yield value = 0 }
 		set_variable = { name = mnt_stock_last_reg_div value = 0 }
 		set_variable = { name = mnt_stock_last_spec_div value = 0 }
+		set_variable = { name = mnt_stock_last_spec_rate_pct value = 0 }
+		set_variable = { name = mnt_stock_last_reserve_months value = 0 }
+		if = {
+			limit = {
+				has_variable = mnt_stock_smoothed_income
+				var:mnt_stock_smoothed_income > 0
+			}
+			set_variable = {
+				name = mnt_stock_last_reserve_months
+				value = {
+					value = gold
+					if = {
+						limit = {
+							has_variable = mnt_bank_staked_capital
+							var:mnt_bank_staked_capital > 0
+						}
+						add = var:mnt_bank_staked_capital
+					}
+					divide = { value = var:mnt_stock_smoothed_income min = 1 }
+					min = 0
+					max = 9999
+				}
+			}
+		}
 		set_variable = { name = mnt_stock_last_div_pool value = 0 }
 		set_variable = { name = mnt_stock_last_retained_earnings value = monthly_balance }
 	}
@@ -2886,7 +2955,18 @@ mnt_stock_rebuild_global_lists = {
 
 # Buy shares from public float. Expects scope:mnt_stock_buyer, scope:mnt_stock_company, local_var:mnt_stock_trade_qty.
 mnt_stock_execute_buy_shares = {
+	scope:mnt_stock_buyer = { save_temporary_scope_as = mnt_stock_check_buyer }
 	scope:mnt_stock_company = {
+		if = {
+			limit = {
+				country_exists = this
+				mnt_bank_war_debug_enabled = yes
+				mnt_stock_is_embargoed_pair = yes
+			}
+			scope:mnt_stock_buyer = {
+				error_log = "MNT-BankWar [GetCurrentYear] STOCK-EMBARGO-FLOAT-BLOCK company=[PREV.GetCountry.GetTag] buyer=[THIS.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_trade_qty').GetValue|0]"
+			}
+		}
 		if = {
 			limit = {
 				country_exists = this
@@ -2894,6 +2974,7 @@ mnt_stock_execute_buy_shares = {
 				var:mnt_stock_is_listed = 1
 				has_variable = mnt_stock_public_float
 				var:mnt_stock_public_float >= local_var:mnt_stock_trade_qty
+				NOT = { mnt_stock_is_embargoed_pair = yes }
 			}
 			set_local_variable = { name = mnt_stock_dbg_price value = mnt_stock_current_share_price }
 			set_local_variable = {
