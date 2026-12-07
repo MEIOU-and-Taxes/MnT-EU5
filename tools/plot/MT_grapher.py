@@ -27,7 +27,7 @@ from tools.plot import log_parser
 from tools.shared import fetch_logs
 from tools.shared.fetch_logs import get_from_config
 
-TARGET_FILE_NAME_ROOT = 'error'
+TARGET_FILE_NAME_ROOT = 'debug'
 columns_not_to_multiply_by_num_of_locations = ['num_locations', 'year', 'age', 'century', 'decade']
 ERROR_FILE_NOT_FOUND = f'{TARGET_FILE_NAME_ROOT}.log not found. Please include in the config the correct path to the logs folder'
 is_path_found = True
