@@ -3372,6 +3372,188 @@ mnt_stock_rebuild_global_lists = {
 	}
 }
 
+# Company scope (ON-DEMAND ONLY — zero monthly/yearly pulse cost!):
+# Computes live revenue breakdown by source (Trade, HQ 5% taxbase remittance, Foreign Factories,
+# Sovereign Loans / Dividends / Staking) and top 12 operating locations when a player inspects this company.
+mnt_company_compute_revenue_breakdown = {
+	if = {
+		limit = { country_exists = this }
+		save_temporary_scope_as = mnt_rev_co
+		clear_variable_list = mnt_rev_top_locs
+		if = { limit = { has_variable_map = mnt_rev_loc_rev_map } clear_variable_map = mnt_rev_loc_rev_map }
+		if = { limit = { has_variable_map = mnt_rev_loc_fac_map } clear_variable_map = mnt_rev_loc_fac_map }
+		if = { limit = { has_variable_map = mnt_rev_loc_dep_map } clear_variable_map = mnt_rev_loc_dep_map }
+		if = { limit = { has_variable = mnt_rev_hq_loc } remove_variable = mnt_rev_hq_loc }
+
+		set_local_variable = { name = mnt_rev_trade_tot value = { value = monthly_trade_income min = 0 } }
+		set_local_variable = { name = mnt_rev_hq_tot value = 0 }
+		set_local_variable = { name = mnt_rev_fprod_tot value = 0 }
+		set_local_variable = { name = mnt_rev_fprod_lvls_tot value = 0 }
+		set_local_variable = { name = mnt_rev_depot_lvls_tot value = 0 }
+		set_local_variable = { name = mnt_rev_loan_tot value = 0 }
+		set_local_variable = { name = mnt_rev_div_tot value = 0 }
+		set_local_variable = { name = mnt_rev_stake_tot value = 0 }
+
+		# Sovereign loan interest (live)
+		every_lent_loan = {
+			limit = { remaining_debt > 0 loan_amount > 0 loan_interest > 0 }
+			change_local_variable = {
+				name = mnt_rev_loan_tot
+				add = { value = loan_amount multiply = loan_interest divide = 12 min = 0 }
+			}
+		}
+		if = {
+			limit = { has_variable = mnt_stock_monthly_dividends var:mnt_stock_monthly_dividends > 0 }
+			set_local_variable = { name = mnt_rev_div_tot value = var:mnt_stock_monthly_dividends }
+		}
+		if = {
+			limit = { has_variable = mnt_bank_stake_monthly_income var:mnt_bank_stake_monthly_income > 0 }
+			set_local_variable = { name = mnt_rev_stake_tot value = var:mnt_bank_stake_monthly_income }
+		}
+
+		# Per-location foreign buildings breakdown (skip script-managed remittance ledger to avoid double-counting)
+		every_owned_foreign_building_location = {
+			limit = { exists = owner }
+			save_temporary_scope_as = mnt_rev_loc
+			set_local_variable = { name = mnt_rev_l_rev value = 0 }
+			set_local_variable = { name = mnt_rev_l_fac value = 0 }
+			set_local_variable = { name = mnt_rev_l_dep value = 0 }
+			set_local_variable = { name = mnt_rev_l_has_hq value = 0 }
+
+			every_foreign_buildings_in_location = {
+				limit = {
+					is_building_owned_by = scope:mnt_rev_co
+					building_level > 0
+					NOT = { building_type = building_type:mnt_company_factory_remittance }
+				}
+				if = {
+					limit = { building_type = building_type:mnt_company_headquarters }
+					set_local_variable = { name = mnt_rev_l_has_hq value = 1 }
+					set_local_variable = {
+						name = mnt_rev_l_hq_inc
+						value = { value = scope:mnt_rev_loc.location_tax_base multiply = 0.05 min = 0 }
+					}
+					change_local_variable = { name = mnt_rev_l_rev add = local_var:mnt_rev_l_hq_inc }
+					change_local_variable = { name = mnt_rev_hq_tot add = local_var:mnt_rev_l_hq_inc }
+					scope:mnt_rev_co = {
+						set_variable = { name = mnt_rev_hq_loc value = scope:mnt_rev_loc }
+					}
+				}
+				else_if = {
+					limit = { building_type = { has_tag = mnt_foreign_prod_building } }
+					set_local_variable = { name = mnt_rev_b_prof value = building_profit }
+					change_local_variable = { name = mnt_rev_l_rev add = local_var:mnt_rev_b_prof }
+					change_local_variable = { name = mnt_rev_fprod_tot add = local_var:mnt_rev_b_prof }
+					change_local_variable = { name = mnt_rev_l_fac add = building_level }
+					change_local_variable = { name = mnt_rev_fprod_lvls_tot add = building_level }
+				}
+				else = {
+					change_local_variable = { name = mnt_rev_l_dep add = building_level }
+					change_local_variable = { name = mnt_rev_depot_lvls_tot add = building_level }
+				}
+			}
+
+			if = {
+				limit = {
+					OR = {
+						local_var:mnt_rev_l_fac > 0
+						local_var:mnt_rev_l_dep > 0
+						local_var:mnt_rev_l_has_hq = 1
+					}
+				}
+				scope:mnt_rev_co = {
+					add_to_variable_map = {
+						name = mnt_rev_loc_rev_map
+						key = scope:mnt_rev_loc
+						value = local_var:mnt_rev_l_rev
+					}
+					add_to_variable_map = {
+						name = mnt_rev_loc_fac_map
+						key = scope:mnt_rev_loc
+						value = local_var:mnt_rev_l_fac
+					}
+					add_to_variable_map = {
+						name = mnt_rev_loc_dep_map
+						key = scope:mnt_rev_loc
+						value = local_var:mnt_rev_l_dep
+					}
+				}
+			}
+		}
+
+		# Build sorted top-12 locations list (revenue first, then total building levels for trade-depot hubs)
+		ordered_owned_foreign_building_location = {
+			limit = {
+				exists = owner
+				scope:mnt_rev_co = {
+					has_variable_map = mnt_rev_loc_rev_map
+					is_key_in_variable_map = { name = mnt_rev_loc_rev_map target = prev }
+				}
+			}
+			order_by = {
+				value = 0
+				if = {
+					limit = {
+						scope:mnt_rev_co = {
+							has_variable_map = mnt_rev_loc_rev_map
+							is_key_in_variable_map = { name = mnt_rev_loc_rev_map target = prev }
+						}
+					}
+					add = {
+						value = "scope:mnt_rev_co.variable_map(mnt_rev_loc_rev_map|this)"
+						multiply = 100
+					}
+				}
+				if = {
+					limit = {
+						scope:mnt_rev_co = {
+							has_variable_map = mnt_rev_loc_fac_map
+							is_key_in_variable_map = { name = mnt_rev_loc_fac_map target = prev }
+						}
+					}
+					add = "scope:mnt_rev_co.variable_map(mnt_rev_loc_fac_map|this)"
+				}
+				if = {
+					limit = {
+						scope:mnt_rev_co = {
+							has_variable_map = mnt_rev_loc_dep_map
+							is_key_in_variable_map = { name = mnt_rev_loc_dep_map target = prev }
+						}
+					}
+					add = {
+						value = "scope:mnt_rev_co.variable_map(mnt_rev_loc_dep_map|this)"
+						multiply = 0.5
+					}
+				}
+			}
+			max = 12
+			check_range_bounds = no
+			save_temporary_scope_as = mnt_rev_sorted_loc
+			scope:mnt_rev_co = {
+				add_to_variable_list = {
+					name = mnt_rev_top_locs
+					target = scope:mnt_rev_sorted_loc
+				}
+			}
+		}
+
+		set_variable = { name = mnt_rev_trade_inc value = local_var:mnt_rev_trade_tot }
+		set_variable = { name = mnt_rev_hq_inc value = local_var:mnt_rev_hq_tot }
+		set_variable = { name = mnt_rev_fprod_inc value = local_var:mnt_rev_fprod_tot }
+		set_variable = { name = mnt_rev_fprod_lvls value = local_var:mnt_rev_fprod_lvls_tot }
+		set_variable = { name = mnt_rev_depot_lvls value = local_var:mnt_rev_depot_lvls_tot }
+		set_variable = {
+			name = mnt_rev_fin_inc
+			value = {
+				value = local_var:mnt_rev_loan_tot
+				add = local_var:mnt_rev_div_tot
+				add = local_var:mnt_rev_stake_tot
+			}
+		}
+		set_variable = { name = mnt_rev_computed_year value = current_year }
+	}
+}
+
 # Country scope (human player): rebuilds per-player sorted Market Listings lists
 # (mnt_stock_ui_all, mnt_stock_ui_bookmarked) according to var:mnt_stock_sort_key (0..6) and var:mnt_stock_sort_asc (0|1).
 mnt_stock_rebuild_player_market_lists = {
