@@ -138,6 +138,9 @@ mnt_bank_add_one_best_tier_level = {
 		limit = { scope:mnt_credit_ai_bank_type = building_type:mnt_deposit_bank }
 		change_building_level_in_location = { building = building_type:mnt_deposit_bank value = 1 owner = scope:mnt_credit_ai_bank_builder }
 	}
+	else = {
+		change_building_level_in_location = { building = building_type:banking_office value = 1 owner = scope:mnt_credit_ai_bank_builder }
+	}
 }
 
 # Pillar 5: Multi-build, credit-market-seeking branch expansion, upgrades, and capital flight.
@@ -391,6 +394,15 @@ mnt_bank_ai_branch_cycle = {
 					giving_scripted_relation = {
 						type = relation_type:block_foreign_building
 						target = scope:actor
+					}
+				}
+				NOT = {
+					scope:actor = {
+						has_variable_list = mnt_bank_excluded_hosts
+						is_target_in_variable_list = {
+							name = mnt_bank_excluded_hosts
+							target = prev
+						}
 					}
 				}
 				within_diplomatic_range = scope:mnt_credit_ai_bank_builder
@@ -1038,6 +1050,7 @@ mnt_bank_handle_bankruptcy = {
 							is_key_in_variable_map = { name = mnt_bank_stake_pending_run_map target = scope:mnt_run_mloc }
 						}
 						set_local_variable = { name = mnt_run_prev_m value = "variable_map(mnt_bank_stake_pending_run_map|scope:mnt_run_mloc)" }
+						remove_from_variable_map = { name = mnt_bank_stake_pending_run_map key = scope:mnt_run_mloc }
 					}
 					else = {
 						add_to_variable_list = { name = mnt_bank_stake_pending_run_mkts target = scope:mnt_run_mloc }
@@ -1402,45 +1415,75 @@ mnt_bank_try_merger_buyout = {
 			set_local_variable = { name = mnt_buyout_branches value = 0 }
 
 			# Transfer all performing/live sovereign loans to the acquiring bank.
+			scope:mnt_buyer_bank = { save_temporary_scope_as = mnt_creditor_bank }
 			every_loan_lent_to_country = {
 				limit = { remaining_debt > 0 }
+				if = {
+					limit = { exists = borrower }
+					borrower = { mnt_bank_register_active_creditor = yes }
+				}
 				change_loan_owner = scope:mnt_buyer_bank
 				change_local_variable = { name = mnt_buyout_loans add = 1 }
 			}
 
-			# Transfer ALL foreign branch locations and levels to the acquiring bank.
+			# Transfer ALL foreign branch locations and levels to the acquiring bank at its target tier (up to mnt_bank_max_level across all tiers; no unbacked gold mint).
+			scope:mnt_buyer_bank = {
+				save_temporary_scope_as = mnt_credit_ai_bank_builder
+				mnt_bank_ai_pick_best_tier = yes
+			}
 			every_owned_foreign_building_location = {
 				limit = { exists = owner }
 				set_local_variable = { name = mnt_bank_removed_level value = 1 }
 				while = {
-					count = 5
+					count = 20
 					limit = { local_var:mnt_bank_removed_level = 1 }
 					mnt_bank_downgrade_one_branch_in_location = yes
 					if = {
 						limit = { local_var:mnt_bank_removed_level = 1 }
-						if = {
+						set_local_variable = { name = mnt_buyout_buyer_lv value = 0 }
+						every_foreign_buildings_in_location = {
 							limit = {
-								location_building_level = {
+								owner ?= scope:mnt_buyer_bank
+								building_level > 0
+								OR = {
 									building_type = building_type:banking_office
-									owner = scope:mnt_buyer_bank
-									value < mnt_bank_max_level
+									building_type = building_type:mnt_deposit_bank
+									building_type = building_type:mnt_public_exchange_bank
+									building_type = building_type:mnt_joint_stock_bank
+									building_type = building_type:mnt_clearing_bank
 								}
 							}
-							change_building_level_in_location = {
-								building = building_type:banking_office
-								value = 1
-								owner = scope:mnt_buyer_bank
-							}
+							change_local_variable = { name = mnt_buyout_buyer_lv add = building_level }
 						}
-						else = {
-							scope:mnt_buyer_bank = { add_gold = 40 }
+						if = {
+							limit = {
+								local_var:mnt_buyout_buyer_lv < mnt_bank_max_level
+								owner = {
+									NOT = {
+										giving_scripted_relation = {
+											type = relation_type:block_foreign_building
+											target = scope:mnt_buyer_bank
+										}
+									}
+									NOT = {
+										scope:mnt_buyer_bank = {
+											has_variable_list = mnt_bank_excluded_hosts
+											is_target_in_variable_list = {
+												name = mnt_bank_excluded_hosts
+												target = prev
+											}
+										}
+									}
+								}
+							}
+							mnt_bank_add_one_best_tier_level = yes
 						}
 						change_local_variable = { name = mnt_buyout_branches add = 1 }
 					}
 				}
 			}
 
-			# Inherit active charters where the buyer does not already hold one.
+			# Inherit active charters where the buyer does not already hold one (respecting exclusions & building blocks).
 			every_related_country = {
 				type = mnt_banking_charter
 				limit = {
@@ -1448,6 +1491,21 @@ mnt_bank_try_merger_buyout = {
 						giving_scripted_relation = {
 							type = relation_type:mnt_banking_charter
 							target = scope:mnt_buyer_bank
+						}
+					}
+					NOT = {
+						giving_scripted_relation = {
+							type = relation_type:block_foreign_building
+							target = scope:mnt_buyer_bank
+						}
+					}
+					NOT = {
+						scope:mnt_buyer_bank = {
+							has_variable_list = mnt_bank_excluded_hosts
+							is_target_in_variable_list = {
+								name = mnt_bank_excluded_hosts
+								target = prev
+							}
 						}
 					}
 				}
@@ -2164,36 +2222,12 @@ mnt_bank_staking_monthly_update = {
 				}
 			}
 
-			every_in_list = {
-				variable = mnt_bank_stake_banks
-				save_temporary_scope_as = mnt_stk_clr_bank
-				scope:mnt_stk_clr_loc = {
-					if = {
-						limit = { has_variable_map = mnt_bank_stake_mkt_gold_map is_key_in_variable_map = { name = mnt_bank_stake_mkt_gold_map target = scope:mnt_stk_clr_bank } }
-						remove_from_variable_map = { name = mnt_bank_stake_mkt_gold_map key = scope:mnt_stk_clr_bank }
-					}
-					if = {
-						limit = { has_variable_map = mnt_bank_stake_mkt_credit_map is_key_in_variable_map = { name = mnt_bank_stake_mkt_credit_map target = scope:mnt_stk_clr_bank } }
-						remove_from_variable_map = { name = mnt_bank_stake_mkt_credit_map key = scope:mnt_stk_clr_bank }
-					}
-					if = {
-						limit = { has_variable_map = mnt_bank_stake_mkt_branches_map is_key_in_variable_map = { name = mnt_bank_stake_mkt_branches_map target = scope:mnt_stk_clr_bank } }
-						remove_from_variable_map = { name = mnt_bank_stake_mkt_branches_map key = scope:mnt_stk_clr_bank }
-					}
-					if = {
-						limit = { has_variable_map = mnt_bank_stake_mkt_share_map is_key_in_variable_map = { name = mnt_bank_stake_mkt_share_map target = scope:mnt_stk_clr_bank } }
-						remove_from_variable_map = { name = mnt_bank_stake_mkt_share_map key = scope:mnt_stk_clr_bank }
-					}
-					if = {
-						limit = { has_variable_map = mnt_bank_stake_mkt_yield_map is_key_in_variable_map = { name = mnt_bank_stake_mkt_yield_map target = scope:mnt_stk_clr_bank } }
-						remove_from_variable_map = { name = mnt_bank_stake_mkt_yield_map key = scope:mnt_stk_clr_bank }
-					}
-					if = {
-						limit = { has_variable_map = mnt_bank_stake_mkt_loss_map is_key_in_variable_map = { name = mnt_bank_stake_mkt_loss_map target = scope:mnt_stk_clr_bank } }
-						remove_from_variable_map = { name = mnt_bank_stake_mkt_loss_map key = scope:mnt_stk_clr_bank }
-					}
-				}
-			}
+			if = { limit = { has_variable_map = mnt_bank_stake_mkt_gold_map } clear_variable_map = mnt_bank_stake_mkt_gold_map }
+			if = { limit = { has_variable_map = mnt_bank_stake_mkt_credit_map } clear_variable_map = mnt_bank_stake_mkt_credit_map }
+			if = { limit = { has_variable_map = mnt_bank_stake_mkt_branches_map } clear_variable_map = mnt_bank_stake_mkt_branches_map }
+			if = { limit = { has_variable_map = mnt_bank_stake_mkt_share_map } clear_variable_map = mnt_bank_stake_mkt_share_map }
+			if = { limit = { has_variable_map = mnt_bank_stake_mkt_yield_map } clear_variable_map = mnt_bank_stake_mkt_yield_map }
+			if = { limit = { has_variable_map = mnt_bank_stake_mkt_loss_map } clear_variable_map = mnt_bank_stake_mkt_loss_map }
 			clear_variable_list = mnt_bank_stake_banks
 			set_variable = { name = mnt_bank_stake_mkt_total_gold value = 0 }
 			set_variable = { name = mnt_bank_stake_mkt_total_credit value = 0 }
@@ -2486,6 +2520,13 @@ mnt_bank_staking_monthly_update = {
 					debug_log = "MNT-BankStake [GetCurrentYear] VAULT-FIRESALE bank=[THIS.GetCountry.GetTag] vault=[SCOPE.GetLocalVariable('mnt_stk_fs_v').GetValue|1] loss=[SCOPE.GetLocalVariable('mnt_stk_fs_loss').GetValue|1] returned=[SCOPE.GetLocalVariable('mnt_stk_fs_ret').GetValue|1]"
 				}
 			}
+			# Always drop stale per-market bank-run queues on bankruptcy so phantom losses cannot fire years later.
+			set_variable = { name = mnt_bank_stake_pending_run_loss value = 0 }
+			clear_variable_list = mnt_bank_stake_pending_run_mkts
+			if = {
+				limit = { has_variable_map = mnt_bank_stake_pending_run_map }
+				clear_variable_map = mnt_bank_stake_pending_run_map
+			}
 		}
 		else_if = {
 			limit = { local_var:mnt_stk_tot_br <= 0 }
@@ -2498,6 +2539,12 @@ mnt_bank_staking_monthly_update = {
 					limit = { mnt_bank_ai_debug_enabled = yes }
 					debug_log = "MNT-BankStake [GetCurrentYear] VAULT-RETURN-NOBRANCH bank=[THIS.GetCountry.GetTag] returned=[SCOPE.GetLocalVariable('mnt_stk_ret_v').GetValue|1]"
 				}
+			}
+			set_variable = { name = mnt_bank_stake_pending_run_loss value = 0 }
+			clear_variable_list = mnt_bank_stake_pending_run_mkts
+			if = {
+				limit = { has_variable_map = mnt_bank_stake_pending_run_map }
+				clear_variable_map = mnt_bank_stake_pending_run_map
 			}
 		}
 		else_if = {
@@ -2661,9 +2708,6 @@ mnt_bank_staking_monthly_update = {
 		}
 		set_local_variable = { name = mnt_stk_m_neg_slot value = 0 }
 		set_local_variable = { name = mnt_stk_m_neg_swap value = 0 }
-		scope:mnt_stk_mloc = {
-			set_variable = { name = mnt_bank_stake_mkt_neg_dem value = local_var:mnt_stk_m_neg_dem }
-		}
 		if = {
 			limit = {
 				OR = {
@@ -2692,6 +2736,7 @@ mnt_bank_staking_monthly_update = {
 			}
 			else_if = {
 				limit = { has_temporary_demand = demand:mnt_bank_liquidity_supply1 }
+				scope:mnt_stk_mloc = { set_variable = { name = mnt_bank_stake_mkt_neg_dem value = local_var:mnt_stk_m_neg_dem } }
 				remove_temporary_demand = demand:mnt_bank_liquidity_supply1
 				add_temporary_demand = {
 					type = demand:mnt_bank_liquidity_supply2
@@ -2701,6 +2746,7 @@ mnt_bank_staking_monthly_update = {
 				set_local_variable = { name = mnt_stk_m_neg_slot value = 2 }
 			}
 			else = {
+				scope:mnt_stk_mloc = { set_variable = { name = mnt_bank_stake_mkt_neg_dem value = local_var:mnt_stk_m_neg_dem } }
 				remove_temporary_demand = demand:mnt_bank_liquidity_supply2
 				add_temporary_demand = {
 					type = demand:mnt_bank_liquidity_supply1
@@ -3569,9 +3615,20 @@ mnt_bank_staking_monthly_update = {
 			}
 			else_if = {
 				limit = {
-					local_var:mnt_stk_tot_cap > 10000
 					var:mnt_bank_stake_calm_months >= 12
-					local_var:mnt_stk_b_avg_util >= 0.50
+					OR = {
+						AND = {
+							local_var:mnt_stk_tot_cap > 10500
+							local_var:mnt_stk_b_avg_util >= 0.55
+						}
+						# Hysteresis band: stay at 90% until capital drops <= 9,500g or utilization falls < 40%
+						# so staking extra credit cannot endogenously flip 75% <-> 90% every month.
+						AND = {
+							local_var:mnt_stk_old_ratio >= 0.90
+							local_var:mnt_stk_tot_cap > 9500
+							local_var:mnt_stk_b_avg_util >= 0.40
+						}
+					}
 				}
 				# Cap AI auto-stake at 90% so banks always retain 10% liquid gold for sovereign loans, branches, & dividends.
 				set_local_variable = { name = mnt_stk_ai_ratio value = 0.90 }
