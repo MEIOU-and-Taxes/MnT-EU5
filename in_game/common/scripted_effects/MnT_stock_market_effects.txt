@@ -3768,7 +3768,9 @@ mnt_stock_execute_burgher_sell_shares = {
 	}
 }
 
-# List a privately-held company on the public market (IPO). Expects scope:mnt_stock_company.
+# List a privately-held company on the public market via Primary IPO (+35 new shares into public float,
+# raising post-dilution equity capital directly into the company treasury while preserving founder majority).
+# Expects scope:mnt_stock_company.
 mnt_stock_execute_list_company = {
 	scope:mnt_stock_company = {
 		if = {
@@ -3780,11 +3782,71 @@ mnt_stock_execute_list_company = {
 				}
 			}
 			set_variable = { name = mnt_stock_is_listed value = 1 }
+			set_local_variable = { name = mnt_stock_ipo_new_shares value = 0 }
+			set_local_variable = { name = mnt_stock_ipo_raised value = 0 }
+
+			# Primary IPO share issuance: create +35 new shares into public float (unless already on issuance cooldown or near share cap).
+			if = {
+				limit = {
+					NOT = { has_variable = mnt_stock_issue_cd }
+					has_variable = mnt_stock_total_shares
+					var:mnt_stock_total_shares > 0
+					var:mnt_stock_total_shares < 10000
+				}
+				set_local_variable = {
+					name = mnt_stock_ipo_new_shares
+					value = {
+						value = 10000
+						subtract = var:mnt_stock_total_shares
+						min = 0
+						max = 35
+					}
+				}
+				if = {
+					limit = { local_var:mnt_stock_ipo_new_shares > 0 }
+					set_local_variable = { name = mnt_stock_ipo_pre value = { value = var:mnt_stock_total_shares min = 1 } }
+					set_local_variable = {
+						name = mnt_stock_ipo_post
+						value = { value = local_var:mnt_stock_ipo_pre add = local_var:mnt_stock_ipo_new_shares min = 1 }
+					}
+					# Price newly issued IPO shares at post-dilution price * 0.95 underwriting net (zero arbitrage).
+					set_local_variable = {
+						name = mnt_stock_ipo_raised
+						value = {
+							value = mnt_stock_current_share_price
+							multiply = local_var:mnt_stock_ipo_pre
+							divide = local_var:mnt_stock_ipo_post
+							multiply = local_var:mnt_stock_ipo_new_shares
+							multiply = 0.95
+							min = 0
+						}
+					}
+					add_gold = local_var:mnt_stock_ipo_raised
+					change_variable = { name = mnt_stock_total_shares add = local_var:mnt_stock_ipo_new_shares }
+					change_variable = { name = mnt_stock_public_float add = local_var:mnt_stock_ipo_new_shares }
+					set_variable = { name = mnt_stock_issue_cd value = 1 days = 365 }
+					if = {
+						limit = { has_variable = mnt_stock_share_price var:mnt_stock_share_price > 0 }
+						set_variable = {
+							name = mnt_stock_share_price
+							value = {
+								value = var:mnt_stock_share_price
+								multiply = local_var:mnt_stock_ipo_pre
+								divide = { value = var:mnt_stock_total_shares min = 1 }
+								min = 0.5
+							}
+						}
+					}
+				}
+			}
+
 			mnt_stock_recalculate_company_valuation = yes
+			mnt_stock_refresh_shareholder_pcts = yes
 			if = {
 				limit = { mnt_stock_market_debug_logging = yes }
 				set_local_variable = { name = mnt_stock_dbg_price value = var:mnt_stock_share_price }
-				debug_log = "MNT-Stock [GetCurrentYear] IPO-LISTED company=[THIS.GetCountry.GetTag] share_price=[SCOPE.GetLocalVariable('mnt_stock_dbg_price').GetValue]"
+				set_local_variable = { name = mnt_stock_dbg_total value = var:mnt_stock_total_shares }
+				debug_log = "MNT-Stock [GetCurrentYear] IPO-LISTED company=[THIS.GetCountry.GetTag] new_shares=[SCOPE.GetLocalVariable('mnt_stock_ipo_new_shares').GetValue|0] total_shares=[SCOPE.GetLocalVariable('mnt_stock_dbg_total').GetValue|0] raised_gold=[SCOPE.GetLocalVariable('mnt_stock_ipo_raised').GetValue|1] share_price=[SCOPE.GetLocalVariable('mnt_stock_dbg_price').GetValue|2]"
 			}
 		}
 	}
@@ -4192,45 +4254,35 @@ mnt_stock_ai_monthly_investing = {
 			limit = { local_var:mnt_stock_ipo_do = 1 }
 			save_temporary_scope_as = mnt_stock_company
 			overlord = { save_temporary_scope_as = mnt_stock_seller }
-			# Choose IPO float tranche by overlord ideology & fiscal urgency (always keeping >= 65% control).
-			set_local_variable = { name = mnt_stock_trade_qty value = 25 }
+			# Primary IPO issues +35 new shares (25.9% float) straight into company/colony treasury while Overlord keeps 100/135 (74.1%) control.
+			# If the Overlord itself is under heavy debt (>24m income), also sell a secondary 15-share tranche into Crown treasury (keeping 85/135 = 63% control).
+			set_local_variable = { name = mnt_stock_trade_qty value = 0 }
 			if = {
 				limit = {
 					overlord = {
-						OR = {
-							societal_value:capital_economy_vs_traditional_economy <= -40
-							societal_value:aristocracy_vs_plutocracy >= 40
-							total_debt > { value = monthly_income_total multiply = 24 }
-						}
+						total_debt > { value = monthly_income_total multiply = 24 }
 					}
-					"variable_map(mnt_stock_shares_map|overlord)" >= 35
+					"variable_map(mnt_stock_shares_map|overlord)" >= 85
 				}
-				set_local_variable = { name = mnt_stock_trade_qty value = 35 }
-			}
-			else_if = {
-				limit = {
-					overlord = {
-						OR = {
-							societal_value:absolutism_vs_liberalism <= -25
-							societal_value:capital_economy_vs_traditional_economy >= 25
-						}
-					}
-				}
-				set_local_variable = { name = mnt_stock_trade_qty value = 20 }
+				set_local_variable = { name = mnt_stock_trade_qty value = 15 }
 			}
 			if = {
 				limit = { mnt_stock_market_debug_logging = yes }
 				overlord = {
-					debug_log = "MNT-Stock [GetCurrentYear] AI-OVERLORD-IPO overlord=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] float_qty=[SCOPE.GetLocalVariable('mnt_stock_trade_qty').GetValue|0] chance_mo=[SCOPE.GetLocalVariable('mnt_stock_ipo_roll_pct').GetValue|1]"
+					debug_log = "MNT-Stock [GetCurrentYear] AI-OVERLORD-IPO overlord=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] secondary_sell=[SCOPE.GetLocalVariable('mnt_stock_trade_qty').GetValue|0] chance_mo=[SCOPE.GetLocalVariable('mnt_stock_ipo_roll_pct').GetValue|1]"
 				}
 			}
 			mnt_stock_execute_list_company = yes
-			mnt_stock_execute_sell_shares = yes
+			if = {
+				limit = { local_var:mnt_stock_trade_qty > 0 }
+				mnt_stock_execute_sell_shares = yes
+			}
 		}
 	}
 
-	# --- 1a. Probabilistic AI Independent Bank / Commercial League IPO ---
-	# Independent houses start privately held and gradually take 35% of founder equity public once exchanges open.
+	# --- 1a. Economic AI Independent Bank / Commercial League Primary IPO ---
+	# Independent houses start privately held and only launch a Primary IPO (+35 new shares raising real treasury capital)
+	# when driven by capital need (low gold, debt, war) or financial/Stock Exchange modernization.
 	every_in_global_list = {
 		variable = mnt_stock_all_companies
 		limit = {
@@ -4239,36 +4291,25 @@ mnt_stock_ai_monthly_investing = {
 			is_subject = no
 			has_variable = mnt_stock_is_listed
 			var:mnt_stock_is_listed = 0
-			has_variable_map = mnt_stock_shares_map
-			is_key_in_variable_map = { name = mnt_stock_shares_map target = this }
-			"variable_map(mnt_stock_shares_map|this)" >= 60
 			mnt_stock_market_can_list_company = yes
 		}
+		set_local_variable = { name = mnt_stock_ind_ipo_roll value = mnt_stock_ai_independent_ipo_chance }
 		set_local_variable = { name = mnt_stock_ind_ipo_do value = 0 }
-		random = {
-			chance = 2
-			set_local_variable = { name = mnt_stock_ind_ipo_do value = 1 }
+		if = {
+			limit = { local_var:mnt_stock_ind_ipo_roll > 0 }
+			random = {
+				chance = { value = local_var:mnt_stock_ind_ipo_roll }
+				set_local_variable = { name = mnt_stock_ind_ipo_do value = 1 }
+			}
 		}
 		if = {
 			limit = { local_var:mnt_stock_ind_ipo_do = 1 }
-			set_local_variable = { name = mnt_stock_ind_cur value = "variable_map(mnt_stock_shares_map|this)" }
-			set_local_variable = {
-				name = mnt_stock_new_shares
-				value = {
-					value = local_var:mnt_stock_ind_cur
-					subtract = 35
-					min = 0
-				}
-			}
-			save_temporary_scope_as = mnt_stock_investor
-			mnt_stock_set_holding = yes
-			change_variable = { name = mnt_stock_public_float add = 35 }
-			set_variable = { name = mnt_stock_is_listed value = 1 }
-			mnt_stock_recalculate_company_valuation = yes
+			save_temporary_scope_as = mnt_stock_company
 			if = {
 				limit = { mnt_stock_market_debug_logging = yes }
-				debug_log = "MNT-Stock [GetCurrentYear] AI-INDEPENDENT-IPO company=[THIS.GetCountry.GetTag] founder=[SCOPE.GetLocalVariable('mnt_stock_new_shares').GetValue|0] float=35 listed=1"
+				debug_log = "MNT-Stock [GetCurrentYear] AI-INDEPENDENT-IPO company=[THIS.GetCountry.GetTag] chance_mo=[SCOPE.GetLocalVariable('mnt_stock_ind_ipo_roll').GetValue|1]"
 			}
+			mnt_stock_execute_list_company = yes
 		}
 	}
 
