@@ -612,6 +612,38 @@ mnt_bank_on_loan_repaid = {
 	}
 }
 
+# Yearly mid-war financing sweep: catch realms that began a war flush and burned down their treasury mid-conflict.
+mnt_bank_midwar_financing_check = {
+	every_country = {
+		limit = {
+			is_real_country = yes
+			at_war = yes
+			NOT = { country_type = building }
+			NOT = { has_reform = government_reform:banking_country }
+			is_during_bankruptcy = no
+			NOT = { has_country_modifier = recently_defaulted }
+			NOT = { has_country_modifier = mnt_bank_credit_blacklist }
+			NOT = { has_variable = mnt_bank_war_offer_cooldown }
+			country_tax_base >= 8
+			OR = {
+				gold < { value = monthly_income_total multiply = 4 }
+				AND = {
+					monthly_balance < 0
+					gold < { value = monthly_income_total multiply = 10 }
+				}
+			}
+		}
+		save_temporary_scope_as = mnt_war_borrower
+		ordered_country_at_war_with = {
+			order_by = country_tax_base
+			max = 1
+			check_range_bounds = no
+			save_temporary_scope_as = mnt_war_opponent
+		}
+		mnt_bank_try_offer_war_chest_to_this = yes
+	}
+}
+
 # Event-driven war financing on on_war_declared (zero polling).
 # Called from on_war_declared where scope:actor = attacker, scope:recipient = defender.
 mnt_bank_on_war_declared = {
@@ -946,6 +978,11 @@ mnt_bank_handle_bankruptcy = {
 			limit = { mnt_bank_ai_debug_enabled = yes }
 			debug_log = "MNT-BankAI [GetCurrentYear] DEFAULT-DETECTED defaulter=[THIS.GetCountry.GetTag] source=bankruptcy live_loans=[SCOPE.GetLocalVariable('mnt_live_bank_loans').GetValue] cached_creditors=[SCOPE.GetLocalVariable('mnt_cached_bank_creditors').GetValue]"
 		}
+		set_local_variable = { name = mnt_exposed_bank_cnt value = 0 }
+		every_in_list = {
+			variable = mnt_tmp_exposed_banks
+			change_local_variable = { name = mnt_exposed_bank_cnt add = 1 }
+		}
 		every_in_list = {
 			variable = mnt_tmp_exposed_banks
 			save_temporary_scope_as = mnt_this_exposed_bank
@@ -956,12 +993,18 @@ mnt_bank_handle_bankruptcy = {
 					change_local_variable = { name = mnt_exposed_debt add = remaining_debt }
 				}
 			}
-			# If engine already wiped loans before on_bankruptcy, estimate exposure from defaulter income.
+			# If engine already wiped loans before on_bankruptcy, estimate exposure from defaulter income
+			# split across all exposed creditors so multi-bank defaults do not fabricate extra debt per lender.
 			if = {
 				limit = { local_var:mnt_exposed_debt <= 0 }
 				set_local_variable = {
 					name = mnt_exposed_debt
-					value = { value = scope:mnt_defaulter.monthly_income_trade_and_tax multiply = 6 min = 150 }
+					value = {
+						value = scope:mnt_defaulter.monthly_income_trade_and_tax
+						multiply = 6
+						divide = { value = local_var:mnt_exposed_bank_cnt min = 1 }
+						min = 25
+					}
 				}
 			}
 			mnt_bank_apply_default_consequences = yes
@@ -1251,11 +1294,13 @@ mnt_bank_incorporate_in_scope_loc = {
 						}
 					}
 				}
+				set_local_variable = { name = mnt_bc_skip_offer_cb value = 1 }
 				create_relation = {
 					first = this
 					second = scope:mnt_new_dynamic_bank
 					type = relation_type:mnt_banking_charter
 				}
+				remove_local_variable = mnt_bc_skip_offer_cb
 			}
 			add_opinion = { target = scope:mnt_new_dynamic_bank modifier = opinion_mnt_bank_founding_charter }
 			if = {
@@ -1420,7 +1465,7 @@ mnt_bank_try_merger_buyout = {
 
 			# Transfer all performing/live sovereign loans to the acquiring bank.
 			scope:mnt_buyer_bank = { save_temporary_scope_as = mnt_creditor_bank }
-			every_loan_lent_to_country = {
+			every_lent_loan = {
 				limit = { remaining_debt > 0 }
 				if = {
 					limit = { exists = borrower }
@@ -1517,11 +1562,13 @@ mnt_bank_try_merger_buyout = {
 						}
 					}
 				}
+				set_local_variable = { name = mnt_bc_skip_offer_cb value = 1 }
 				create_relation = {
 					first = this
 					second = scope:mnt_buyer_bank
 					type = relation_type:mnt_banking_charter
 				}
+				remove_local_variable = mnt_bc_skip_offer_cb
 			}
 
 			# Clean up any active Bank Warfare state (mercenaries, war markers, occupied branches) before annexation.
@@ -2625,31 +2672,33 @@ mnt_bank_staking_monthly_update = {
 			set_local_variable = { name = mnt_stk_deployable value = var:mnt_bank_staked_capital }
 		}
 
+		# Institutional Fractional-Reserve Leverage: vault gold backs more Credit as banking advances mature
+		# (T1 1.00x -> T2 Deposit 1.35x -> T3 Exchange 1.75x -> T4 Joint-Stock 2.25x -> T5 Clearing 3.00x).
+		# Compute unconditionally so UI/tooltips stay current even when a bank temporarily has 0 staked capital.
+		if = {
+			limit = { has_advance = clearing_house_advance }
+			set_variable = { name = mnt_bank_stake_leverage value = 3.00 }
+		}
+		else_if = {
+			limit = { has_advance = stock_exchange_advance }
+			set_variable = { name = mnt_bank_stake_leverage value = 2.25 }
+		}
+		else_if = {
+			limit = { has_advance = global_trade_advance }
+			set_variable = { name = mnt_bank_stake_leverage value = 1.75 }
+		}
+		else_if = {
+			limit = { has_advance = basic_financial_instruments }
+			set_variable = { name = mnt_bank_stake_leverage value = 1.35 }
+		}
+		else = {
+			set_variable = { name = mnt_bank_stake_leverage value = 1.00 }
+		}
+
 		if = {
 			limit = {
 				local_var:mnt_stk_tot_br > 0
 				local_var:mnt_stk_deployable > 0
-			}
-			# Institutional Fractional-Reserve Leverage: vault gold backs more Credit as banking advances mature
-			# (T1 1.00x -> T2 Deposit 1.35x -> T3 Exchange 1.75x -> T4 Joint-Stock 2.25x -> T5 Clearing 3.00x).
-			if = {
-				limit = { has_advance = clearing_house_advance }
-				set_variable = { name = mnt_bank_stake_leverage value = 3.00 }
-			}
-			else_if = {
-				limit = { has_advance = stock_exchange_advance }
-				set_variable = { name = mnt_bank_stake_leverage value = 2.25 }
-			}
-			else_if = {
-				limit = { has_advance = global_trade_advance }
-				set_variable = { name = mnt_bank_stake_leverage value = 1.75 }
-			}
-			else_if = {
-				limit = { has_advance = basic_financial_instruments }
-				set_variable = { name = mnt_bank_stake_leverage value = 1.35 }
-			}
-			else = {
-				set_variable = { name = mnt_bank_stake_leverage value = 1.00 }
 			}
 			change_local_variable = { name = mnt_stk_world_banks add = 1 }
 			set_local_variable = { name = mnt_stk_sum_share value = 0 }
@@ -3014,7 +3063,7 @@ mnt_bank_staking_monthly_update = {
 				change_local_variable = { name = mnt_stk_r_code add = 8 }
 			}
 			else_if = {
-				limit = { prosperity < -0.10 }
+				limit = { prosperity <= -0.12 }
 				set_local_variable = {
 					name = mnt_stk_r_devast
 					value = {
@@ -3617,13 +3666,22 @@ mnt_bank_staking_monthly_update = {
 			}
 		}
 
+		# Compute fractional loss once so both calm-months and AI ratio use proportional thresholds (not flat 0.5g).
+		set_local_variable = {
+			name = mnt_stk_loss_frac
+			value = {
+				value = local_var:mnt_stk_b_disp_loss
+				divide = { value = local_var:mnt_stk_v_bef add = local_var:mnt_stk_b_run_loss min = 1 }
+			}
+		}
+
 		# Update calm-months streak for AI confidence.
 		if = {
 			limit = { NOT = { has_variable = mnt_bank_stake_calm_months } }
 			set_variable = { name = mnt_bank_stake_calm_months value = 0 }
 		}
 		if = {
-			limit = { local_var:mnt_stk_b_disp_loss > 0.5 }
+			limit = { local_var:mnt_stk_loss_frac > 0.005 }
 			set_variable = { name = mnt_bank_stake_calm_months value = 0 }
 		}
 		else = {
@@ -3652,13 +3710,6 @@ mnt_bank_staking_monthly_update = {
 				NOT = { has_variable = mnt_bank_stake_manual_override }
 			}
 			set_local_variable = { name = mnt_stk_old_ratio value = var:mnt_bank_stake_ratio }
-			set_local_variable = {
-				name = mnt_stk_loss_frac
-				value = {
-					value = local_var:mnt_stk_b_disp_loss
-					divide = { value = local_var:mnt_stk_v_bef add = local_var:mnt_stk_b_run_loss min = 1 }
-				}
-			}
 			set_local_variable = {
 				name = mnt_stk_tot_cap
 				value = { value = gold add = var:mnt_bank_staked_capital min = 0 }
@@ -3698,7 +3749,11 @@ mnt_bank_staking_monthly_update = {
 			else_if = {
 				limit = {
 					OR = {
-						local_var:mnt_stk_b_disp_loss > 0.5
+						local_var:mnt_stk_loss_frac > 0.005
+						AND = {
+							local_var:mnt_stk_old_ratio <= 0.50
+							var:mnt_bank_stake_calm_months < 3
+						}
 						# Require >= 4,000g total capital (4,200g to step back up) so 75% staking leaves >= 1,000g free cash
 						# without oscillating 50% <-> 75% every month for banks between 2,000g and 4,000g.
 						local_var:mnt_stk_tot_cap < 4000
