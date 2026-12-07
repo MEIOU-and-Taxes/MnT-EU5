@@ -1,21 +1,6 @@
 ﻿# Release
 
-#### Credit
-- Redenominate Credit base price from `1` to `10` ducats (`transport_cost` scaled `0.15 → 1.5`) and rebalance all Credit supply, demand, lending quote, Burgher Trade, Banking AI, Stock Market, and tooltip formulas for full 10× invariance.
-- Rework Financing Slots across all 142 goods-producing buildings (adding two Financing Slots on the 11 two-slot buildings) to offer 25%-scale Credit-backed copies of every base Production Slot PM, calculated for a strict `12.5d` Credit break-even across both urban guilds and RGOs, and gate them behind the new Renaissance **Financing** advance (`mnt_financing`, under Intensive Agriculture) alongside each base PM's original requirements.
-- Restore vanilla base-price profit margins for 9 pre-existing negative-margin base recipes (`winery`, `winery_manufactory`, `brewery`, `beer_workshop`, `jewelry_guild`, `tools_guild`, `weapon_guild`) so all 356 Financed PMs follow the uniform `12.5d` break-even rule.
-- Convert all Credit-using buildings from hard dependencies to soft dependencies so no building ceases to function without Credit: Core Trade, Estate Trade (`local_markets`), Market Centers, Foreign/Special Trade, and Trade Company buildings now offer dual Unfinanced (100% physical upkeep) and Financed (70% physical upkeep + Credit) maintenance methods, while Credit upkeep is removed from Port Authorities, Market Warehouses, Infrastructure, Naval buildings, and Urban Amenities.
-- Expand optional `Financing` / `No Financing` production method slots across all urban production buildings, commercial/raw RGOs, and food RGOs (using tight-margin Credit pricing on food RGOs so over-financing turns unprofitable during a Credit crunch), and add Stone/Clay Credit financing options to Masons for +50% output at higher raw-material efficiency.
-- Burgher Trade Capacity generates Credit demand in each market, shown in the Burghers Trades tooltip. The local Credit price adjusts Burgher Trade Capacity from −70% at the price ceiling to +300% at the price floor.
-- Replace random AI borrowing with affordable construction loans and cheaper refinancing, limited to one debt operation per six months; lengthen the AI debt-saving horizon to ten years.
-- Show loan demand in a readable table of clickable borrower countries, outstanding debt, and Credit used, with goods icons and totals.
-- Goods-producing buildings can use Credit in a separate method to produce a small amount of extra goods. Service buildings use Credit for upkeep. Institutional lenders produce Credit through production methods. Local peasant enfranchisement adjusts all Credit output around a neutral point of 50%.
-- Add a compact capital-market Credit display with balance, supply, demand, price, and the interest formula underneath.
-- Refresh loan demand and lending rates immediately after borrowing, renewal, repayment, or bankruptcy, including while paused; use a responsive Credit supply-and-demand quote separately from the slower goods price.
-- Banking countries start new games with 1,000 gold.
-- Reduce base loan interest from 10% to 5%.
-- Add Credit production from banks and Merchants' Guilds, commercial and loan demand, and borrowing interest based on credit prices and debt sustainability.
-- Give banking countries access to all bank production methods from the start while retaining building technology requirements.
+
 
 #### Hotfix
 - Stop repeated script errors from the missing Proclaim Pase Foral cabinet action and Battle for the Strait situation.
@@ -798,3 +783,23 @@ Date: 21/05/2026
 
 ### Backend changes
 - Use REPLACE_OR_CREATE for both pop_types and goods, to make our mod more easily compatible with other mods
+  
+##### 0.3.0
+- Major feature patch focussed on systems for Credit, Wealth Pools and Food
+
+#### Credit
+- Redenominate Credit base price from `1` to `10` ducats (`transport_cost` scaled `0.15 → 1.5`) and rebalance all Credit supply, demand, lending quote, Burgher Trade, Banking AI, Stock Market, and tooltip formulas for full 10× invariance.
+- Rework Financing Slots across all 142 goods-producing buildings (adding two Financing Slots on the 11 two-slot buildings) to offer 25%-scale Credit-backed copies of every base Production Slot PM, calculated for a strict `12.5d` Credit break-even across both urban guilds and RGOs, and gate them behind the new Renaissance **Financing** advance (`mnt_financing`, under Intensive Agriculture) alongside each base PM's original requirements.
+- Restore vanilla base-price profit margins for 9 pre-existing negative-margin base recipes (`winery`, `winery_manufactory`, `brewery`, `beer_workshop`, `jewelry_guild`, `tools_guild`, `weapon_guild`) so all 356 Financed PMs follow the uniform `12.5d` break-even rule.
+- Convert all Credit-using buildings from hard dependencies to soft dependencies so no building ceases to function without Credit: Core Trade, Estate Trade (`local_markets`), Market Centers, Foreign/Special Trade, and Trade Company buildings now offer dual Unfinanced (100% physical upkeep) and Financed (70% physical upkeep + Credit) maintenance methods, while Credit upkeep is removed from Port Authorities, Market Warehouses, Infrastructure, Naval buildings, and Urban Amenities.
+- Expand optional `Financing` / `No Financing` production method slots across all urban production buildings, commercial/raw RGOs, and food RGOs (using tight-margin Credit pricing on food RGOs so over-financing turns unprofitable during a Credit crunch), and add Stone/Clay Credit financing options to Masons for +50% output at higher raw-material efficiency.
+- Burgher Trade Capacity generates Credit demand in each market, shown in the Burghers Trades tooltip. The local Credit price adjusts Burgher Trade Capacity from −70% at the price ceiling to +300% at the price floor.
+- Replace random AI borrowing with affordable construction loans and cheaper refinancing, limited to one debt operation per six months; lengthen the AI debt-saving horizon to ten years.
+- Show loan demand in a readable table of clickable borrower countries, outstanding debt, and Credit used, with goods icons and totals.
+- Goods-producing buildings can use Credit in a separate method to produce a small amount of extra goods. Service buildings use Credit for upkeep. Institutional lenders produce Credit through production methods. Local peasant enfranchisement adjusts all Credit output around a neutral point of 50%.
+- Add a compact capital-market Credit display with balance, supply, demand, price, and the interest formula underneath.
+- Refresh loan demand and lending rates immediately after borrowing, renewal, repayment, or bankruptcy, including while paused; use a responsive Credit supply-and-demand quote separately from the slower goods price.
+- Banking countries start new games with 1,000 gold.
+- Reduce base loan interest from 10% to 5%.
+- Add Credit production from banks and Merchants' Guilds, commercial and loan demand, and borrowing interest based on credit prices and debt sustainability.
+- Give banking countries access to all bank production methods from the start while retaining building technology requirements.
