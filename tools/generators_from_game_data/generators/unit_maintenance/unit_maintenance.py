@@ -199,6 +199,13 @@ def unit_types(data):
         own = to_float(get(block, "crew_size")) or 0
         return own + (crew_of(base, seen + (name,)) if base in types and base not in seen else 0)
 
+    def food_of(name, seen=()):
+        # food_consumption_per_strength is an additive unit modifier across copy_from chains (same as crew_size)
+        block = types[name][0]
+        base = get(block, "copy_from")
+        own = to_float(get(block, "food_consumption_per_strength")) or 0
+        return own + (food_of(base, seen + (name,)) if base in types and base not in seen else 0)
+
     units = {}
     for name in types:
         values = values_of(name)
@@ -210,7 +217,8 @@ def unit_types(data):
             "category": category, "army": get(block, "is_army") == "yes", "copy_from": get(types[name][0], "copy_from"),
             "own_keys": {key for key, _, _ in types[name][0]},
             "demand": values.get("maintenance_demand") or get(block, "maintenance_demand"),
-            "own_food": to_float(values.get("food_consumption_per_strength")) or 0,
+            "self_food": to_float(get(types[name][0], "food_consumption_per_strength")) or 0,
+            "own_food": food_of(name),
             "category_food": to_float(get(block, "food_consumption_per_strength")) or 0,
             "max_strength": (to_float(values.get("max_strength")) or 0) + (to_float(get(block, "max_strength")) or 0),
             "crew": round((crew_of(name) + (to_float(get(block, "crew_size")) or 0)) * MEN_PER_STRENGTH),
@@ -454,23 +462,39 @@ def unit_type_text(base, the_plan):
             continue
         if item["demand"] != unit["demand"]:
             changes.setdefault(name, {})["maintenance_demand"] = item["demand"]
-        own = round(item["food"] - unit["category_food"], AMOUNT_DECIMALS)
-        if not same(own, unit["own_food"]):
-            changes.setdefault(name, {})["food_consumption_per_strength"] = number(own)
-    # A unit type that takes a changed key from its copy_from type gets the key itself, so it keeps its own value
-    for key in ("maintenance_demand", "food_consumption_per_strength"):
-        for name, unit in base["units"].items():
-            if key in changes.get(name, {}) or name not in the_plan["units"]:
-                continue
-            source = unit
-            while key not in source["own_keys"] and source["copy_from"] in base["units"]:
-                source_name = source["copy_from"]
-                if key in changes.get(source_name, {}):
-                    item = the_plan["units"][name]
-                    value = item["demand"] if key == "maintenance_demand" else number(round(item["food"] - unit["category_food"], AMOUNT_DECIMALS))
-                    changes.setdefault(name, {})[key] = value
-                    break
-                source = base["units"][source_name]
+    # A unit type that takes a changed maintenance_demand from its copy_from type gets the key itself, so it keeps its own value
+    for name, unit in base["units"].items():
+        if "maintenance_demand" in changes.get(name, {}) or name not in the_plan["units"]:
+            continue
+        source = unit
+        while "maintenance_demand" not in source["own_keys"] and source["copy_from"] in base["units"]:
+            source_name = source["copy_from"]
+            if "maintenance_demand" in changes.get(source_name, {}):
+                changes.setdefault(name, {})["maintenance_demand"] = the_plan["units"][name]["demand"]
+                break
+            source = base["units"][source_name]
+    # food_consumption_per_strength is additive across copy_from chains (and INJECT adds onto the unit's base value),
+    # so resolve parent-before-child and inject only the delta needed to hit the planned food rate.
+    final_own_food = {}
+    def resolve_food(name, seen=()):
+        if name in final_own_food:
+            return final_own_food[name]
+        unit = base["units"][name]
+        parent = unit["copy_from"]
+        parent_food = resolve_food(parent, seen + (name,)) if parent in base["units"] and parent not in seen else 0
+        base_total = parent_food + unit["self_food"]
+        item = the_plan["units"].get(name)
+        if item is not None:
+            target_own = round(item["food"] - unit["category_food"], AMOUNT_DECIMALS)
+            delta = round(target_own - base_total, AMOUNT_DECIMALS)
+            if not same(delta, 0):
+                changes.setdefault(name, {})["food_consumption_per_strength"] = number(delta)
+            final_own_food[name] = target_own
+        else:
+            final_own_food[name] = base_total
+        return final_own_food[name]
+    for name in base["units"]:
+        resolve_food(name)
     parts = [HEADER]
     for name in sorted(changes, key=lambda name: (the_plan["units"][name]["category"], name)):
         parts.append(f"\nINJECT:{name} = {{\n" + "".join(f"\t{key} = {value}\n" for key, value in changes[name].items()) + "}\n")
