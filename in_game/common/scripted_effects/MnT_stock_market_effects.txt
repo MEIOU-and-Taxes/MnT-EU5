@@ -1656,6 +1656,75 @@ mnt_stock_recalculate_company_valuation = {
 		}
 	}
 	set_variable = { name = mnt_stock_branch_count value = local_var:mnt_stock_building_count }
+
+	# Count distinct foreign locations operated in (for cross-border / monopoly UI display).
+	set_local_variable = { name = mnt_stock_foreign_locs_tmp value = 0 }
+	every_owned_foreign_building_location = {
+		change_local_variable = { name = mnt_stock_foreign_locs_tmp add = 1 }
+	}
+	set_variable = { name = mnt_stock_foreign_loc_count value = local_var:mnt_stock_foreign_locs_tmp }
+
+	# Colonial Ventures: include conservative landed frontier & RGO book value (25g + 4g*dev, capped 250g/location)
+	# and compute Joint-Stock Colonial Capitalization auto-modifier scale (0.0 -> 1.0).
+	if = {
+		limit = { is_subject_type = colonial_nation }
+		every_owned_location = {
+			change_local_variable = {
+				name = mnt_stock_building_asset_value
+				add = {
+					value = development
+					multiply = 4
+					add = 25
+					min = 25
+					max = 250
+				}
+			}
+		}
+		set_local_variable = { name = mnt_stock_col_cap_tmp value = 0 }
+		if = {
+			limit = {
+				has_variable = mnt_stock_is_listed
+				var:mnt_stock_is_listed = 1
+			}
+			set_local_variable = { name = mnt_stock_ovl_pct_tmp value = 100 }
+			if = {
+				limit = {
+					exists = overlord
+					has_variable_map = mnt_stock_shares_pct_map
+					is_key_in_variable_map = { name = mnt_stock_shares_pct_map target = overlord }
+				}
+				set_local_variable = { name = mnt_stock_ovl_pct_tmp value = "variable_map(mnt_stock_shares_pct_map|overlord)" }
+			}
+			else_if = {
+				limit = { exists = overlord }
+				set_local_variable = { name = mnt_stock_ovl_pct_tmp value = 0 }
+			}
+			set_local_variable = {
+				name = mnt_stock_col_cap_tmp
+				value = {
+					value = 100
+					subtract = local_var:mnt_stock_ovl_pct_tmp
+					divide = 100
+					min = 0
+					max = 0.65
+				}
+			}
+			if = {
+				limit = { has_variable = mnt_stock_issue_cd }
+				change_local_variable = { name = mnt_stock_col_cap_tmp add = 0.35 }
+			}
+			set_local_variable = {
+				name = mnt_stock_col_cap_tmp
+				value = { value = local_var:mnt_stock_col_cap_tmp min = 0 max = 1 }
+			}
+		}
+		set_variable = { name = mnt_stock_colonial_cap_scale value = local_var:mnt_stock_col_cap_tmp }
+	}
+	else_if = {
+		limit = { has_variable = mnt_stock_colonial_cap_scale }
+		set_variable = { name = mnt_stock_colonial_cap_scale value = 0 }
+	}
+
 	set_variable = { name = mnt_stock_building_value_cached value = local_var:mnt_stock_building_asset_value }
 
 	# Count active sovereign loans lent out (performing loan book receivable).
@@ -2269,6 +2338,7 @@ mnt_stock_ensure_starting_capital = {
 		else_if = {
 			limit = {
 				mnt_stock_market_is_eligible_company = yes
+				country_type = building
 				gold < 1500
 			}
 			set_gold = 1500
@@ -3105,10 +3175,12 @@ mnt_stock_rebuild_global_lists = {
 	clear_global_variable_list = mnt_stock_listed_companies
 	clear_global_variable_list = mnt_stock_listed_banks
 	clear_global_variable_list = mnt_stock_listed_trade_companies
+	clear_global_variable_list = mnt_stock_listed_colonies
 
 	set_local_variable = { name = mnt_stock_dbg_listed_cnt value = 0 }
 	set_local_variable = { name = mnt_stock_dbg_banks_cnt value = 0 }
 	set_local_variable = { name = mnt_stock_dbg_tc_cnt value = 0 }
+	set_local_variable = { name = mnt_stock_dbg_col_cnt value = 0 }
 
 	ordered_in_global_list = {
 		variable = mnt_stock_all_companies
@@ -3140,6 +3212,14 @@ mnt_stock_rebuild_global_lists = {
 				target = scope:mnt_stock_listed_co
 			}
 		}
+		else_if = {
+			limit = { mnt_stock_market_is_colonial_venture = yes }
+			change_local_variable = { name = mnt_stock_dbg_col_cnt add = 1 }
+			add_to_global_variable_list = {
+				name = mnt_stock_listed_colonies
+				target = scope:mnt_stock_listed_co
+			}
+		}
 		else = {
 			change_local_variable = { name = mnt_stock_dbg_tc_cnt add = 1 }
 			add_to_global_variable_list = {
@@ -3150,7 +3230,7 @@ mnt_stock_rebuild_global_lists = {
 	}
 	if = {
 		limit = { mnt_stock_market_debug_logging = yes }
-		debug_log = "MNT-Stock [GetCurrentYear] LISTS-REBUILT listed=[SCOPE.GetLocalVariable('mnt_stock_dbg_listed_cnt').GetValue] banks=[SCOPE.GetLocalVariable('mnt_stock_dbg_banks_cnt').GetValue] trade_companies=[SCOPE.GetLocalVariable('mnt_stock_dbg_tc_cnt').GetValue]"
+		debug_log = "MNT-Stock [GetCurrentYear] LISTS-REBUILT listed=[SCOPE.GetLocalVariable('mnt_stock_dbg_listed_cnt').GetValue] banks=[SCOPE.GetLocalVariable('mnt_stock_dbg_banks_cnt').GetValue] trade_companies=[SCOPE.GetLocalVariable('mnt_stock_dbg_tc_cnt').GetValue] colonies=[SCOPE.GetLocalVariable('mnt_stock_dbg_col_cnt').GetValue]"
 	}
 	every_country = {
 		limit = {
@@ -3162,13 +3242,14 @@ mnt_stock_rebuild_global_lists = {
 }
 
 # Country scope (human player): rebuilds per-player sorted Market Listings lists
-# (mnt_stock_ui_all, mnt_stock_ui_banks, mnt_stock_ui_trade, mnt_stock_ui_bookmarked)
+# (mnt_stock_ui_all, mnt_stock_ui_banks, mnt_stock_ui_trade, mnt_stock_ui_colonies, mnt_stock_ui_bookmarked)
 # according to var:mnt_stock_sort_key (0..6) and var:mnt_stock_sort_asc (0|1).
 mnt_stock_rebuild_player_market_lists = {
 	save_temporary_scope_as = mnt_stock_sort_player
 	clear_variable_list = mnt_stock_ui_all
 	clear_variable_list = mnt_stock_ui_banks
 	clear_variable_list = mnt_stock_ui_trade
+	clear_variable_list = mnt_stock_ui_colonies
 	clear_variable_list = mnt_stock_ui_bookmarked
 
 	ordered_in_global_list = {
@@ -3206,6 +3287,15 @@ mnt_stock_rebuild_player_market_lists = {
 			scope:mnt_stock_sort_player = {
 				add_to_variable_list = {
 					name = mnt_stock_ui_banks
+					target = scope:mnt_stock_ui_co
+				}
+			}
+		}
+		else_if = {
+			limit = { mnt_stock_market_is_colonial_venture = yes }
+			scope:mnt_stock_sort_player = {
+				add_to_variable_list = {
+					name = mnt_stock_ui_colonies
 					target = scope:mnt_stock_ui_co
 				}
 			}
@@ -3925,7 +4015,16 @@ mnt_stock_compute_personal_bid_price = {
 				capital.market = prev.capital.market
 			}
 		}
-		change_local_variable = { name = mnt_stock_price_mult add = 0.012 }
+		change_local_variable = { name = mnt_stock_price_mult add = 0.015 }
+	}
+	# Sovereign / Overlord affinity: overlord crowns & domestic burghers prize their own Colonial Ventures & Chartered Monopolies
+	if = {
+		limit = {
+			is_subject = yes
+			exists = overlord
+			overlord = scope:mnt_stock_order_actor
+		}
+		change_local_variable = { name = mnt_stock_price_mult add = 0.04 }
 	}
 	# Anchor Ask around 65% live Market Price + 35% Fundamental Fair Value (clamped near current tape)
 	# so overvalued stocks naturally attract lower Asks and undervalued stocks hold firmer Asks.
@@ -3961,7 +4060,7 @@ mnt_stock_compute_personal_bid_price = {
 # 2. Building-Based Countries (Banks, Trade Companies, Hansa) invest directly from their own company treasury.
 # 3. Landed Countries' Burgher Estates (both AI and Player!) invest autonomously from real Burgher estate_gold.
 mnt_stock_ai_monthly_investing = {
-	# --- 1. AI overlords with unlisted trade companies / state banks may IPO and float 25 shares ---
+	# --- 1. AI overlords with unlisted trade companies / state banks / chartered monopolies / colonial ventures may IPO and float 25 shares ---
 	every_in_global_list = {
 		variable = mnt_stock_all_companies
 		limit = {
@@ -3976,6 +4075,12 @@ mnt_stock_ai_monthly_investing = {
 					gold < { value = monthly_income_total multiply = 8 }
 					is_great_power = yes
 				}
+			}
+			# Colonial Ventures require at least 4 owned locations or low treasury before AI overlord IPOs them.
+			OR = {
+				NOT = { is_subject_type = colonial_nation }
+				num_locations >= 4
+				gold < 300
 			}
 			mnt_stock_market_can_list_company = yes
 		}
