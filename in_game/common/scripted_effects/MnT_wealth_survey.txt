@@ -24,15 +24,28 @@ mnt_wealth_survey_location_after_transfer = {
 mnt_wealth_survey_update_local_gross_output = {
 	save_scope_as = mnt_wealth_gross_output_location
 	clear_local_variable_list = mnt_wealth_found_goods_list
+	set_local_variable = { name = mnt_wealth_survey_has_market value = 0 }
+	if = {
+		limit = { exists = market }
+		set_local_variable = { name = mnt_wealth_survey_has_market value = 1 }
+	}
 	# The same building loops count the laborer and burgher jobs that the pop caps hold but no building offers.
 	set_local_variable = { name = mnt_laborer_jobs_not_offered value = 0 }
 	set_local_variable = { name = mnt_burgher_jobs_not_offered value = 0 }
 	every_buildings_in_location = {
-		mnt_wealth_survey_collect_building_goods = yes
+		limit = { building_level >= 1 }
+		if = {
+			limit = { local_var:mnt_wealth_survey_has_market = 1 is_opened = yes }
+			mnt_wealth_survey_collect_building_goods = yes
+		}
 		mnt_wealth_survey_count_jobs_not_offered = yes
 	}
 	every_foreign_buildings_in_location = {
-		mnt_wealth_survey_collect_building_goods = yes
+		limit = { building_level >= 1 }
+		if = {
+			limit = { local_var:mnt_wealth_survey_has_market = 1 is_opened = yes }
+			mnt_wealth_survey_collect_building_goods = yes
+		}
 		mnt_wealth_survey_count_jobs_not_offered = yes
 	}
 	mnt_wealth_survey_apply_jobs_not_offered = { TYPE = laborer }
@@ -43,7 +56,7 @@ mnt_wealth_survey_update_local_gross_output = {
 	set_variable = { name = mnt_wealth_local_produced_gross_output value = 0 }
 
 	if = {
-		limit = { exists = market }
+		limit = { local_var:mnt_wealth_survey_has_market = 1 }
 		every_in_local_list = {
 			variable = mnt_wealth_found_goods_list
 			save_temporary_scope_as = mnt_wealth_current_good
@@ -80,12 +93,54 @@ mnt_wealth_survey_update_local_gross_output = {
 }
 
 mnt_wealth_survey_collect_building_goods = {
-	every_production_method_of_building = {
+	# Lazily caches building types with 0 or 1 distinct produced goods globally so repeated surveys skip
+	# every_production_method_of_building on ~99.5% of buildings (only multi-good village buildings iterate PMs).
+	building_type = { save_temporary_scope_as = mnt_wealth_collect_building_type }
+	if = {
 		limit = {
-			exists = produced_goods
-			NOT = { is_target_in_local_variable_list = { name = mnt_wealth_found_goods_list target = produced_goods } }
+			has_global_variable_map = mnt_wealth_non_producing_building_types
+			is_key_in_global_variable_map = { name = mnt_wealth_non_producing_building_types target = scope:mnt_wealth_collect_building_type }
 		}
-		add_to_local_variable_list = { name = mnt_wealth_found_goods_list target = produced_goods }
+		# Known non-producing building type: skip PM iteration.
+	}
+	else_if = {
+		limit = {
+			has_global_variable_map = mnt_wealth_single_output_building_goods
+			is_key_in_global_variable_map = { name = mnt_wealth_single_output_building_goods target = scope:mnt_wealth_collect_building_type }
+		}
+		"global_variable_map(mnt_wealth_single_output_building_goods|scope:mnt_wealth_collect_building_type)" = {
+			if = {
+				limit = { NOT = { is_target_in_local_variable_list = { name = mnt_wealth_found_goods_list target = this } } }
+				add_to_local_variable_list = { name = mnt_wealth_found_goods_list target = this }
+			}
+		}
+	}
+	else = {
+		set_local_variable = { name = mnt_wealth_type_good_count value = 0 }
+		every_production_method_of_building = {
+			limit = { exists = produced_goods }
+			if = {
+				limit = { local_var:mnt_wealth_type_good_count = 0 }
+				produced_goods = { save_temporary_scope_as = mnt_wealth_type_first_good }
+				set_local_variable = { name = mnt_wealth_type_good_count value = 1 }
+			}
+			else_if = {
+				limit = { local_var:mnt_wealth_type_good_count = 1 NOT = { produced_goods = scope:mnt_wealth_type_first_good } }
+				set_local_variable = { name = mnt_wealth_type_good_count value = 2 }
+			}
+			if = {
+				limit = { NOT = { is_target_in_local_variable_list = { name = mnt_wealth_found_goods_list target = produced_goods } } }
+				add_to_local_variable_list = { name = mnt_wealth_found_goods_list target = produced_goods }
+			}
+		}
+		if = {
+			limit = { local_var:mnt_wealth_type_good_count = 0 }
+			add_to_global_variable_map = { name = mnt_wealth_non_producing_building_types key = scope:mnt_wealth_collect_building_type value = yes }
+		}
+		else_if = {
+			limit = { local_var:mnt_wealth_type_good_count = 1 }
+			add_to_global_variable_map = { name = mnt_wealth_single_output_building_goods key = scope:mnt_wealth_collect_building_type value = scope:mnt_wealth_type_first_good }
+		}
 	}
 }
 
@@ -120,18 +175,16 @@ mnt_wealth_survey_apply_jobs_not_offered = {
 	# Call: mnt_wealth_survey_apply_jobs_not_offered = { TYPE = laborer|burgher }
 	# The modifier takes the jobs no building offers back off the cap until the next survey. Its second line holds the
 	# amount, so the building plan reads it without counting again.
+	# Uses mnt_wealth_apply_sized_modifier so unchanged counts skip replacing the location modifier.
 	if = {
 		limit = { local_var:mnt_$TYPE$_jobs_not_offered > 0 }
-		add_location_modifier = {
-			modifier = mnt_pop_cap_$TYPE$_jobs_not_offered
-			years = -1
-			mode = replace
-			size = local_var:mnt_$TYPE$_jobs_not_offered
+		mnt_wealth_apply_sized_modifier = {
+			MODIFIER = mnt_pop_cap_$TYPE$_jobs_not_offered
+			SIZE = local_var:mnt_$TYPE$_jobs_not_offered
 		}
 	}
-	else_if = {
-		limit = { has_location_modifier = mnt_pop_cap_$TYPE$_jobs_not_offered }
-		remove_location_modifier = mnt_pop_cap_$TYPE$_jobs_not_offered
+	else = {
+		mnt_wealth_remove_sized_modifier = { MODIFIER = mnt_pop_cap_$TYPE$_jobs_not_offered }
 	}
 }
 
@@ -271,39 +324,56 @@ mnt_wealth_survey_update_estate_data = {
 	# An estate with pops here is present. An estate that holds wealth here but has no pops left has departed.
 	# mnt_wealth_survey_store_estate_pops replaces or removes each estate's entry, so the old values stay readable until then.
 	set_variable = { name = mnt_wealth_local_raw_power_total value = 0 }
+	set_local_variable = { name = mnt_wealth_any_estate_departed value = 0 }
 	mnt_wealth_survey_estate_pops = yes
 	mnt_wealth_cache_refresh_relative_power = yes
 	# Departed estates: removes their modifiers and gives their gold to the remaining estates. They are found from this
 	# location's wealth maps, not the owner's estates, because an owner can lack an estate that still holds wealth here.
-	# This runs only when some estate remains to receive the gold.
+	# This runs only when some estate remains to receive the gold and at least one estate departed (or a prior
+	# zero-population tick left unreleased estates behind).
 	set_local_variable = { name = mnt_wealth_freed_investment    value = 0 }
 	set_local_variable = { name = mnt_wealth_freed_estate_wealth value = 0 }
 
 	if = {
 		limit = { var:mnt_wealth_local_raw_power_total > 0 }
-		mnt_wealth_survey_collect_departed_estates = yes
+		if = {
+			limit = {
+				OR = {
+					local_var:mnt_wealth_any_estate_departed = 1
+					has_variable = mnt_wealth_has_unreleased_departed
+				}
+			}
+			mnt_wealth_survey_collect_departed_estates = yes
 
-		every_in_local_list = {
-			variable = mnt_wealth_departed_estates
-			save_temporary_scope_as = mnt_wealth_stale_key
-			prev = { mnt_wealth_survey_release_departed_estate = yes }
+			every_in_local_list = {
+				variable = mnt_wealth_departed_estates
+				save_temporary_scope_as = mnt_wealth_stale_key
+				prev = { mnt_wealth_survey_release_departed_estate = yes }
+			}
+			if = { limit = { has_variable = mnt_wealth_has_unreleased_departed } remove_variable = mnt_wealth_has_unreleased_departed }
 		}
+	}
+	else_if = {
+		limit = { local_var:mnt_wealth_any_estate_departed = 1 }
+		set_variable = { name = mnt_wealth_has_unreleased_departed value = yes }
 	}
 
 	if = {
 		limit = { OR = { local_var:mnt_wealth_freed_investment != 0 local_var:mnt_wealth_freed_estate_wealth != 0 } }
 		mnt_wealth_for_each_estate_in_power_cache = { EFFECT = mnt_wealth_survey_redistribute_to_estate }
+		# The pool is the sum of the estate wealth map. Recount after redistributing departed estates.
+		mnt_wealth_survey_recount_wealth_pool = yes
 	}
-
-	# The pool is the sum of the estate wealth map. The survey changes the map's keys, so it recounts the pool here.
-	mnt_wealth_survey_recount_wealth_pool = yes
+	else_if = {
+		limit = { NOT = { has_variable = mnt_wealth_pool } }
+		mnt_wealth_survey_recount_wealth_pool = yes
+	}
 }
 
 # Counts pops into estates and computes raw power: each pop counts at its pop type's power per pop.
 
 mnt_wealth_survey_estate_pops = {
 	mnt_wealth_survey_clear_pop_counts = yes
-	mnt_wealth_survey_pops_by_type = yes
 	# Dhimmi can take any pop type, and Gaelic clans (is_gaelic_clans) every type but tribesmen and slaves,
 	# so either forces the full pop iteration. The clans need one of the owner privileges below.
 	if = {
@@ -318,10 +388,10 @@ mnt_wealth_survey_estate_pops = {
 				}
 			}
 		}
-		mnt_wealth_survey_clear_pop_counts = yes
 		mnt_wealth_survey_pops_full = yes
 	}
 	else = {
+		mnt_wealth_survey_pops_by_type = yes
 		# The dhimmi estate has no power here yet, so the full pop count did not run. Slaves who are dhimmi still belong
 		# to the dhimmi estate, so move them out of the peasants.
 		if = {
@@ -516,6 +586,7 @@ mnt_wealth_survey_store_estate_pops = {
 		}
 		else = {
 			remove_from_variable_map = { name = mnt_estate_raw_power key = local_var:mnt_wealth_estate_key }
+			set_local_variable = { name = mnt_wealth_any_estate_departed value = 1 }
 		}
 	}
 }
