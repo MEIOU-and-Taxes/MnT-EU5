@@ -11,7 +11,8 @@ mnt_wealth_cache_and_update_location = {
 	mnt_wealth_survey_set_location_wages = yes
 	set_variable = { name = mnt_wealth_reviewed_month value = global_var:mnt_schedule_months_elapsed }
 	# Estate investment rates and monthly investment were already cached inside mnt_wealth_cache_estates.
-	mnt_epbm_price_location_estate_buildings = yes
+	# Fused EPBM pass prices both estate buildings and (for AI) shared buildings in one building loop.
+	mnt_epbm_price_location_all_buildings = yes
 	mnt_wealth_map_mode_cache_values = yes
 }
 
@@ -22,7 +23,7 @@ mnt_wealth_cache_location_with_survey = {
 	mnt_wealth_survey_location = yes
 	mnt_wealth_cache_estates = yes
 	set_variable = { name = mnt_wealth_reviewed_month value = global_var:mnt_schedule_months_elapsed }
-	mnt_epbm_price_location_estate_buildings = yes
+	mnt_epbm_price_location_all_buildings = yes
 	mnt_wealth_map_mode_cache_values = yes
 }
 
@@ -246,7 +247,10 @@ mnt_wealth_cache_estates = {
 			}
 		}
 	}
-	change_variable = { name = mnt_wealth_pool add = local_var:mnt_wealth_drift_running_total }
+	if = {
+		limit = { local_var:mnt_wealth_drift_running_total != 0 }
+		change_variable = { name = mnt_wealth_pool add = local_var:mnt_wealth_drift_running_total }
+	}
 	if = { limit = { local_var:mnt_wealth_cache_is_logging = 1 } mnt_wealth_log_count = { NAME = drift_net VALUE = local_var:mnt_wealth_drift_running_total } }
 }
 
@@ -269,35 +273,49 @@ mnt_wealth_cache_drift_estate_wealth = {
 	}
 
 	# The target wealth is the pool times relative power. An estate with no power drifts to zero.
-	# Compute drift_delta once using hoisted drift_step instead of nested add block + duplicate subtraction.
-	set_local_variable = {
-		name = mnt_wealth_drift_delta
-		value = {
-			value = local_var:mnt_wealth_drift_pool
-			multiply = "variable_map(mnt_wealth_cached_local_relative_estate_power|local_var:mnt_wealth_estate_key)"
-			subtract = local_var:mnt_wealth_current_wealth
-			multiply = local_var:mnt_wealth_drift_step
-		}
-	}
-	set_local_variable = {
-		name = mnt_wealth_drifted_wealth
-		value = { value = local_var:mnt_wealth_current_wealth add = local_var:mnt_wealth_drift_delta }
-	}
-
+	# Fast-path zero drift when drift_step = 0 or both pool and current_wealth are 0.
 	if = {
-		limit = { local_var:mnt_wealth_drift_delta != 0 }
-		add_to_variable_map = {
-			name = mnt_wealth_estate_wealth
-			key = local_var:mnt_wealth_estate_key
-			value = local_var:mnt_wealth_drifted_wealth
+		limit = {
+			local_var:mnt_wealth_drift_step != 0
+			OR = {
+				local_var:mnt_wealth_drift_pool != 0
+				local_var:mnt_wealth_current_wealth != 0
+			}
 		}
-
-		# Track the net change so the caller can adjust the pool.
-		change_local_variable = { name = mnt_wealth_drift_running_total add = local_var:mnt_wealth_drift_delta }
+		set_local_variable = {
+			name = mnt_wealth_drift_delta
+			value = {
+				value = local_var:mnt_wealth_drift_pool
+				multiply = "variable_map(mnt_wealth_cached_local_relative_estate_power|local_var:mnt_wealth_estate_key)"
+				subtract = local_var:mnt_wealth_current_wealth
+				multiply = local_var:mnt_wealth_drift_step
+			}
+		}
+		if = {
+			limit = { local_var:mnt_wealth_drift_delta != 0 }
+			set_local_variable = {
+				name = mnt_wealth_drifted_wealth
+				value = { value = local_var:mnt_wealth_current_wealth add = local_var:mnt_wealth_drift_delta }
+			}
+			add_to_variable_map = {
+				name = mnt_wealth_estate_wealth
+				key = local_var:mnt_wealth_estate_key
+				value = local_var:mnt_wealth_drifted_wealth
+			}
+			# Track the net change so the caller can adjust the pool.
+			change_local_variable = { name = mnt_wealth_drift_running_total add = local_var:mnt_wealth_drift_delta }
+			if = { limit = { local_var:mnt_wealth_cache_is_logging = 1 } mnt_wealth_log_record_drift_estate = yes }
+		}
+		else = {
+			set_local_variable = { name = mnt_wealth_drifted_wealth value = local_var:mnt_wealth_current_wealth }
+		}
 	}
-	if = { limit = { local_var:mnt_wealth_cache_is_logging = 1 } mnt_wealth_log_record_drift_estate = yes }
+	else = {
+		set_local_variable = { name = mnt_wealth_drifted_wealth value = local_var:mnt_wealth_current_wealth }
+	}
 
 	# Read invested wealth once for both debt repayment and investment level computation.
+	# Debt repayment only runs when invested wealth map has this key and holds a negative balance.
 	set_local_variable = { name = mnt_wealth_invested_wealth_here value = 0 }
 	if = {
 		limit = {
@@ -305,22 +323,22 @@ mnt_wealth_cache_drift_estate_wealth = {
 			is_key_in_variable_map = { name = mnt_wealth_invested_wealth target = local_var:mnt_wealth_estate_key }
 		}
 		set_local_variable = { name = mnt_wealth_invested_wealth_here value = "variable_map(mnt_wealth_invested_wealth|local_var:mnt_wealth_estate_key)" }
-	}
-	if = {
-		limit = {
-			local_var:mnt_wealth_invested_wealth_here < 0
-			local_var:mnt_wealth_drifted_wealth > 0
+		if = {
+			limit = {
+				local_var:mnt_wealth_invested_wealth_here < 0
+				local_var:mnt_wealth_drifted_wealth > 0
+			}
+			set_local_variable = {
+				name = mnt_wealth_debt_repaid_from_wealth
+				value = { value = local_var:mnt_wealth_invested_wealth_here multiply = -1 max = local_var:mnt_wealth_drifted_wealth }
+			}
+			change_local_variable = { name = mnt_wealth_drifted_wealth subtract = local_var:mnt_wealth_debt_repaid_from_wealth }
+			change_local_variable = { name = mnt_wealth_invested_wealth_here add = local_var:mnt_wealth_debt_repaid_from_wealth }
+			add_to_variable_map = { name = mnt_wealth_estate_wealth key = local_var:mnt_wealth_estate_key value = local_var:mnt_wealth_drifted_wealth }
+			add_to_variable_map = { name = mnt_wealth_invested_wealth key = local_var:mnt_wealth_estate_key value = local_var:mnt_wealth_invested_wealth_here }
+			change_variable = { name = mnt_wealth_pool subtract = local_var:mnt_wealth_debt_repaid_from_wealth }
+			if = { limit = { local_var:mnt_wealth_cache_is_logging = 1 } mnt_wealth_log_count = { NAME = debt_repaid VALUE = local_var:mnt_wealth_debt_repaid_from_wealth } }
 		}
-		set_local_variable = {
-			name = mnt_wealth_debt_repaid_from_wealth
-			value = { value = local_var:mnt_wealth_invested_wealth_here multiply = -1 max = local_var:mnt_wealth_drifted_wealth }
-		}
-		change_local_variable = { name = mnt_wealth_drifted_wealth subtract = local_var:mnt_wealth_debt_repaid_from_wealth }
-		change_local_variable = { name = mnt_wealth_invested_wealth_here add = local_var:mnt_wealth_debt_repaid_from_wealth }
-		add_to_variable_map = { name = mnt_wealth_estate_wealth key = local_var:mnt_wealth_estate_key value = local_var:mnt_wealth_drifted_wealth }
-		add_to_variable_map = { name = mnt_wealth_invested_wealth key = local_var:mnt_wealth_estate_key value = local_var:mnt_wealth_invested_wealth_here }
-		change_variable = { name = mnt_wealth_pool subtract = local_var:mnt_wealth_debt_repaid_from_wealth }
-		if = { limit = { local_var:mnt_wealth_cache_is_logging = 1 } mnt_wealth_log_count = { NAME = debt_repaid VALUE = local_var:mnt_wealth_debt_repaid_from_wealth } }
 	}
 }
 
@@ -1061,8 +1079,8 @@ mnt_wealth_plan_add_rgo_good_pick_weight_multiple = {
 }
 
 mnt_wealth_plan_cache_rgo_building_candidates = {
-	# Location scope, also in scope:mnt_wealth_planning_location. The RGO buildings this location can hold. Their build
-	# conditions read only the land, so the list stays until the raw material changes.
+	# Location scope, also in scope:mnt_wealth_planning_location. The RGO buildings this location can hold.
+	# Refreshed on raw material / owner change and every 5 years via mnt_wealth_plan_rgo_cache_fresh so tech/works upgrades stay current.
 	clear_variable_list = mnt_wealth_plan_rgo_building_candidates
 	every_in_global_list = {
 		variable = mnt_wealth_plan_all_rgo_building_candidates
@@ -1074,6 +1092,7 @@ mnt_wealth_plan_cache_rgo_building_candidates = {
 			}
 		}
 	}
+	set_variable = { name = mnt_wealth_plan_rgo_cache_fresh value = yes years = 5 }
 }
 
 mnt_wealth_plan_cache_location_industries = {
@@ -1227,7 +1246,12 @@ mnt_wealth_plan_add_building_weights = {
 	if = {
 		limit = { local_var:mnt_wealth_plan_estate_builds_rgos = 1 }
 		if = {
-			limit = { NOT = { has_variable_list = mnt_wealth_plan_rgo_building_candidates } }
+			limit = {
+				OR = {
+					NOT = { has_variable_list = mnt_wealth_plan_rgo_building_candidates }
+					NOT = { has_variable = mnt_wealth_plan_rgo_cache_fresh }
+				}
+			}
 			mnt_wealth_plan_cache_rgo_building_candidates = yes
 		}
 		if = {

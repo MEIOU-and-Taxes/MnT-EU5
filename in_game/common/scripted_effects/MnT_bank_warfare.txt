@@ -2435,8 +2435,6 @@ mnt_bank_apply_war_tier_2 = {
 				}
 			}
 			set_variable = { name = mnt_bank_war_tier value = 2 }
-			# Diplomatic war state just changed: invalidate active tick-local embargo cache if present.
-			mnt_bw_emb_cache_invalidate_all = yes
 			set_variable = { name = mnt_bank_active_war value = scope:mnt_bw_war }
 			set_variable = { name = mnt_bank_active_war_patron value = scope:mnt_bw_patron }
 			set_variable = { name = mnt_bank_active_war_opp value = scope:mnt_bw_opponent }
@@ -2774,8 +2772,6 @@ mnt_bank_war_on_war_declared = {
 			mnt_bank_war_eval_side = yes
 		}
 		# Phase 4: Immediately purge wartime Buy Bids & begin rival/enemy stock unwind (scoped to this war's belligerents).
-		# Clear any active transient embargo cache defensively whenever diplomatic war state changes.
-		mnt_bw_emb_cache_invalidate_all = yes
 		scope:war = { save_temporary_scope_as = mnt_bw_unwind_war_filter }
 		mnt_bank_war_unwind_rival_stocks = yes
 	}
@@ -3325,6 +3321,7 @@ mnt_bank_war_monthly_update = {
 	# and Patron GPs called into wars as offensive/defensive allies rather than primary actor/recipient).
 	# Guarded by 365d `mnt_bank_war_declined_cd` and 30d `mnt_bank_war_prompt_cd` to prevent spam.
 	set_local_variable = { name = mnt_bw_suppress_cc value = 0 }
+	set_local_variable = { name = mnt_bw_midwar_joined value = 0 }
 	every_in_global_list = {
 		variable = mnt_all_banks
 		limit = {
@@ -3435,6 +3432,7 @@ mnt_bank_war_monthly_update = {
 					if = {
 						limit = { local_var:mnt_bw_chosen_tier >= 2 }
 						mnt_bank_apply_war_tier_2 = yes
+						set_local_variable = { name = mnt_bw_midwar_joined value = 1 }
 					}
 					else_if = {
 						limit = { local_var:mnt_bw_chosen_tier = 1 }
@@ -3477,6 +3475,7 @@ mnt_bank_war_monthly_update = {
 					if = {
 						limit = { local_var:mnt_bw_chosen_tier = 2 }
 						mnt_bank_apply_war_tier_2 = yes
+						set_local_variable = { name = mnt_bw_midwar_joined value = 1 }
 					}
 					else_if = {
 						limit = { local_var:mnt_bw_chosen_tier = 1 }
@@ -3517,11 +3516,17 @@ mnt_bank_war_monthly_update = {
 	}
 
 	# Phase 4: Monthly rival / wartime stock embargo purge, unwind refresh, and peace unfreeze.
-	# Perf Pack 7: skip Step-1 bid purge because mnt_stock_world_monthly_update -> mnt_stock_sort_order_book
-	# already purged all embargoed bids on the immediately preceding line of MnT_stock_monthly_run.
-	set_local_variable = { name = mnt_bw_skip_bid_purge value = 1 }
+	# Perf Pack 7: skip Step-1 bid purge when no bank newly joined mid-war on this tick (since
+	# mnt_stock_world_monthly_update -> mnt_stock_sort_order_book already purged embargoed bids).
+	if = {
+		limit = { local_var:mnt_bw_midwar_joined = 0 }
+		set_local_variable = { name = mnt_bw_skip_bid_purge value = 1 }
+	}
 	mnt_bank_war_unwind_rival_stocks = yes
-	remove_local_variable = mnt_bw_skip_bid_purge
+	if = {
+		limit = { has_local_variable = mnt_bw_skip_bid_purge }
+		remove_local_variable = mnt_bw_skip_bid_purge
+	}
 }
 
 # ==============================================================================
@@ -4270,7 +4275,34 @@ mnt_bank_war_exec_branch_transfer = {
 		}
 		every_in_list = {
 			variable = mnt_bank_war_occupied_branches
-			limit = { local_var:mnt_bw_bt_removed < local_var:mnt_bw_occ_quota }
+			if = {
+				limit = { local_var:mnt_bw_bt_removed < local_var:mnt_bw_occ_quota }
+				mnt_bank_war_transfer_one_branch = yes
+				if = {
+					limit = { local_var:mnt_bw_br_removed = 1 }
+					change_local_variable = { name = mnt_bw_bt_removed add = 1 }
+				}
+				if = {
+					limit = { local_var:mnt_bw_br_moved = 1 }
+					change_local_variable = { name = mnt_bw_bt_moved add = 1 }
+				}
+			}
+		}
+	}
+
+	# Priority 2: Branches sitting inside winner's (or winner's subjects') territory
+	every_owned_foreign_building_location = {
+		limit = {
+			exists = owner
+			owner = {
+				OR = {
+					this = scope:mnt_bw_winner
+					overlord ?= scope:mnt_bw_winner
+				}
+			}
+		}
+		if = {
+			limit = { local_var:mnt_bw_bt_removed < local_var:mnt_bw_bt_max }
 			mnt_bank_war_transfer_one_branch = yes
 			if = {
 				limit = { local_var:mnt_bw_br_removed = 1 }
@@ -4283,44 +4315,25 @@ mnt_bank_war_exec_branch_transfer = {
 		}
 	}
 
-	# Priority 2: Branches sitting inside winner's (or winner's subjects') territory
-	every_owned_foreign_building_location = {
-		limit = {
-			local_var:mnt_bw_bt_removed < local_var:mnt_bw_bt_max
-			exists = owner
-			owner = {
-				OR = {
-					this = scope:mnt_bw_winner
-					overlord ?= scope:mnt_bw_winner
-				}
-			}
-		}
-		mnt_bank_war_transfer_one_branch = yes
-		if = {
-			limit = { local_var:mnt_bw_br_removed = 1 }
-			change_local_variable = { name = mnt_bw_bt_removed add = 1 }
-		}
-		if = {
-			limit = { local_var:mnt_bw_br_moved = 1 }
-			change_local_variable = { name = mnt_bw_bt_moved add = 1 }
-		}
-	}
-
 	# Priority 3: Fallback — if fewer than 3 levels seized so far, take up to 3 from any foreign branch
 	every_owned_foreign_building_location = {
 		limit = {
-			local_var:mnt_bw_bt_removed < 3
-			local_var:mnt_bw_bt_removed < local_var:mnt_bw_bt_max
 			exists = owner
 		}
-		mnt_bank_war_transfer_one_branch = yes
 		if = {
-			limit = { local_var:mnt_bw_br_removed = 1 }
-			change_local_variable = { name = mnt_bw_bt_removed add = 1 }
-		}
-		if = {
-			limit = { local_var:mnt_bw_br_moved = 1 }
-			change_local_variable = { name = mnt_bw_bt_moved add = 1 }
+			limit = {
+				local_var:mnt_bw_bt_removed < 3
+				local_var:mnt_bw_bt_removed < local_var:mnt_bw_bt_max
+			}
+			mnt_bank_war_transfer_one_branch = yes
+			if = {
+				limit = { local_var:mnt_bw_br_removed = 1 }
+				change_local_variable = { name = mnt_bw_bt_removed add = 1 }
+			}
+			if = {
+				limit = { local_var:mnt_bw_br_moved = 1 }
+				change_local_variable = { name = mnt_bw_bt_moved add = 1 }
+			}
 		}
 	}
 
@@ -4533,7 +4546,10 @@ mnt_bank_war_exec_hostile_liquidation = {
 					mnt_stock_set_holding = yes
 					set_local_variable = { name = mnt_hl_cur value = 0 }
 					if = {
-						limit = { is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_bw_hl_heir } }
+						limit = {
+							has_variable_map = mnt_stock_shares_map
+							is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_bw_hl_heir }
+						}
 						set_local_variable = { name = mnt_hl_cur value = "variable_map(mnt_stock_shares_map|scope:mnt_bw_hl_heir)" }
 					}
 					set_local_variable = { name = mnt_stock_new_shares value = { value = local_var:mnt_hl_cur add = local_var:mnt_hl_sh } }
@@ -4553,10 +4569,23 @@ mnt_bank_war_exec_hostile_liquidation = {
 	}
 	mnt_bank_war_extract_real_gold = yes
 
+	# Snapshot victim's cached branch profit & levels BEFORE zeroing so allied bank gets pro-rata transfer without 1-2 mo vacuum.
+	set_local_variable = { name = mnt_bw_hl_prev_bprof value = 0 }
+	if = {
+		limit = { has_variable = mnt_bank_branch_profit_cached var:mnt_bank_branch_profit_cached > 0 }
+		set_local_variable = { name = mnt_bw_hl_prev_bprof value = var:mnt_bank_branch_profit_cached }
+	}
+	set_local_variable = { name = mnt_bw_hl_prev_blvls value = 0 }
+	if = {
+		limit = { has_variable = mnt_bank_branch_levels_cached var:mnt_bank_branch_levels_cached > 0 }
+		set_local_variable = { name = mnt_bw_hl_prev_blvls value = var:mnt_bank_branch_levels_cached }
+	}
+
 	# Zero all staking & write-down variables cleanly (parity with BANK-MERGER-BUYOUT)
 	set_variable = { name = mnt_bank_staked_capital value = 0 }
 	set_variable = { name = mnt_bank_stake_total_gold value = 0 }
 	set_variable = { name = mnt_bank_stake_monthly_income value = 0 }
+	set_variable = { name = mnt_bank_branch_profit_cached value = 0 }
 	set_variable = { name = mnt_bank_stake_monthly_loss value = 0 }
 	set_variable = { name = mnt_bank_stake_pending_run_loss value = 0 }
 	set_variable = { name = mnt_bank_stake_ongoing_loss value = 0 }
@@ -4654,13 +4683,50 @@ mnt_bank_war_exec_hostile_liquidation = {
 		scope:mnt_bw_ally_bank = { save_temporary_scope_as = mnt_bw_recv_bank }
 		every_owned_foreign_building_location = {
 			limit = {
-				local_var:mnt_bw_hl_branches < 15
 				exists = owner
 			}
-			mnt_bank_war_transfer_one_branch = yes
 			if = {
-				limit = { local_var:mnt_bw_br_moved = 1 }
-				change_local_variable = { name = mnt_bw_hl_branches add = 1 }
+				limit = { local_var:mnt_bw_hl_branches < 15 }
+				mnt_bank_war_transfer_one_branch = yes
+				if = {
+					limit = { local_var:mnt_bw_br_moved = 1 }
+					change_local_variable = { name = mnt_bw_hl_branches add = 1 }
+				}
+			}
+		}
+		if = {
+			limit = {
+				local_var:mnt_bw_hl_prev_bprof > 0
+				local_var:mnt_bw_hl_branches > 0
+			}
+			set_local_variable = {
+				name = mnt_bw_hl_bprof_denom
+				value = {
+					value = local_var:mnt_bw_hl_prev_blvls
+					min = local_var:mnt_bw_hl_branches
+					min = 1
+				}
+			}
+			set_local_variable = {
+				name = mnt_bw_hl_bprof_xfer
+				value = {
+					value = local_var:mnt_bw_hl_prev_bprof
+					multiply = local_var:mnt_bw_hl_branches
+					divide = local_var:mnt_bw_hl_bprof_denom
+					max = local_var:mnt_bw_hl_prev_bprof
+					min = 0
+				}
+			}
+			scope:mnt_bw_ally_bank = {
+				if = {
+					limit = { NOT = { has_variable = mnt_bank_branch_profit_cached } }
+					set_variable = { name = mnt_bank_branch_profit_cached value = 0 }
+				}
+				change_variable = { name = mnt_bank_branch_profit_cached add = local_var:mnt_bw_hl_bprof_xfer }
+				if = {
+					limit = { var:mnt_bank_branch_profit_cached > 2000 }
+					set_variable = { name = mnt_bank_branch_profit_cached value = 2000 }
+				}
 			}
 		}
 	}
@@ -4981,297 +5047,9 @@ mnt_bank_war_on_ending_war_cleanup = {
 
 # World scope: purges embargoed Buy Bids, runs two-step real-gold stock unwind for newly
 # rival/wartime shareholdings (1: instant 0.95x buyback capped at 25% of issuer liquid gold;
-# Tick-local embargo & sovereign hostility cache lifecycle (spans both mnt_stock_world_monthly_update
-# and mnt_bank_war_monthly_update in MnT_stock_monthly_run). Clears ONLY touched scopes in O(touched).
-mnt_bw_emb_cache_begin = {
-	if = {
-		limit = { NOT = { has_local_variable = mnt_bw_use_emb_cache } }
-		clear_local_variable_list = mnt_bw_emb_touched
-		clear_local_variable_list = mnt_bw_sov_touched
-		if = { limit = { has_local_variable_map = mnt_bw_co_sov_flags_map } clear_local_variable_map = mnt_bw_co_sov_flags_map }
-		set_local_variable = { name = mnt_bw_use_emb_cache value = 1 }
-	}
-}
-
-mnt_bw_emb_cache_end = {
-	if = {
-		limit = { has_local_variable = mnt_bw_use_emb_cache }
-		every_in_local_list = {
-			variable = mnt_bw_emb_touched
-			if = { limit = { has_variable_map = mnt_bw_emb_cache } clear_variable_map = mnt_bw_emb_cache }
-		}
-		every_in_local_list = {
-			variable = mnt_bw_sov_touched
-			if = { limit = { has_variable_map = mnt_bw_sov_cache } clear_variable_map = mnt_bw_sov_cache }
-		}
-		clear_local_variable_list = mnt_bw_emb_touched
-		clear_local_variable_list = mnt_bw_sov_touched
-		if = { limit = { has_local_variable_map = mnt_bw_co_sov_flags_map } clear_local_variable_map = mnt_bw_co_sov_flags_map }
-		remove_local_variable = mnt_bw_use_emb_cache
-	}
-}
-
-mnt_bw_emb_cache_invalidate_all = {
-	if = {
-		limit = { has_local_variable = mnt_bw_use_emb_cache }
-		every_in_local_list = {
-			variable = mnt_bw_emb_touched
-			if = { limit = { has_variable_map = mnt_bw_emb_cache } clear_variable_map = mnt_bw_emb_cache }
-		}
-		every_in_local_list = {
-			variable = mnt_bw_sov_touched
-			if = { limit = { has_variable_map = mnt_bw_sov_cache } clear_variable_map = mnt_bw_sov_cache }
-		}
-		clear_local_variable_list = mnt_bw_emb_touched
-		clear_local_variable_list = mnt_bw_sov_touched
-		if = { limit = { has_local_variable_map = mnt_bw_co_sov_flags_map } clear_local_variable_map = mnt_bw_co_sov_flags_map }
-	}
-	else = {
-		# Standalone root frame (e.g. on_war_declared): clear any persistent maps left on companies or sovereigns.
-		every_in_global_list = {
-			variable = mnt_stock_all_companies
-			limit = { has_variable_map = mnt_bw_emb_cache }
-			clear_variable_map = mnt_bw_emb_cache
-		}
-		every_country = {
-			limit = { has_variable_map = mnt_bw_sov_cache }
-			clear_variable_map = mnt_bw_sov_cache
-		}
-	}
-}
-
-# Sovereign scope S (expects scope:mnt_stock_check_buyer != S, mnt_bw_use_emb_cache active).
-# Evaluates & memoizes mnt_bw_sovereign_hostile_to_buyer in transient variable_map mnt_bw_sov_cache on S.
-# Outputs: local_var:mnt_bw_sov_res (0 or 1).
-mnt_bw_check_sov_cached = {
-	if = {
-		limit = {
-			has_variable_map = mnt_bw_sov_cache
-			is_key_in_variable_map = { name = mnt_bw_sov_cache target = scope:mnt_stock_check_buyer }
-		}
-		set_local_variable = { name = mnt_bw_sov_res value = "variable_map(mnt_bw_sov_cache|scope:mnt_stock_check_buyer)" }
-	}
-	else = {
-		set_local_variable = { name = mnt_bw_sov_res value = 0 }
-		if = {
-			limit = { mnt_bw_sovereign_hostile_to_buyer = yes }
-			set_local_variable = { name = mnt_bw_sov_res value = 1 }
-		}
-		if = {
-			limit = { NOT = { has_variable_map = mnt_bw_sov_cache } }
-			add_to_local_variable_list = { name = mnt_bw_sov_touched target = this }
-		}
-		add_to_variable_map = {
-			name = mnt_bw_sov_cache
-			key = scope:mnt_stock_check_buyer
-			value = local_var:mnt_bw_sov_res
-		}
-	}
-}
-
-# Company scope (expects scope:mnt_stock_check_buyer).
-# Evaluates embargo hostility using O(1) pair cache + O(1) per-sovereign cache when
-# local_var:mnt_bw_use_emb_cache is active, skipping duplicate cache/exists checks on misses.
-# Outputs: local_var:mnt_bw_emb_result (0 or 1).
-mnt_bw_check_embargo_cached = {
-	set_local_variable = { name = mnt_bw_emb_result value = 0 }
-	if = {
-		limit = {
-			exists = scope:mnt_stock_check_buyer
-			NOT = { this = scope:mnt_stock_check_buyer }
-			country_exists = this
-			scope:mnt_stock_check_buyer = { country_exists = this }
-		}
-		if = {
-			limit = { has_local_variable = mnt_bw_use_emb_cache }
-			if = {
-				limit = {
-					has_variable_map = mnt_bw_emb_cache
-					is_key_in_variable_map = { name = mnt_bw_emb_cache target = scope:mnt_stock_check_buyer }
-				}
-				set_local_variable = { name = mnt_bw_emb_result value = "variable_map(mnt_bw_emb_cache|scope:mnt_stock_check_buyer)" }
-			}
-			else = {
-				# Never treat a company's own Overlord or active Bank Patron as an embargoed hostile shareholder.
-				if = {
-					limit = {
-						NOT = { is_subject_of = scope:mnt_stock_check_buyer }
-						NOT = {
-							AND = {
-								has_variable = mnt_bank_patron
-								var:mnt_bank_patron = scope:mnt_stock_check_buyer
-							}
-						}
-					}
-					if = {
-						limit = { mnt_stock_is_embargoed_direct_pair = yes }
-						set_local_variable = { name = mnt_bw_emb_result value = 1 }
-					}
-					else = {
-						# Lazily precompute per-company distinct sovereign bitmask (pat*1 + ovl*2 + cap*4) once per tick.
-						if = {
-							limit = {
-								has_local_variable_map = mnt_bw_co_sov_flags_map
-								is_key_in_local_variable_map = { name = mnt_bw_co_sov_flags_map target = this }
-							}
-							set_local_variable = { name = mnt_bw_sflags value = "local_variable_map(mnt_bw_co_sov_flags_map|this)" }
-						}
-						else = {
-							save_temporary_scope_as = mnt_bw_sf_co
-							set_local_variable = { name = mnt_bw_sflags value = 0 }
-							if = {
-								limit = {
-									has_variable = mnt_bank_patron
-									var:mnt_bank_patron = { country_exists = this }
-								}
-								change_local_variable = { name = mnt_bw_sflags add = 1 }
-							}
-							if = {
-								limit = {
-									is_subject = yes
-									exists = overlord
-									overlord = {
-										country_exists = this
-										NOT = {
-											AND = {
-												scope:mnt_bw_sf_co = { has_variable = mnt_bank_patron }
-												this = scope:mnt_bw_sf_co.var:mnt_bank_patron
-											}
-										}
-									}
-								}
-								change_local_variable = { name = mnt_bw_sflags add = 2 }
-							}
-							if = {
-								limit = {
-									exists = capital
-									capital = { exists = owner }
-									capital.owner = {
-										country_exists = this
-										NOT = { this = scope:mnt_bw_sf_co }
-										NOT = {
-											AND = {
-												scope:mnt_bw_sf_co = { has_variable = mnt_bank_patron }
-												this = scope:mnt_bw_sf_co.var:mnt_bank_patron
-											}
-										}
-										NOT = {
-											AND = {
-												scope:mnt_bw_sf_co = { is_subject = yes exists = overlord }
-												this = scope:mnt_bw_sf_co.overlord
-											}
-										}
-									}
-								}
-								change_local_variable = { name = mnt_bw_sflags add = 4 }
-							}
-							add_to_local_variable_map = { name = mnt_bw_co_sov_flags_map key = this value = local_var:mnt_bw_sflags }
-						}
-
-						if = {
-							limit = { local_var:mnt_bw_sflags > 0 }
-							set_local_variable = { name = mnt_bw_sf_rem value = local_var:mnt_bw_sflags }
-							set_local_variable = { name = mnt_bw_sf_cap value = 0 }
-							set_local_variable = { name = mnt_bw_sf_ovl value = 0 }
-							set_local_variable = { name = mnt_bw_sf_pat value = 0 }
-							if = {
-								limit = { local_var:mnt_bw_sf_rem >= 4 }
-								set_local_variable = { name = mnt_bw_sf_cap value = 1 }
-								change_local_variable = { name = mnt_bw_sf_rem subtract = 4 }
-							}
-							if = {
-								limit = { local_var:mnt_bw_sf_rem >= 2 }
-								set_local_variable = { name = mnt_bw_sf_ovl value = 1 }
-								change_local_variable = { name = mnt_bw_sf_rem subtract = 2 }
-							}
-							if = {
-								limit = { local_var:mnt_bw_sf_rem >= 1 }
-								set_local_variable = { name = mnt_bw_sf_pat value = 1 }
-							}
-
-							# 1. Company's Patron (guaranteed != buyer by outer exemption guard)
-							if = {
-								limit = { local_var:mnt_bw_sf_pat = 1 }
-								var:mnt_bank_patron = {
-									mnt_bw_check_sov_cached = yes
-									if = {
-										limit = { local_var:mnt_bw_sov_res = 1 }
-										set_local_variable = { name = mnt_bw_emb_result value = 1 }
-									}
-									else_if = {
-										limit = {
-											scope:mnt_stock_check_buyer = { has_variable = mnt_bank_patron }
-											is_at_war_with = scope:mnt_stock_check_buyer.var:mnt_bank_patron
-										}
-										set_local_variable = { name = mnt_bw_emb_result value = 1 }
-									}
-								}
-							}
-							# 2. Company's Overlord (distinct from Patron; guaranteed != buyer by outer exemption guard)
-							if = {
-								limit = {
-									local_var:mnt_bw_emb_result = 0
-									local_var:mnt_bw_sf_ovl = 1
-								}
-								overlord = {
-									mnt_bw_check_sov_cached = yes
-									if = {
-										limit = { local_var:mnt_bw_sov_res = 1 }
-										set_local_variable = { name = mnt_bw_emb_result value = 1 }
-									}
-								}
-							}
-							# 3. Company's HQ Host (distinct from self, Patron, Overlord; guard != buyer)
-							if = {
-								limit = {
-									local_var:mnt_bw_emb_result = 0
-									local_var:mnt_bw_sf_cap = 1
-								}
-								capital.owner = {
-									if = {
-										limit = { NOT = { this = scope:mnt_stock_check_buyer } }
-										mnt_bw_check_sov_cached = yes
-										if = {
-											limit = { local_var:mnt_bw_sov_res = 1 }
-											set_local_variable = { name = mnt_bw_emb_result value = 1 }
-										}
-									}
-								}
-							}
-						}
-					}
-				}
-				if = {
-					limit = { NOT = { has_variable_map = mnt_bw_emb_cache } }
-					add_to_local_variable_list = { name = mnt_bw_emb_touched target = this }
-				}
-				add_to_variable_map = {
-					name = mnt_bw_emb_cache
-					key = scope:mnt_stock_check_buyer
-					value = local_var:mnt_bw_emb_result
-				}
-			}
-		}
-		else = {
-			if = {
-				limit = { mnt_stock_is_embargoed_pair_uncached = yes }
-				set_local_variable = { name = mnt_bw_emb_result value = 1 }
-			}
-		}
-	}
-}
-
 # 2: freeze remaining shares & auto-list as -5% Sell Asks), and unfreezes on peace/de-rivalry.
-# ZERO printed gold.
+# ZERO printed gold. Uses pure C++ trigger mnt_stock_is_embargoed_pair_fast (Perf Pack 10 #1).
 mnt_bank_war_unwind_rival_stocks = {
-	# Perf Pack 9A: reuse tick-local embargo cache when caller already activated it (MnT_stock_monthly_run);
-	# otherwise manage a self-contained cache for standalone calls (e.g. on_war_declared).
-	set_local_variable = { name = mnt_bw_uw_own_cache value = 0 }
-	if = {
-		limit = { NOT = { has_local_variable = mnt_bw_use_emb_cache } }
-		set_local_variable = { name = mnt_bw_uw_own_cache value = 1 }
-		mnt_bw_emb_cache_begin = yes
-	}
 	every_in_global_list = {
 		variable = mnt_stock_listed_companies
 		limit = {
@@ -5360,9 +5138,8 @@ mnt_bank_war_unwind_rival_stocks = {
 						}
 					}
 					scope:mnt_bw_uw_co = {
-						mnt_bw_check_embargo_cached = yes
 						if = {
-							limit = { local_var:mnt_bw_emb_result = 1 }
+							limit = { mnt_stock_is_embargoed_pair_fast = yes }
 							add_to_variable_list = { name = mnt_bw_tmp_drop_bids target = scope:mnt_stock_check_buyer }
 						}
 					}
@@ -5446,15 +5223,10 @@ mnt_bank_war_unwind_rival_stocks = {
 						is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_bw_uw_holder }
 					}
 					set_local_variable = { name = mnt_bw_uw_held value = "variable_map(mnt_stock_shares_map|scope:mnt_bw_uw_holder)" }
-					set_local_variable = { name = mnt_bw_emb_result value = 0 }
-					if = {
-						limit = { local_var:mnt_bw_uw_held >= 1 }
-						mnt_bw_check_embargo_cached = yes
-					}
 					if = {
 						limit = {
 							local_var:mnt_bw_uw_held >= 1
-							local_var:mnt_bw_emb_result = 1
+							mnt_stock_is_embargoed_pair_fast = yes
 						}
 						set_local_variable = { name = mnt_bw_uw_already value = 0 }
 						if = {
@@ -5512,7 +5284,10 @@ mnt_bank_war_unwind_rival_stocks = {
 								}
 								set_local_variable = { name = mnt_bw_uw_self_old value = 0 }
 								if = {
-									limit = { is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_bw_uw_co } }
+									limit = {
+										has_variable_map = mnt_stock_shares_map
+										is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_bw_uw_co }
+									}
 									set_local_variable = { name = mnt_bw_uw_self_old value = "variable_map(mnt_stock_shares_map|scope:mnt_bw_uw_co)" }
 								}
 								set_local_variable = {
@@ -5718,10 +5493,6 @@ mnt_bank_war_unwind_rival_stocks = {
 			}
 		}
 		set_variable = { name = mnt_stock_has_frozen_shares value = local_var:mnt_bw_co_frozen_cnt }
-	}
-	if = {
-		limit = { local_var:mnt_bw_uw_own_cache = 1 }
-		mnt_bw_emb_cache_end = yes
 	}
 	# Clear any leftover frozen flags/maps on unlisted or dead companies (only on full monthly sweep, not war-scoped hook)
 	if = {
