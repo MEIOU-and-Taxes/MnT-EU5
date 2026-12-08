@@ -771,6 +771,7 @@ mnt_bank_try_offer_war_chest_to_this = {
 					}
 					else = {
 						set_variable = { name = mnt_bank_war_offer_cooldown value = 1 days = 365 }
+						set_local_variable = { name = mnt_war_loan_given value = 0 }
 						scope:mnt_war_lender = {
 							set_local_variable = {
 								name = mnt_bw_need_gold
@@ -780,17 +781,24 @@ mnt_bank_try_offer_war_chest_to_this = {
 								limit = { gold < local_var:mnt_bw_need_gold }
 								mnt_bank_war_ensure_liquid_gold = yes
 							}
-							give_loan = {
-								target = scope:mnt_war_borrower
-								amount = local_var:mnt_war_loan_amt
-								interest = local_var:mnt_war_loan_rate
-								months = 60
+							if = {
+								limit = { gold >= local_var:mnt_war_loan_amt }
+								give_loan = {
+									target = scope:mnt_war_borrower
+									amount = local_var:mnt_war_loan_amt
+									interest = local_var:mnt_war_loan_rate
+									months = 60
+								}
+								mnt_bank_ai_init_telemetry = yes
+								change_variable = { name = mnt_bank_ytd_loans add = 1 }
+								add_opinion = { target = scope:mnt_war_borrower modifier = opinion_mnt_bank_war_funding }
+								set_local_variable = { name = mnt_war_loan_given value = 1 }
 							}
-							mnt_bank_ai_init_telemetry = yes
-							change_variable = { name = mnt_bank_ytd_loans add = 1 }
-							add_opinion = { target = scope:mnt_war_borrower modifier = opinion_mnt_bank_war_funding }
 						}
-						mnt_bank_register_active_creditor = yes
+						if = {
+							limit = { local_var:mnt_war_loan_given = 1 }
+							mnt_bank_register_active_creditor = yes
+						}
 						if = {
 							limit = { mnt_bank_ai_debug_enabled = yes }
 							debug_log = "MNT-BankAI [GetCurrentYear] WAR-FINANCE-AI-ACCEPTED borrower=[THIS.GetCountry.GetTag] bank=[PREV.GetCountry.GetTag] amount=[SCOPE.GetLocalVariable('mnt_war_loan_amt').GetValue] rate=[SCOPE.GetLocalVariable('mnt_war_loan_rate').GetValue]"
@@ -935,6 +943,30 @@ mnt_bank_apply_default_consequences = {
 # Hooked on on_bankruptcy: root = bankrupt country.
 mnt_bank_handle_bankruptcy = {
 	save_scope_as = mnt_defaulter
+	# Anti-exploit: if a banking house goes bankrupt, immediately forfeit 100% of its Lent Vault on bankruptcy day
+	# (closes the 1-29 day gap before the monthly day-4 staking audit where vault capital could be recalled or merged out).
+	if = {
+		limit = { has_reform = government_reform:banking_country }
+		if = {
+			limit = {
+				has_variable = mnt_bank_staked_capital
+				var:mnt_bank_staked_capital > 0
+			}
+			set_local_variable = { name = mnt_bkr_vault_lost value = var:mnt_bank_staked_capital }
+			set_variable = { name = mnt_bank_staked_capital value = 0 }
+			set_variable = { name = mnt_bank_stake_total_gold value = 0 }
+			set_variable = { name = mnt_bank_stake_monthly_loss value = 0 }
+			set_variable = { name = mnt_bank_stake_pending_run_loss value = 0 }
+			set_variable = { name = mnt_bank_stake_calm_months value = 0 }
+			if = {
+				limit = {
+					mnt_bank_ai_debug_enabled = yes
+					NOT = { has_local_variable = mnt_suppress_debug_log }
+				}
+				debug_log = "MNT-BankStake [GetCurrentYear] VAULT-FIRESALE-IMMEDIATE bank=[THIS.GetCountry.GetTag] forfeited=[SCOPE.GetLocalVariable('mnt_bkr_vault_lost').GetValue|1] returned=0.0"
+			}
+		}
+	}
 	# Anti-exploit (Borrow -> Buy Stocks -> Bankruptcy -> Sell Stocks): forfeit bankrupt realm's stock portfolio back to public float / company treasury (0g to defaulter).
 	if = {
 		limit = { has_variable_list = mnt_stock_portfolio }
@@ -1532,12 +1564,28 @@ mnt_bank_incorporate_in_scope_loc = {
 			}
 			scope:mnt_spawn_loc = { save_temporary_scope_as = mnt_name_loc }
 			mnt_assign_historical_bank_name = yes
+			add_to_global_variable_list = { name = mnt_all_banks target = this }
 			if = {
 				limit = { mnt_bank_ai_debug_enabled = yes }
 				debug_log = "MNT-BankAI [GetCurrentYear] BANK-SPAWNED bank=[THIS.GetCountry.GetTag] hq=[PREV.GetLocation.GetNameWithNoTooltip] host=[PREV.GetLocation.GetOwner.GetTag] gold=[SCOPE.GetLocalVariable('mnt_spawn_gold').GetValue] burgher_seed=[SCOPE.GetLocalVariable('mnt_spawn_b_avail').GetValue] tier=[SCOPE.GetLocalVariable('mnt_spawn_tier_code').GetValue] state_bank=[SCOPE.GetLocalVariable('mnt_spawn_as_state_bank').GetValue]"
 			}
 		}
 	}
+	}
+}
+
+# World/any scope helper: guarantees global list `mnt_all_banks` is populated (e.g. on April 1 before day-4 monthly pulse,
+# on pre-Wave-8 saves loaded mid-month, or on paused UI Sync buttons).
+mnt_ensure_all_banks_list = {
+	if = {
+		limit = { NOT = { has_global_variable_list = mnt_all_banks } }
+		every_country = {
+			limit = {
+				country_exists = this
+				has_reform = government_reform:banking_country
+			}
+			add_to_global_variable_list = { name = mnt_all_banks target = this }
+		}
 	}
 }
 
@@ -2761,7 +2809,9 @@ mnt_bank_staking_monthly_update = {
 	}
 
 	# --- Pass 1: Allocate each banking country's locked staked vault across its branch markets (largest houses first) ---
-	ordered_country = {
+	mnt_ensure_all_banks_list = yes
+	ordered_in_global_list = {
+		variable = mnt_all_banks
 		limit = {
 			country_exists = this
 			has_reform = government_reform:banking_country
@@ -4056,7 +4106,7 @@ mnt_bank_staking_monthly_update = {
 			else_if = {
 				limit = {
 					OR = {
-						local_var:mnt_stk_loss_frac > 0.005
+						local_var:mnt_stk_loss_frac > 0.0075
 						AND = {
 							local_var:mnt_stk_old_ratio <= 0.60
 							var:mnt_bank_stake_calm_months < 3
