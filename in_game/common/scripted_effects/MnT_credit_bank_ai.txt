@@ -670,6 +670,7 @@ mnt_bank_try_offer_war_chest_to_this = {
 	if = {
 		limit = {
 			is_real_country = yes
+			is_rebel_country = no
 			NOT = { country_type = building }
 			NOT = { has_reform = government_reform:banking_country }
 			is_during_bankruptcy = no
@@ -1347,9 +1348,9 @@ mnt_bank_incorporate_in_scope_loc = {
 }
 
 # Global check gated to run once every 2 years across all markets (~70 markets -> negligible CPU).
-# Two-tier cap:
-#   - Tier 1 (baseline): active banks < soft cap (6/9/12/16 by Age) -> any qualifying commercial hub.
-#   - Tier 2 (acute_need): soft cap <= active banks < hard cap (soft + 6) -> only underserved high-deficit hubs.
+# Organic probability-driven dynamic banking house spawning (NO artificial hard cap, NO flood).
+# Every 2 years, finds the highest-pressure eligible banking hub and rolls a spawn probability driven by
+# local credit shortage, credit price, interest rate, and commercial wealth, smoothly dampened by existing bank count.
 mnt_bank_global_dynamic_spawn_check = {
 	if = {
 		limit = {
@@ -1363,43 +1364,69 @@ mnt_bank_global_dynamic_spawn_check = {
 			limit = { has_reform = government_reform:banking_country }
 			change_local_variable = { name = mnt_active_bank_count add = 1 }
 		}
-		set_local_variable = { name = mnt_soft_cap value = mnt_bank_world_soft_cap }
-		set_local_variable = { name = mnt_hard_cap value = mnt_bank_world_hard_cap }
+		set_local_variable = { name = mnt_best_spawn_score value = -99999 }
+		set_local_variable = { name = mnt_best_spawn_prob value = 0 }
+		set_local_variable = { name = mnt_spawn_tier_code value = 1 }
 
-		if = {
-			limit = { local_var:mnt_active_bank_count < local_var:mnt_hard_cap }
-			set_local_variable = { name = mnt_best_spawn_score value = -99999 }
-			set_local_variable = { name = mnt_spawn_tier_code value = 1 }
+		every_market_in_world = {
+			limit = { mnt_market_eligible_for_bank_spawn_base = yes }
+			set_local_variable = { name = mnt_this_spawn_score value = mnt_bank_dynamic_spawn_score }
 			if = {
-				limit = { local_var:mnt_active_bank_count >= local_var:mnt_soft_cap }
-				set_local_variable = { name = mnt_spawn_tier_code value = 2 }
-			}
-
-			every_market_in_world = {
-				limit = {
-					OR = {
-						AND = {
-							local_var:mnt_spawn_tier_code = 1
-							mnt_market_eligible_for_bank_spawn_base = yes
-						}
-						AND = {
-							local_var:mnt_spawn_tier_code = 2
-							mnt_market_has_acute_credit_need = yes
-						}
+				limit = { local_var:mnt_this_spawn_score > local_var:mnt_best_spawn_score }
+				set_local_variable = { name = mnt_best_spawn_score value = local_var:mnt_this_spawn_score }
+				# Compute smooth shortage + commercial-hub probability (0..100 before density dampening)
+				set_local_variable = { name = mnt_cand_prob value = 10 }
+				if = {
+					limit = { location = { location_tax_base >= 14 } }
+					change_local_variable = { name = mnt_cand_prob add = 10 }
+				}
+				if = {
+					limit = { mnt_bank_market_credit_deficit > 0 }
+					change_local_variable = {
+						name = mnt_cand_prob
+						add = { value = mnt_bank_market_credit_deficit multiply = 40 min = 10 max = 45 }
 					}
 				}
-				set_local_variable = { name = mnt_this_spawn_score value = mnt_bank_dynamic_spawn_score }
 				if = {
-					limit = { local_var:mnt_this_spawn_score > local_var:mnt_best_spawn_score }
-					set_local_variable = { name = mnt_best_spawn_score value = local_var:mnt_this_spawn_score }
-					location = { save_scope_as = mnt_best_spawn_loc }
+					limit = { "market_price(goods:credit)" > 10.5 }
+					change_local_variable = {
+						name = mnt_cand_prob
+						add = { value = "market_price(goods:credit)" subtract = 10.5 multiply = 6 min = 5 max = 30 }
+					}
+				}
+				if = {
+					limit = { location = { owner = { estate_loan_interest >= 0.11 } } }
+					change_local_variable = { name = mnt_cand_prob add = 12 }
+				}
+				set_local_variable = { name = mnt_best_spawn_prob value = local_var:mnt_cand_prob }
+				location = { save_scope_as = mnt_best_spawn_loc }
+			}
+		}
+
+		if = {
+			limit = { exists = scope:mnt_best_spawn_loc }
+			# Smooth organic saturation dampening (NO hard cap: 1 bank -> 83%, 5 banks -> 50%, 10 -> 33%, 20 -> 20%)
+			set_local_variable = {
+				name = mnt_final_spawn_prob
+				value = {
+					value = local_var:mnt_best_spawn_prob
+					divide = {
+						value = 1
+						add = { value = local_var:mnt_active_bank_count divide = 5 }
+					}
+					min = 2
+					max = 85
 				}
 			}
-
+			set_local_variable = { name = mnt_spawn_rolled value = 0 }
+			random = {
+				chance = { value = local_var:mnt_final_spawn_prob }
+				set_local_variable = { name = mnt_spawn_rolled value = 1 }
+			}
 			if = {
-				limit = { exists = scope:mnt_best_spawn_loc }
-				# 4-year global cooldown between dynamic incorporations.
-				set_global_variable = { name = mnt_bank_dynamic_spawn_cooldown value = 1 days = 1460 }
+				limit = { local_var:mnt_spawn_rolled = 1 }
+				# 3-year global cooldown between dynamic incorporations prevents bank floods organically.
+				set_global_variable = { name = mnt_bank_dynamic_spawn_cooldown value = 1 days = 1095 }
 				scope:mnt_best_spawn_loc = {
 					if = {
 						limit = { owner = { is_human = yes } }
@@ -1410,7 +1437,7 @@ mnt_bank_global_dynamic_spawn_check = {
 						}
 						if = {
 							limit = { mnt_bank_ai_debug_enabled = yes }
-							debug_log = "MNT-BankAI [GetCurrentYear] BANK-SPAWN-EVENT-SENT hq=[THIS.GetLocation.GetNameWithNoTooltip] host=[THIS.GetLocation.GetOwner.GetTag] tier=[SCOPE.GetLocalVariable('mnt_spawn_tier_code').GetValue] active=[SCOPE.GetLocalVariable('mnt_active_bank_count').GetValue]"
+							debug_log = "MNT-BankAI [GetCurrentYear] BANK-SPAWN-EVENT-SENT hq=[THIS.GetLocation.GetNameWithNoTooltip] host=[THIS.GetLocation.GetOwner.GetTag] prob=[SCOPE.GetLocalVariable('mnt_final_spawn_prob').GetValue|1] active=[SCOPE.GetLocalVariable('mnt_active_bank_count').GetValue|0]"
 						}
 					}
 					else = {
@@ -1421,12 +1448,12 @@ mnt_bank_global_dynamic_spawn_check = {
 			}
 			else_if = {
 				limit = { mnt_bank_ai_debug_enabled = yes }
-				debug_log = "MNT-BankAI [GetCurrentYear] BANK-SPAWN-NOOP active=[SCOPE.GetLocalVariable('mnt_active_bank_count').GetValue] soft_cap=[SCOPE.GetLocalVariable('mnt_soft_cap').GetValue] hard_cap=[SCOPE.GetLocalVariable('mnt_hard_cap').GetValue] tier=[SCOPE.GetLocalVariable('mnt_spawn_tier_code').GetValue] reason=no_eligible_market"
+				debug_log = "MNT-BankAI [GetCurrentYear] BANK-SPAWN-NOOP active=[SCOPE.GetLocalVariable('mnt_active_bank_count').GetValue|0] prob=[SCOPE.GetLocalVariable('mnt_final_spawn_prob').GetValue|1] reason=prob_roll_missed"
 			}
 		}
 		else_if = {
 			limit = { mnt_bank_ai_debug_enabled = yes }
-			debug_log = "MNT-BankAI [GetCurrentYear] BANK-SPAWN-NOOP active=[SCOPE.GetLocalVariable('mnt_active_bank_count').GetValue] hard_cap=[SCOPE.GetLocalVariable('mnt_hard_cap').GetValue] reason=hard_cap_reached"
+			debug_log = "MNT-BankAI [GetCurrentYear] BANK-SPAWN-NOOP active=[SCOPE.GetLocalVariable('mnt_active_bank_count').GetValue|0] reason=no_eligible_market"
 		}
 	}
 }
@@ -1458,9 +1485,9 @@ mnt_bank_try_merger_buyout = {
 				NOT = { is_at_war_with = scope:mnt_collapsing_bank }
 				is_during_bankruptcy = no
 				NOT = { has_country_modifier = mnt_bank_run_crisis }
-				gold >= 1000
+				mnt_bank_total_capital >= 1500
 			}
-			order_by = gold
+			order_by = mnt_bank_total_capital
 			max = 1
 			check_range_bounds = no
 			save_scope_as = mnt_buyer_bank
@@ -1468,6 +1495,14 @@ mnt_bank_try_merger_buyout = {
 
 		if = {
 			limit = { exists = scope:mnt_buyer_bank }
+			# Recall liquid cash from buyer's own lent vault if needed so 300g buyout never fails due to auto-staking.
+			scope:mnt_buyer_bank = {
+				if = {
+					limit = { gold < 350 }
+					set_local_variable = { name = mnt_bw_need_gold value = 350 }
+					mnt_bank_war_ensure_liquid_gold = yes
+				}
+			}
 			set_local_variable = { name = mnt_buyout_loans value = 0 }
 			set_local_variable = { name = mnt_buyout_branches value = 0 }
 
@@ -1483,7 +1518,119 @@ mnt_bank_try_merger_buyout = {
 				change_local_variable = { name = mnt_buyout_loans add = 1 }
 			}
 
-			# Transfer ALL foreign branch locations and levels to the acquiring bank at its target tier (up to mnt_bank_max_level across all tiers; no unbacked gold mint).
+			# Inherit active charters, clean war state, & distribute buyout pool BEFORE stripping foreign branches
+			# (building-based tags can auto-dissolve immediately upon losing their last building).
+			every_related_country = {
+				type = mnt_banking_charter
+				limit = {
+					NOT = { is_at_war_with = scope:mnt_buyer_bank }
+					NOT = { is_embargoing = scope:mnt_buyer_bank }
+					NOT = {
+						giving_scripted_relation = {
+							type = relation_type:mnt_banking_charter
+							target = scope:mnt_buyer_bank
+						}
+					}
+					NOT = {
+						giving_scripted_relation = {
+							type = relation_type:block_foreign_building
+							target = scope:mnt_buyer_bank
+						}
+					}
+					NOT = {
+						scope:mnt_buyer_bank = {
+							has_variable_list = mnt_bank_excluded_hosts
+							is_target_in_variable_list = {
+								name = mnt_bank_excluded_hosts
+								target = prev
+							}
+						}
+					}
+				}
+				set_local_variable = { name = mnt_bc_skip_offer_cb value = 1 }
+				create_relation = {
+					first = this
+					second = scope:mnt_buyer_bank
+					type = relation_type:mnt_banking_charter
+				}
+				remove_local_variable = mnt_bc_skip_offer_cb
+			}
+
+			if = {
+				limit = {
+					has_variable = mnt_bank_war_tier
+					var:mnt_bank_war_tier >= 1
+				}
+				set_local_variable = { name = mnt_bw_clean_reason value = 3 }
+				mnt_bank_war_cleanup = yes
+			}
+
+			# Distribute the 300-gold buyout price (plus remaining liquid gold AND locked lent vault) to shareholders.
+			set_local_variable = { name = mnt_buyout_vault value = 0 }
+			if = {
+				limit = {
+					has_variable = mnt_bank_staked_capital
+					var:mnt_bank_staked_capital > 0
+				}
+				set_local_variable = { name = mnt_buyout_vault value = var:mnt_bank_staked_capital }
+				set_variable = { name = mnt_bank_staked_capital value = 0 }
+			}
+			set_variable = { name = mnt_bank_stake_total_gold value = 0 }
+			set_variable = { name = mnt_bank_stake_monthly_income value = 0 }
+			set_variable = { name = mnt_bank_stake_monthly_loss value = 0 }
+			set_variable = { name = mnt_bank_stake_pending_run_loss value = 0 }
+			set_variable = { name = mnt_bank_stake_ongoing_loss value = 0 }
+			set_variable = { name = mnt_bank_stake_slump_loss value = 0 }
+			set_variable = { name = mnt_bank_stake_run_loss value = 0 }
+			set_variable = { name = mnt_bank_stake_shock_loss value = 0 }
+			set_variable = { name = mnt_bank_stake_net_monthly value = 0 }
+			if = {
+				limit = { has_variable = mnt_stock_initialized }
+				set_local_variable = {
+					name = mnt_stock_buyout_pool
+					value = {
+						value = 300
+						if = {
+							limit = { gold > 0 }
+							add = gold
+						}
+						add = local_var:mnt_buyout_vault
+					}
+				}
+				if = {
+					limit = { gold > 0 }
+					set_gold = 0
+				}
+				set_local_variable = { name = mnt_stock_buyout_paid value = 0 }
+				mnt_stock_distribute_buyout_proceeds = yes
+				set_local_variable = {
+					name = mnt_buyout_unpaid
+					value = {
+						value = local_var:mnt_stock_buyout_pool
+						subtract = local_var:mnt_stock_buyout_paid
+						min = 0
+					}
+				}
+				if = {
+					limit = { local_var:mnt_buyout_unpaid > 0.01 }
+					scope:mnt_buyer_bank = { add_gold = local_var:mnt_buyout_unpaid }
+				}
+				scope:mnt_buyer_bank = { add_gold = -300 }
+			}
+			else = {
+				if = {
+					limit = { local_var:mnt_buyout_vault > 0 }
+					scope:mnt_buyer_bank = { add_gold = local_var:mnt_buyout_vault }
+				}
+				if = {
+					limit = { gold > 0 }
+					set_local_variable = { name = mnt_buyout_liq value = gold }
+					set_gold = 0
+					scope:mnt_buyer_bank = { add_gold = local_var:mnt_buyout_liq }
+				}
+			}
+
+			# Transfer ALL foreign branch locations and levels to the acquiring bank LAST (tag may dissolve once last building drops to 0).
 			scope:mnt_buyer_bank = {
 				save_temporary_scope_as = mnt_credit_ai_bank_builder
 				mnt_bank_ai_pick_best_tier = yes
@@ -1539,121 +1686,6 @@ mnt_bank_try_merger_buyout = {
 						}
 						change_local_variable = { name = mnt_buyout_branches add = 1 }
 					}
-				}
-			}
-
-			# Inherit active charters where the buyer does not already hold one (respecting exclusions & building blocks).
-			every_related_country = {
-				type = mnt_banking_charter
-				limit = {
-					NOT = { is_at_war_with = scope:mnt_buyer_bank }
-					NOT = { is_embargoing = scope:mnt_buyer_bank }
-					NOT = {
-						giving_scripted_relation = {
-							type = relation_type:mnt_banking_charter
-							target = scope:mnt_buyer_bank
-						}
-					}
-					NOT = {
-						giving_scripted_relation = {
-							type = relation_type:block_foreign_building
-							target = scope:mnt_buyer_bank
-						}
-					}
-					NOT = {
-						scope:mnt_buyer_bank = {
-							has_variable_list = mnt_bank_excluded_hosts
-							is_target_in_variable_list = {
-								name = mnt_bank_excluded_hosts
-								target = prev
-							}
-						}
-					}
-				}
-				set_local_variable = { name = mnt_bc_skip_offer_cb value = 1 }
-				create_relation = {
-					first = this
-					second = scope:mnt_buyer_bank
-					type = relation_type:mnt_banking_charter
-				}
-				remove_local_variable = mnt_bc_skip_offer_cb
-			}
-
-			# Clean up any active Bank Warfare state (mercenaries, war markers, occupied branches) before annexation.
-			if = {
-				limit = {
-					has_variable = mnt_bank_war_tier
-					var:mnt_bank_war_tier >= 1
-				}
-				set_local_variable = { name = mnt_bw_clean_reason value = 3 }
-				mnt_bank_war_cleanup = yes
-			}
-
-			# Distribute the 300-gold buyout price (plus remaining liquid gold AND locked staked vault) to shareholders.
-			# External stock holdings owned by the collapsing bank are NOT transferred to the buyer.
-			set_local_variable = { name = mnt_buyout_vault value = 0 }
-			if = {
-				limit = {
-					has_variable = mnt_bank_staked_capital
-					var:mnt_bank_staked_capital > 0
-				}
-				set_local_variable = { name = mnt_buyout_vault value = var:mnt_bank_staked_capital }
-				set_variable = { name = mnt_bank_staked_capital value = 0 }
-			}
-			set_variable = { name = mnt_bank_stake_total_gold value = 0 }
-			set_variable = { name = mnt_bank_stake_monthly_income value = 0 }
-			set_variable = { name = mnt_bank_stake_monthly_loss value = 0 }
-			set_variable = { name = mnt_bank_stake_pending_run_loss value = 0 }
-			set_variable = { name = mnt_bank_stake_ongoing_loss value = 0 }
-			set_variable = { name = mnt_bank_stake_slump_loss value = 0 }
-			set_variable = { name = mnt_bank_stake_run_loss value = 0 }
-			set_variable = { name = mnt_bank_stake_shock_loss value = 0 }
-			set_variable = { name = mnt_bank_stake_net_monthly value = 0 }
-			if = {
-				limit = { has_variable = mnt_stock_initialized }
-				set_local_variable = {
-					name = mnt_stock_buyout_pool
-					value = {
-						value = 300
-						if = {
-							limit = { gold > 0 }
-							add = gold
-						}
-						add = local_var:mnt_buyout_vault
-					}
-				}
-				if = {
-					limit = { gold > 0 }
-					set_gold = 0
-				}
-				set_local_variable = { name = mnt_stock_buyout_paid value = 0 }
-				mnt_stock_distribute_buyout_proceeds = yes
-				# Conserve real gold: unpaid founder/float portion of the pool transfers to the acquiring bank.
-				set_local_variable = {
-					name = mnt_buyout_unpaid
-					value = {
-						value = local_var:mnt_stock_buyout_pool
-						subtract = local_var:mnt_stock_buyout_paid
-						min = 0
-					}
-				}
-				if = {
-					limit = { local_var:mnt_buyout_unpaid > 0.01 }
-					scope:mnt_buyer_bank = { add_gold = local_var:mnt_buyout_unpaid }
-				}
-				scope:mnt_buyer_bank = { add_gold = -300 }
-			}
-			else = {
-				# Uninitialized bank (no shareholders to pay): recover vault + remaining positive liquid gold without destroying 300g.
-				if = {
-					limit = { local_var:mnt_buyout_vault > 0 }
-					scope:mnt_buyer_bank = { add_gold = local_var:mnt_buyout_vault }
-				}
-				if = {
-					limit = { gold > 0 }
-					set_local_variable = { name = mnt_buyout_liq value = gold }
-					set_gold = 0
-					scope:mnt_buyer_bank = { add_gold = local_var:mnt_buyout_liq }
 				}
 			}
 
