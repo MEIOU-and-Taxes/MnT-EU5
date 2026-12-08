@@ -272,8 +272,8 @@ mnt_company_expand_depots = {
 	save_temporary_scope_as = mnt_co_expander
 	save_temporary_scope_as = actor
 
-	# 0a. O(1) Excess Depot Divestment with Salvage Refund: when a cash-strapped conglomerate bleeds money (gold < 100 & bal < 0),
-	# liquidate 1 excess Counting House in a non-capital location where it owns no factories, recovering 125g (50% of 250g build cost).
+	# 0a. O(1) Excess Depot Divestment with Salvage Refund (fixed scope order: pay & log BEFORE change_building_level = -1!):
+	# Scales cleanly with deficit severity (1 depot if bal < 0, 3 if bal < -3, 5 if bal < -7) so bloated conglomerates self-heal.
 	if = {
 		limit = {
 			country_exists = this
@@ -282,31 +282,62 @@ mnt_company_expand_depots = {
 			gold < 100
 			monthly_balance < 0
 		}
-		random_owned_foreign_building = {
+		set_local_variable = { name = mnt_co_divest_cap value = 1 }
+		if = {
+			limit = { monthly_balance < -7 }
+			set_local_variable = { name = mnt_co_divest_cap value = 5 }
+		}
+		else_if = {
+			limit = { monthly_balance < -3 }
+			set_local_variable = { name = mnt_co_divest_cap value = 3 }
+		}
+		while = {
 			limit = {
-				building_type = building_type:mnt_company_counting_house
-				building_level >= 1
-				exists = location
-				location = {
-					NOT = { this = scope:mnt_co_expander.capital }
-					NOT = {
-						any_foreign_buildings_in_location = {
-							is_building_owned_by = scope:mnt_co_expander
-							building_type = { has_tag = mnt_foreign_prod_building }
-							building_level >= 1
+				local_var:mnt_co_divest_cap > 0
+				any_owned_foreign_building = {
+					building_type = building_type:mnt_company_counting_house
+					building_level >= 1
+					exists = location
+					location = {
+						NOT = { this = scope:mnt_co_expander.capital }
+						NOT = {
+							any_foreign_buildings_in_location = {
+								is_building_owned_by = scope:mnt_co_expander
+								building_type = { has_tag = mnt_foreign_prod_building }
+								building_level >= 1
+							}
 						}
 					}
 				}
 			}
-			location = { save_temporary_scope_as = mnt_co_divest_loc }
-			change_building_level = -1
-			scope:mnt_co_expander = {
-				add_gold = 125
-				if = {
-					limit = { mnt_stock_market_debug_logging = yes }
-					set_local_variable = { name = mnt_co_div_g value = gold }
-					debug_log = "MNT-Company [GetCurrentYear] DIVEST-DEPOT company=[THIS.GetCountry.GetTag] loc=[SCOPE.GetScope('mnt_co_divest_loc').GetLocation.GetNameWithNoTooltip] salvage=125 gold_after=[SCOPE.GetLocalVariable('mnt_co_div_g').GetValue|0]"
+			change_local_variable = { name = mnt_co_divest_cap subtract = 1 }
+			random_owned_foreign_building = {
+				limit = {
+					building_type = building_type:mnt_company_counting_house
+					building_level >= 1
+					exists = location
+					location = {
+						NOT = { this = scope:mnt_co_expander.capital }
+						NOT = {
+							any_foreign_buildings_in_location = {
+								is_building_owned_by = scope:mnt_co_expander
+								building_type = { has_tag = mnt_foreign_prod_building }
+								building_level >= 1
+							}
+						}
+					}
 				}
+				location = { save_temporary_scope_as = mnt_co_divest_loc }
+				# Credit 125g salvage & log BEFORE change_building_level = -1 (level-1 removal destroys Building scope immediately!).
+				scope:mnt_co_expander = {
+					add_gold = 125
+					if = {
+						limit = { mnt_stock_market_debug_logging = yes }
+						set_local_variable = { name = mnt_co_div_g value = gold }
+						debug_log = "MNT-Company [GetCurrentYear] DIVEST-DEPOT company=[THIS.GetCountry.GetTag] loc=[SCOPE.GetScope('mnt_co_divest_loc').GetLocation.GetNameWithNoTooltip] salvage=125 gold_after=[SCOPE.GetLocalVariable('mnt_co_div_g').GetValue|0]"
+					}
+				}
+				change_building_level = -1
 			}
 		}
 	}
@@ -457,7 +488,10 @@ mnt_company_expand_depots = {
 					exists = owner
 					owner = { mnt_company_host_allows_depots = yes }
 					exists = market
-					market = { in_trade_range_of = scope:mnt_co_expander }
+					OR = {
+						this = scope:mnt_co_expander.capital
+						market = { in_trade_range_of = scope:mnt_co_expander }
+					}
 					NOT = {
 						any_foreign_buildings_in_location = {
 							building_type = building_type:mnt_company_entrepot
@@ -622,22 +656,8 @@ mnt_company_execute_merger_absorption = {
 						}
 					}
 				}
+				# Unplaced public_float shares retire at 0g (consistent with AI-BUYBACK mode=float_retire; never burn real gold).
 				set_local_variable = { name = mnt_merge_float_cost value = 0 }
-				if = {
-					limit = {
-						has_variable = mnt_stock_public_float
-						var:mnt_stock_public_float > 0
-					}
-					change_local_variable = { name = mnt_merge_min_shares add = var:mnt_stock_public_float }
-					set_local_variable = {
-						name = mnt_merge_float_cost
-						value = {
-							value = var:mnt_stock_public_float
-							multiply = local_var:mnt_merge_pps
-							min = 0
-						}
-					}
-				}
 				set_local_variable = {
 					name = mnt_merge_min_cost
 					value = {
@@ -1107,9 +1127,8 @@ mnt_company_ai_check_mergers = {
 				}
 				monthly_balance >= 0
 				NOT = { is_at_war_with = scope:mnt_merge_target }
-				save_temporary_scope_as = mnt_stock_emb_a
-				scope:mnt_merge_target = { save_temporary_scope_as = mnt_stock_emb_b }
-				mnt_stock_is_embargoed_pair = no
+				save_temporary_scope_as = mnt_stock_check_buyer
+				scope:mnt_merge_target = { mnt_stock_is_embargoed_pair = no }
 				OR = {
 					scope:mnt_merge_target = { is_subject = no }
 					AND = {
@@ -1177,8 +1196,7 @@ mnt_company_ai_check_mergers = {
 				NOT = { AND = { is_subject = yes overlord ?= { is_human = yes } } }
 				mnt_company_has_supermajority_stake = yes
 				NOT = { is_at_war_with = scope:mnt_merge_acquirer }
-				save_temporary_scope_as = mnt_stock_emb_a
-				scope:mnt_merge_acquirer = { save_temporary_scope_as = mnt_stock_emb_b }
+				scope:mnt_merge_acquirer = { save_temporary_scope_as = mnt_stock_check_buyer }
 				mnt_stock_is_embargoed_pair = no
 			}
 			order_by = {
@@ -1608,8 +1626,10 @@ mnt_company_ai_yearly_global_tick = {
 		}
 	}
 
-	# 4. Active Capital Deployment: factory buyouts & builds run BEFORE greenfield depots so depot costs don't trigger same-tick FPROD-DIVEST.
-	every_country = {
+	# 4. Active Capital Deployment (also runs quarterly via FPROD bucket) + Probabilistic Bank Bailout & Vassal Acquisition.
+	mnt_company_ai_bank_bailout_check = yes
+	every_in_global_list = {
+		variable = mnt_stock_all_companies
 		limit = {
 			country_exists = this
 			mnt_stock_market_is_commercial_company = yes
@@ -1638,5 +1658,208 @@ mnt_company_ai_yearly_global_tick = {
 	if = {
 		limit = { mnt_stock_market_debug_logging = yes }
 		debug_log = "MNT-Company [GetCurrentYear] WORLD-SUMMARY intl=[SCOPE.GetLocalVariable('mnt_co_cnt_intl').GetValue|0] scale=[SCOPE.GetLocalVariable('mnt_co_intl_scale').GetValue|0] monopolies=[SCOPE.GetLocalVariable('mnt_co_cnt_mono').GetValue|0] trade_cos=[SCOPE.GetLocalVariable('mnt_co_cnt_tc').GetValue|0] colonies=[SCOPE.GetLocalVariable('mnt_co_cnt_col').GetValue|0] listed_col=[SCOPE.GetLocalVariable('mnt_co_cnt_col_listed').GetValue|0] depots=[SCOPE.GetLocalVariable('mnt_co_cnt_depots').GetValue|0] factories=[SCOPE.GetLocalVariable('mnt_co_cnt_factories').GetValue|0]"
+	}
+}
+
+# World scope (yearly): Probabilistic Merchant-Bank Restructuring Bailout & Vassal Acquisition.
+# When an independent AI commercial company is deeply bleeding (bal < -1 & low cash/bankrupt) and cannot stabilize,
+# a wealthy AI banking house probabilistically steps in with real bailout capital + ongoing stabilization subsidies
+# in exchange for controlling newly-minted shares (51%+) and subsidiary vassalage under the bank (0 printed gold).
+mnt_company_ai_bank_bailout_check = {
+	every_in_global_list = {
+		variable = mnt_stock_all_companies
+		limit = {
+			country_exists = this
+			is_ai = yes
+			is_subject = no
+			mnt_stock_market_is_commercial_company = yes
+			NOT = { has_variable = mnt_bank_bailout_cd }
+			monthly_balance < -1.0
+			OR = {
+				gold < 100
+				is_during_bankruptcy = yes
+			}
+			any_owned_foreign_building = {
+				building_level >= 1
+				NOT = { building_type = building_type:mnt_company_factory_remittance }
+			}
+		}
+		save_temporary_scope_as = mnt_bail_target
+		# Probabilistic roll scaled by severity — does NOT happen on every deficit so healthy divestment still resolves minor slumps.
+		set_local_variable = { name = mnt_bail_prob value = 10 }
+		if = {
+			limit = {
+				OR = {
+					is_during_bankruptcy = yes
+					monthly_balance < -8.0
+				}
+			}
+			set_local_variable = { name = mnt_bail_prob value = 38 }
+		}
+		else_if = {
+			limit = { monthly_balance < -4.0 }
+			set_local_variable = { name = mnt_bail_prob value = 22 }
+		}
+		random = {
+			chance = { value = local_var:mnt_bail_prob }
+			set_local_variable = { name = mnt_bail_found value = 0 }
+			ordered_in_global_list = {
+				variable = mnt_all_banks
+				limit = {
+					country_exists = this
+					has_reform = government_reform:banking_country
+					is_ai = yes
+					is_during_bankruptcy = no
+					NOT = { has_country_modifier = mnt_bank_run_crisis }
+					NOT = { this = scope:mnt_bail_target }
+					NOT = { is_at_war_with = scope:mnt_bail_target }
+					mnt_bank_total_capital >= 2000
+					within_diplomatic_range = scope:mnt_bail_target
+					save_temporary_scope_as = mnt_stock_check_buyer
+					scope:mnt_bail_target = { mnt_stock_is_embargoed_pair = no }
+				}
+				order_by = {
+					value = mnt_bank_total_capital
+					# Strongly prefer a bank that already owns equity in the bleeding company.
+					if = {
+						limit = {
+							scope:mnt_bail_target = {
+								has_variable_map = mnt_stock_shares_map
+								is_key_in_variable_map = { name = mnt_stock_shares_map target = prev }
+							}
+						}
+						add = 5000
+					}
+				}
+				max = 1
+				check_range_bounds = no
+				save_temporary_scope_as = mnt_bail_bank
+				set_local_variable = { name = mnt_bail_found value = 1 }
+			}
+			if = {
+				limit = {
+					local_var:mnt_bail_found = 1
+					exists = scope:mnt_bail_bank
+				}
+				# Real bailout cash: 24 months of deficit (250-600g), capped at 20% of rescuing bank's total capital.
+				set_local_variable = {
+					name = mnt_bail_cash
+					value = {
+						value = monthly_balance
+						multiply = -24
+						min = 250
+						max = 600
+						max = { value = scope:mnt_bail_bank.mnt_bank_total_capital multiply = 0.20 min = 250 }
+					}
+				}
+				scope:mnt_bail_bank = {
+					set_local_variable = { name = mnt_bw_need_gold value = { value = local_var:mnt_bail_cash add = 50 } }
+					if = {
+						limit = { gold < local_var:mnt_bw_need_gold }
+						mnt_bank_war_ensure_liquid_gold = yes
+					}
+				}
+				if = {
+					limit = { scope:mnt_bail_bank = { gold >= local_var:mnt_bail_cash } }
+					# 1. Zero-sum real capital injection: Bank -> Target Company treasury.
+					scope:mnt_bail_bank = {
+						add_gold = { value = local_var:mnt_bail_cash multiply = -1 }
+					}
+					add_gold = local_var:mnt_bail_cash
+					# 2. Mint controlling majority equity (enough new shares to give Bank >= 51% ownership) into Bank's portfolio.
+					if = {
+						limit = { NOT = { has_variable = mnt_stock_initialized } }
+						mnt_stock_init_company = yes
+					}
+					set_local_variable = { name = mnt_bail_bank_cur value = 0 }
+					if = {
+						limit = {
+							has_variable_map = mnt_stock_shares_map
+							is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_bail_bank }
+						}
+						set_local_variable = { name = mnt_bail_bank_cur value = "variable_map(mnt_stock_shares_map|scope:mnt_bail_bank)" }
+					}
+					# Solve (cur + new) / (total + new) >= 0.55 -> new >= (0.55*total - cur) / 0.45, floored at 40 new shares.
+					set_local_variable = {
+						name = mnt_bail_new_sh
+						value = {
+							value = var:mnt_stock_total_shares
+							multiply = 0.55
+							subtract = local_var:mnt_bail_bank_cur
+							divide = 0.45
+							round = yes
+							min = 40
+							max = 250
+						}
+					}
+					change_variable = { name = mnt_stock_total_shares add = local_var:mnt_bail_new_sh }
+					save_temporary_scope_as = mnt_stock_company
+					scope:mnt_bail_bank = { save_temporary_scope_as = mnt_stock_investor }
+					set_local_variable = {
+						name = mnt_stock_new_shares
+						value = { value = local_var:mnt_bail_bank_cur add = local_var:mnt_bail_new_sh }
+					}
+					mnt_stock_set_holding = yes
+					mnt_stock_refresh_shareholder_pcts = yes
+					# 3. Convert independent company into a bank-owned subsidiary vassal (swap reform first because cannot_be_subjugated = yes).
+					if = {
+						limit = { has_reform = government_reform:mnt_international_trading_company }
+						remove_reform = government_reform:mnt_international_trading_company
+					}
+					make_subject_of = {
+						target = scope:mnt_bail_bank
+						type = subject_type:mnt_chartered_monopoly
+					}
+					if = {
+						limit = { NOT = { has_reform = government_reform:mnt_chartered_monopoly_company } }
+						add_reform = government_reform:mnt_chartered_monopoly_company
+					}
+					set_variable = { name = mnt_bank_bailout_cd value = 1 days = 3650 }
+					set_variable = { name = mnt_bank_bailout_subsidy_months value = 36 }
+					mnt_stock_recalculate_company_valuation = yes
+					scope:mnt_bail_bank = { mnt_stock_refresh_investor_summary = yes }
+					if = {
+						limit = { mnt_stock_market_debug_logging = yes }
+						set_local_variable = { name = mnt_bail_dbg_bal value = monthly_balance }
+						scope:mnt_bail_bank = {
+							debug_log = "MNT-Company [GetCurrentYear] BANK-BAILOUT-ACQUIRE bank=[THIS.GetCountry.GetTag] target=[PREV.GetCountry.GetTag] cash=[SCOPE.GetLocalVariable('mnt_bail_cash').GetValue|0] new_shares=[SCOPE.GetLocalVariable('mnt_bail_new_sh').GetValue|0] bal=[SCOPE.GetLocalVariable('mnt_bail_dbg_bal').GetValue|2]"
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+# Company scope (monthly): real-gold stabilization subsidy from parent acquiring Bank while subsidiary restructures (<= 36m).
+mnt_company_bank_bailout_monthly_subsidy = {
+	if = {
+		limit = {
+			has_variable = mnt_bank_bailout_subsidy_months
+			var:mnt_bank_bailout_subsidy_months > 0
+			is_subject = yes
+			exists = overlord
+			overlord = {
+				country_exists = this
+				has_reform = government_reform:banking_country
+				is_during_bankruptcy = no
+			}
+		}
+		change_variable = { name = mnt_bank_bailout_subsidy_months subtract = 1 }
+		if = {
+			limit = {
+				monthly_balance < 0
+				gold < 250
+			}
+			set_local_variable = {
+				name = mnt_bsub_amt
+				value = { value = monthly_balance multiply = -1.2 min = 2 max = 15 }
+			}
+			if = {
+				limit = { overlord = { gold >= { value = local_var:mnt_bsub_amt add = 100 } } }
+				overlord = { add_gold = { value = local_var:mnt_bsub_amt multiply = -1 } }
+				add_gold = local_var:mnt_bsub_amt
+			}
+		}
 	}
 }

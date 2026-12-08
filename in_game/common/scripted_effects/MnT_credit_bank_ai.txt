@@ -422,7 +422,10 @@ mnt_bank_ai_branch_cycle = {
 			if = {
 				limit = {
 					local_var:mnt_bank_build_budget > 0
-					scope:mnt_credit_ai_bank_builder = { gold >= 600 }
+					scope:mnt_credit_ai_bank_builder = {
+						mnt_bank_total_capital >= 600
+						gold >= 200
+					}
 				}
 				save_scope_as = mnt_bank_build_host
 				ordered_owned_location = {
@@ -475,7 +478,7 @@ mnt_bank_ai_branch_cycle = {
 			debug_log = "MNT-BankAI [GetCurrentYear] BRANCH-NOOP bank=[THIS.GetCountry.GetTag] gold=[SCOPE.GetLocalVariable('mnt_dbg_gold').GetValue] reason=budget_zero_crisis"
 		}
 		else_if = {
-			limit = { gold < { value = monthly_income_total multiply = 6 } }
+			limit = { mnt_bank_total_capital < { value = monthly_income_total multiply = 6 } }
 			debug_log = "MNT-BankAI [GetCurrentYear] BRANCH-NOOP bank=[THIS.GetCountry.GetTag] gold=[SCOPE.GetLocalVariable('mnt_dbg_gold').GetValue] reason=budget_zero_income_ratio"
 		}
 		else_if = {
@@ -769,6 +772,14 @@ mnt_bank_try_offer_war_chest_to_this = {
 					else = {
 						set_variable = { name = mnt_bank_war_offer_cooldown value = 1 days = 365 }
 						scope:mnt_war_lender = {
+							set_local_variable = {
+								name = mnt_bw_need_gold
+								value = { value = local_var:mnt_war_loan_amt add = 50 }
+							}
+							if = {
+								limit = { gold < local_var:mnt_bw_need_gold }
+								mnt_bank_war_ensure_liquid_gold = yes
+							}
 							give_loan = {
 								target = scope:mnt_war_borrower
 								amount = local_var:mnt_war_loan_amt
@@ -924,6 +935,53 @@ mnt_bank_apply_default_consequences = {
 # Hooked on on_bankruptcy: root = bankrupt country.
 mnt_bank_handle_bankruptcy = {
 	save_scope_as = mnt_defaulter
+	# Anti-exploit (Borrow -> Buy Stocks -> Bankruptcy -> Sell Stocks): forfeit bankrupt realm's stock portfolio back to public float / company treasury (0g to defaulter).
+	if = {
+		limit = { has_variable_list = mnt_stock_portfolio }
+		set_local_variable = { name = mnt_bkr_eq_seized value = 0 }
+		every_in_list = {
+			variable = mnt_stock_portfolio
+			limit = {
+				country_exists = this
+				NOT = { this = scope:mnt_defaulter }
+				has_variable_map = mnt_stock_shares_map
+				is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_defaulter }
+			}
+			save_temporary_scope_as = mnt_bkr_co
+			set_local_variable = { name = mnt_bkr_sh value = "variable_map(mnt_stock_shares_map|scope:mnt_defaulter)" }
+			if = {
+				limit = { local_var:mnt_bkr_sh > 0 }
+				change_local_variable = { name = mnt_bkr_eq_seized add = local_var:mnt_bkr_sh }
+				save_temporary_scope_as = mnt_stock_company
+				scope:mnt_defaulter = { save_temporary_scope_as = mnt_stock_investor }
+				set_local_variable = { name = mnt_stock_new_shares value = 0 }
+				mnt_stock_set_holding = yes
+				if = {
+					limit = { has_variable = mnt_stock_is_listed var:mnt_stock_is_listed = 1 }
+					change_variable = { name = mnt_stock_public_float add = local_var:mnt_bkr_sh }
+				}
+				else = {
+					set_local_variable = { name = mnt_bkr_self_prev value = 0 }
+					if = {
+						limit = { is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_bkr_co } }
+						set_local_variable = { name = mnt_bkr_self_prev value = "variable_map(mnt_stock_shares_map|scope:mnt_bkr_co)" }
+					}
+					save_temporary_scope_as = mnt_stock_investor
+					set_local_variable = { name = mnt_stock_new_shares value = { value = local_var:mnt_bkr_self_prev add = local_var:mnt_bkr_sh } }
+					mnt_stock_set_holding = yes
+				}
+				mnt_stock_refresh_shareholder_pcts = yes
+			}
+		}
+		if = {
+			limit = { local_var:mnt_bkr_eq_seized > 0 }
+			mnt_stock_refresh_investor_summary = yes
+			if = {
+				limit = { mnt_stock_market_debug_logging = yes }
+				debug_log = "MNT-Stock [GetCurrentYear] BANKRUPTCY-EQUITY-SEIZE defaulter=[THIS.GetCountry.GetTag] shares_forfeited=[SCOPE.GetLocalVariable('mnt_bkr_eq_seized').GetValue|0]"
+			}
+		}
+	}
 	set_local_variable = { name = mnt_live_bank_loans value = 0 }
 	set_local_variable = { name = mnt_cached_bank_creditors value = 0 }
 
@@ -1244,6 +1302,15 @@ mnt_bank_incorporate_in_scope_loc = {
 	set_local_variable = { name = mnt_spawn_c_top value = 0 }
 	scope:mnt_spawn_host = {
 		if = {
+			limit = {
+				has_local_variable = mnt_spawn_crown_cofund
+				local_var:mnt_spawn_crown_cofund > 0
+				gold >= local_var:mnt_spawn_crown_cofund
+			}
+			# Player State Bank co-funding event (mnt_bank_ai.30 Option B): route Crown gold straight into bank seed.
+			set_local_variable = { name = mnt_spawn_c_top value = local_var:mnt_spawn_crown_cofund }
+		}
+		if = {
 			limit = { country_has_estate = estate_type:burghers_estate }
 			set_local_variable = {
 				name = mnt_spawn_b_avail
@@ -1257,6 +1324,7 @@ mnt_bank_incorporate_in_scope_loc = {
 		}
 		if = {
 			limit = {
+				local_var:mnt_spawn_c_top <= 0
 				local_var:mnt_spawn_b_avail < 400
 				gold >= 350
 			}
@@ -1396,36 +1464,69 @@ mnt_bank_incorporate_in_scope_loc = {
 					type = subject_type:state_bank
 				}
 			}
-			# Initialize equity & grant founding Burgher shares proportional to real Burgher seed capital (private/unlisted).
+			# Initialize equity & grant proportional founding shares to Burghers AND Crown (if Crown co-funded a private bank).
 			if = {
 				limit = {
 					NOT = { is_subject_type = state_bank }
-					local_var:mnt_spawn_b_avail > 0
-					scope:mnt_spawn_host = { country_has_estate = estate_type:burghers_estate }
+					OR = {
+						local_var:mnt_spawn_b_avail > 0
+						local_var:mnt_spawn_c_top > 0
+					}
 				}
 				mnt_stock_init_company = yes
-				set_local_variable = {
-					name = mnt_spawn_b_shares
-					value = {
-						value = local_var:mnt_spawn_b_avail
-						divide = { value = local_var:mnt_spawn_gold min = 1 }
-						multiply = 80
-						round = yes
-						min = 10
-						max = 80
+				set_local_variable = { name = mnt_spawn_b_shares value = 0 }
+				set_local_variable = { name = mnt_spawn_c_shares value = 0 }
+				if = {
+					limit = {
+						local_var:mnt_spawn_b_avail > 0
+						scope:mnt_spawn_host = { country_has_estate = estate_type:burghers_estate }
+					}
+					set_local_variable = {
+						name = mnt_spawn_b_shares
+						value = {
+							value = local_var:mnt_spawn_b_avail
+							divide = { value = local_var:mnt_spawn_gold min = 1 }
+							multiply = 80
+							round = yes
+							min = 5
+							max = 80
+						}
+					}
+				}
+				if = {
+					limit = { local_var:mnt_spawn_c_top > 0 }
+					set_local_variable = {
+						name = mnt_spawn_c_shares
+						value = {
+							value = local_var:mnt_spawn_c_top
+							divide = { value = local_var:mnt_spawn_gold min = 1 }
+							multiply = 80
+							round = yes
+							min = 5
+							max = { value = 80 subtract = local_var:mnt_spawn_b_shares min = 0 }
+						}
 					}
 				}
 				set_local_variable = {
 					name = mnt_spawn_self_shares
-					value = { value = 100 subtract = local_var:mnt_spawn_b_shares }
+					value = { value = 100 subtract = local_var:mnt_spawn_b_shares subtract = local_var:mnt_spawn_c_shares min = 20 }
 				}
 				save_temporary_scope_as = mnt_stock_company
 				save_temporary_scope_as = mnt_stock_investor
 				set_local_variable = { name = mnt_stock_new_shares value = local_var:mnt_spawn_self_shares }
 				mnt_stock_set_holding = yes
-				scope:mnt_spawn_host = { save_temporary_scope_as = mnt_stock_investor }
-				set_local_variable = { name = mnt_stock_new_shares value = local_var:mnt_spawn_b_shares }
-				mnt_stock_set_burgher_holding = yes
+				if = {
+					limit = { local_var:mnt_spawn_b_shares > 0 }
+					scope:mnt_spawn_host = { save_temporary_scope_as = mnt_stock_investor }
+					set_local_variable = { name = mnt_stock_new_shares value = local_var:mnt_spawn_b_shares }
+					mnt_stock_set_burgher_holding = yes
+				}
+				if = {
+					limit = { local_var:mnt_spawn_c_shares > 0 }
+					scope:mnt_spawn_host = { save_temporary_scope_as = mnt_stock_investor }
+					set_local_variable = { name = mnt_stock_new_shares value = local_var:mnt_spawn_c_shares }
+					mnt_stock_set_holding = yes
+				}
 				mnt_stock_refresh_shareholder_pcts = yes
 				scope:mnt_spawn_host = { mnt_stock_refresh_investor_summary = yes }
 			}
@@ -1556,6 +1657,7 @@ mnt_bank_global_dynamic_spawn_check = {
 # (without transferring the failed bank's external stock portfolio), and dissolves the failed house.
 mnt_bank_try_merger_buyout = {
 	set_local_variable = { name = mnt_bm_do_buyout value = 0 }
+	set_local_variable = { name = mnt_bm_is_hostile value = 0 }
 	if = {
 		limit = {
 			has_reform = government_reform:banking_country
@@ -2812,28 +2914,23 @@ mnt_bank_staking_monthly_update = {
 			value = { value = var:mnt_bank_stake_ratio multiply = 100 }
 		}
 
-		# Handle bank bankruptcy fire-sale (25% haircut, return 75% to gold) or branchless vault return.
+		# Handle bank bankruptcy Lent-Vault forfeiture (anti-laundering: 100% seized on bankruptcy, 0g returned to defaulter) or branchless vault return.
 		set_local_variable = { name = mnt_stk_deployable value = 0 }
 		if = {
 			limit = { is_during_bankruptcy = yes }
 			if = {
 				limit = { var:mnt_bank_staked_capital > 0 }
 				set_local_variable = { name = mnt_stk_fs_v value = var:mnt_bank_staked_capital }
-				set_local_variable = { name = mnt_stk_fs_loss value = { value = local_var:mnt_stk_fs_v multiply = 0.25 min = 0 } }
-				set_local_variable = { name = mnt_stk_fs_ret value = { value = local_var:mnt_stk_fs_v subtract = local_var:mnt_stk_fs_loss min = 0 } }
+				set_local_variable = { name = mnt_stk_fs_loss value = local_var:mnt_stk_fs_v }
+				set_local_variable = { name = mnt_stk_fs_ret value = 0 }
 				set_variable = { name = mnt_bank_staked_capital value = 0 }
-				if = {
-					limit = { local_var:mnt_stk_fs_ret > 0.01 }
-					add_gold = local_var:mnt_stk_fs_ret
-				}
-				# 25% haircut was already deducted directly during liquidation; keep monthly_loss = 0 so monthly_gold_expense does not double-charge.
 				set_variable = { name = mnt_bank_stake_monthly_loss value = 0 }
 				set_variable = { name = mnt_bank_stake_pending_run_loss value = 0 }
 				set_variable = { name = mnt_bank_stake_calm_months value = 0 }
 				change_local_variable = { name = mnt_stk_world_loss_mo add = local_var:mnt_stk_fs_loss }
 				if = {
 					limit = { mnt_bank_ai_debug_enabled = yes }
-					debug_log = "MNT-BankStake [GetCurrentYear] VAULT-FIRESALE bank=[THIS.GetCountry.GetTag] vault=[SCOPE.GetLocalVariable('mnt_stk_fs_v').GetValue|1] loss=[SCOPE.GetLocalVariable('mnt_stk_fs_loss').GetValue|1] returned=[SCOPE.GetLocalVariable('mnt_stk_fs_ret').GetValue|1]"
+					debug_log = "MNT-BankStake [GetCurrentYear] VAULT-FIRESALE bank=[THIS.GetCountry.GetTag] vault=[SCOPE.GetLocalVariable('mnt_stk_fs_v').GetValue|1] loss=[SCOPE.GetLocalVariable('mnt_stk_fs_loss').GetValue|1] returned=0.0"
 				}
 			}
 			# Always drop stale per-market bank-run queues on bankruptcy so phantom losses cannot fire years later.
@@ -3518,7 +3615,8 @@ mnt_bank_staking_monthly_update = {
 	}
 
 	# --- Pass 3: Record 0.25x net yield (engine monthly_gold_income), deduct crisis losses from vault, AI ratio & rebalance ---
-	every_country = {
+	every_in_global_list = {
+		variable = mnt_all_banks
 		limit = {
 			country_exists = this
 			has_reform = government_reform:banking_country
@@ -4008,6 +4106,9 @@ mnt_bank_staking_monthly_update = {
 				if = {
 					limit = {
 						local_var:mnt_stk_loss_frac <= 0.005
+						local_var:mnt_stk_ai_reason != 2
+						has_variable = mnt_bank_stake_calm_months
+						var:mnt_bank_stake_calm_months >= 3
 						OR = {
 							ai_personality = ai_personality:ai_aggressive
 							ai_personality = ai_personality:ai_expansionist

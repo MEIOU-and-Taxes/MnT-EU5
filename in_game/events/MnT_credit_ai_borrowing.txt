@@ -13,6 +13,7 @@ mnt_credit_ai_borrowing.1 = {
 	trigger = {
 		is_ai = yes
 		is_real_country = yes
+		NOT = { country_type = building }
 		is_during_bankruptcy = no
 		gold >= 0
 		NOT = { has_variable = mnt_credit_ai_debt_cooldown }
@@ -20,14 +21,33 @@ mnt_credit_ai_borrowing.1 = {
 			num_loans > 0
 			AND = {
 				at_war = no
-				estate_loan_interest < 0.06
+				estate_loan_interest < @mnt_credit_ai_cheap_rate
 				monthly_balance > 0
+			}
+			AND = {
+				at_war = yes
+				estate_loan_interest < 0.14
 			}
 		}
 		exists = capital.market
 		monthly_income_total > 0
 	}
 	immediate = {
+		if = {
+			limit = { NOT = { has_global_variable = mnt_cb_diag_init } }
+			set_global_variable = { name = mnt_cb_diag_init value = 1 }
+			set_global_variable = { name = mnt_cb_diag_elig_peace value = 0 }
+			set_global_variable = { name = mnt_cb_diag_blk_gold value = 0 }
+			set_global_variable = { name = mnt_cb_diag_blk_bal value = 0 }
+			set_global_variable = { name = mnt_cb_diag_blk_cap value = 0 }
+			set_global_variable = { name = mnt_cb_diag_blk_debt value = 0 }
+			set_global_variable = { name = mnt_cb_diag_ok_peace value = 0 }
+			set_global_variable = { name = mnt_cb_diag_elig_war value = 0 }
+			set_global_variable = { name = mnt_cb_diag_w_blk_gold value = 0 }
+			set_global_variable = { name = mnt_cb_diag_w_blk_cap value = 0 }
+			set_global_variable = { name = mnt_cb_diag_w_blk_debt value = 0 }
+			set_global_variable = { name = mnt_cb_diag_ok_war value = 0 }
+		}
 		mnt_apply_yearly_credit_interest = yes
 		save_temporary_scope_as = mnt_credit_ai_borrower
 		set_local_variable = { name = mnt_credit_ai_rate value = estate_loan_interest }
@@ -106,42 +126,130 @@ mnt_credit_ai_borrowing.1 = {
 			}
 		}
 
+		# Path 1: Peacetime cheap investment borrowing (strictly < 3% interest).
+		# Uses country_loan_capacity (same unit as country_estate_loan_size) and drops the "already constructing" Catch-22
+		# so realms borrow FIRST and let EU5's monthly building AI spend the cheap capital (AI_LOAN_CHECK_DAYS=35 prevents instant repay).
 		if = {
 			limit = {
 				NOT = { has_variable = mnt_credit_ai_debt_cooldown }
 				at_war = no
-				estate_loan_interest < 0.06
-				monthly_balance > 0
+				estate_loan_interest < @mnt_credit_ai_cheap_rate
 				gold >= 0
-				gold < { value = monthly_income_total multiply = 3 }
-				country_estate_loan_size > 0
-				country_estate_loan_size <= country_loan_capacity
-				country_estate_loan_size <= { value = monthly_income_total multiply = 6 }
-				# Keep at least 75% of the current surplus after servicing the loan.
-				monthly_balance >= { value = country_estate_loan_size multiply = estate_loan_interest divide = 12 multiply = 4 }
-				total_debt <= { value = monthly_income_total multiply = 12 subtract = country_estate_loan_size }
-				any_owned_location = { num_civil_constructions > 0 }
 			}
-			# Smooth probabilistic borrowing curve: <3% always, 3-4.5% -> 45%, 4.5-6% -> 18%.
-			set_local_variable = { name = mnt_credit_cheap_prob value = 18 }
+			change_global_variable = { name = mnt_cb_diag_elig_peace add = 1 }
 			if = {
-				limit = { estate_loan_interest < @mnt_credit_ai_cheap_rate }
-				set_local_variable = { name = mnt_credit_cheap_prob value = 100 }
+				limit = { gold >= { value = monthly_income_total multiply = 8 } }
+				change_global_variable = { name = mnt_cb_diag_blk_gold add = 1 }
 			}
 			else_if = {
-				limit = { estate_loan_interest < 0.045 }
-				set_local_variable = { name = mnt_credit_cheap_prob value = 45 }
+				limit = { monthly_balance <= 0 }
+				change_global_variable = { name = mnt_cb_diag_blk_bal add = 1 }
 			}
-			random = {
-				chance = local_var:mnt_credit_cheap_prob
-				set_local_variable = { name = mnt_credit_ai_cheap_size value = country_estate_loan_size }
-				create_estate_loan = { }
-				mnt_recompute_credit_after_loan_taken = yes
-				set_variable = { name = mnt_credit_ai_debt_cooldown value = 1 days = @mnt_credit_ai_cooldown_days }
+			else_if = {
+				limit = {
+					OR = {
+						country_estate_loan_size <= 0
+						country_estate_loan_size > country_loan_capacity
+					}
+				}
+				change_global_variable = { name = mnt_cb_diag_blk_cap add = 1 }
+			}
+			else_if = {
+				limit = { total_debt >= { value = country_loan_capacity multiply = 0.50 } }
+				change_global_variable = { name = mnt_cb_diag_blk_debt add = 1 }
+			}
+			else = {
+				set_local_variable = { name = mnt_credit_cheap_prob value = 65 }
 				if = {
-					limit = { mnt_bank_ai_debug_enabled = yes }
-					set_local_variable = { name = mnt_credit_ai_cheap_debt_aft value = total_debt }
-					debug_log = "MNT-Credit [GetCurrentYear] AI-CHEAP-BORROW country=[THIS.GetCountry.GetTag] rate=[SCOPE.GetLocalVariable('mnt_credit_ai_rate').GetValue|3] size=[SCOPE.GetLocalVariable('mnt_credit_ai_cheap_size').GetValue|1] debt_after=[SCOPE.GetLocalVariable('mnt_credit_ai_cheap_debt_aft').GetValue|1]"
+					limit = { estate_loan_interest < 0.02 }
+					set_local_variable = { name = mnt_credit_cheap_prob value = 95 }
+				}
+				random = {
+					chance = { value = local_var:mnt_credit_cheap_prob }
+					set_local_variable = { name = mnt_credit_ai_cheap_size value = country_estate_loan_size }
+					if = {
+						limit = { modifier:can_sell_bonds = yes }
+						sell_bonds = yes
+					}
+					else = {
+						create_estate_loan = { }
+					}
+					mnt_recompute_credit_after_loan_taken = yes
+					set_variable = { name = mnt_credit_ai_debt_cooldown value = 1 days = @mnt_credit_ai_cooldown_days }
+					change_global_variable = { name = mnt_cb_diag_ok_peace add = 1 }
+					if = {
+						limit = { mnt_bank_ai_debug_enabled = yes }
+						set_local_variable = { name = mnt_credit_ai_cheap_debt_aft value = total_debt }
+						debug_log = "MNT-Credit [GetCurrentYear] AI-CHEAP-BORROW mode=peace country=[THIS.GetCountry.GetTag] rate=[SCOPE.GetLocalVariable('mnt_credit_ai_rate').GetValue|3] size=[SCOPE.GetLocalVariable('mnt_credit_ai_cheap_size').GetValue|1] debt_after=[SCOPE.GetLocalVariable('mnt_credit_ai_cheap_debt_aft').GetValue|1]"
+					}
+				}
+			}
+		}
+
+		# Path 2: Wartime survival / mercenary war-chest borrowing (NO positive-balance, 4x surplus, or 6-month loan size restrictions).
+		# Countries at war borrow to hire mercenaries & win the war, then repay/refinance once peace returns.
+		if = {
+			limit = {
+				NOT = { has_variable = mnt_credit_ai_debt_cooldown }
+				at_war = yes
+				gold >= 0
+				estate_loan_interest < 0.14
+			}
+			change_global_variable = { name = mnt_cb_diag_elig_war add = 1 }
+			if = {
+				limit = { gold >= { value = monthly_income_total multiply = 6 } }
+				change_global_variable = { name = mnt_cb_diag_w_blk_gold add = 1 }
+			}
+			else_if = {
+				limit = {
+					OR = {
+						country_estate_loan_size <= 0
+						country_estate_loan_size > country_loan_capacity
+					}
+				}
+				change_global_variable = { name = mnt_cb_diag_w_blk_cap add = 1 }
+			}
+			else_if = {
+				limit = { total_debt >= { value = country_loan_capacity multiply = 0.70 } }
+				change_global_variable = { name = mnt_cb_diag_w_blk_debt add = 1 }
+			}
+			else = {
+				set_local_variable = { name = mnt_credit_war_prob value = 20 }
+				if = {
+					limit = {
+						OR = {
+							monthly_balance < 0
+							war_exhaustion >= 3
+						}
+					}
+					change_local_variable = { name = mnt_credit_war_prob add = 35 }
+				}
+				if = {
+					limit = { estate_loan_interest < 0.06 }
+					change_local_variable = { name = mnt_credit_war_prob add = 30 }
+				}
+				else_if = {
+					limit = { estate_loan_interest < 0.09 }
+					change_local_variable = { name = mnt_credit_war_prob add = 15 }
+				}
+				random = {
+					chance = { value = local_var:mnt_credit_war_prob }
+					set_local_variable = { name = mnt_credit_ai_cheap_size value = country_estate_loan_size }
+					if = {
+						limit = { modifier:can_sell_bonds = yes }
+						sell_bonds = yes
+					}
+					else = {
+						create_estate_loan = { }
+					}
+					mnt_recompute_credit_after_loan_taken = yes
+					set_variable = { name = mnt_credit_ai_debt_cooldown value = 1 days = 120 }
+					change_global_variable = { name = mnt_cb_diag_ok_war add = 1 }
+					if = {
+						limit = { mnt_bank_ai_debug_enabled = yes }
+						set_local_variable = { name = mnt_credit_ai_cheap_debt_aft value = total_debt }
+						debug_log = "MNT-Credit [GetCurrentYear] AI-CHEAP-BORROW mode=war country=[THIS.GetCountry.GetTag] rate=[SCOPE.GetLocalVariable('mnt_credit_ai_rate').GetValue|3] size=[SCOPE.GetLocalVariable('mnt_credit_ai_cheap_size').GetValue|1] debt_after=[SCOPE.GetLocalVariable('mnt_credit_ai_cheap_debt_aft').GetValue|1]"
+					}
 				}
 			}
 		}
