@@ -1558,6 +1558,12 @@ mnt_company_fprod_quarterly_repatriation = {
 			set_local_variable = { name = mnt_fprod_collected_3mo value = 0 }
 			set_local_variable = { name = mnt_fprod_co_capped value = 0 }
 			set_local_variable = { name = mnt_fprod_co_war_blk value = 0 }
+			set_local_variable = { name = mnt_fprod_co_has_ovl value = 0 }
+			if = {
+				limit = { is_subject = yes exists = overlord }
+				set_local_variable = { name = mnt_fprod_co_has_ovl value = 1 }
+			}
+			if = { limit = { has_local_variable_map = mnt_fprod_host_share_map } clear_local_variable_map = mnt_fprod_host_share_map }
 
 			every_owned_foreign_building = {
 				limit = {
@@ -1574,36 +1580,49 @@ mnt_company_fprod_quarterly_repatriation = {
 					location = { save_temporary_scope_as = mnt_fprod_loc }
 					location.owner = { save_temporary_scope_as = mnt_fprod_host }
 
-					# Wartime embargo: 0% profit repatriated while at war with host
+					# Perf Pack 9A: cache per-host repatriation share (0 = war-blocked, 1.0 = chartered/overlord/fellow-subject, 0.65 = tariffed).
 					if = {
 						limit = {
-							NOT = { scope:mnt_fprod_host = { is_at_war_with = scope:mnt_fprod_co } }
-							NAND = {
-								scope:mnt_fprod_co = { is_subject = yes exists = overlord }
-								scope:mnt_fprod_host = { is_at_war_with = scope:mnt_fprod_co.overlord }
-							}
+							has_local_variable_map = mnt_fprod_host_share_map
+							is_key_in_local_variable_map = { name = mnt_fprod_host_share_map target = scope:mnt_fprod_host }
 						}
-						# Repatriation share: 100% of net building_profit with an active Commercial Charter (company already pays
-						# 100% of its own HQ/depot maintenance & construction), or 65% under non-chartered foreign tariffs.
-						set_local_variable = { name = mnt_fprod_share value = 0.65 }
+						set_local_variable = { name = mnt_fprod_share value = "local_variable_map(mnt_fprod_host_share_map|scope:mnt_fprod_host)" }
+					}
+					else = {
+						set_local_variable = { name = mnt_fprod_share value = 0 }
 						if = {
 							limit = {
-								OR = {
-									scope:mnt_fprod_host = {
-										giving_scripted_relation = {
-											type = relation_type:mnt_commercial_charter
-											target = scope:mnt_fprod_co
-										}
-									}
-									scope:mnt_fprod_co = { is_subject_of = scope:mnt_fprod_host }
-									AND = {
-										scope:mnt_fprod_co = { is_subject = yes exists = overlord }
-										scope:mnt_fprod_host = { is_subject_of = scope:mnt_fprod_co.overlord }
-									}
+								NOT = { scope:mnt_fprod_host = { is_at_war_with = scope:mnt_fprod_co } }
+								NAND = {
+									local_var:mnt_fprod_co_has_ovl = 1
+									scope:mnt_fprod_host = { is_at_war_with = scope:mnt_fprod_co.overlord }
 								}
 							}
-							set_local_variable = { name = mnt_fprod_share value = 1.0 }
+							set_local_variable = { name = mnt_fprod_share value = 0.65 }
+							if = {
+								limit = {
+									OR = {
+										scope:mnt_fprod_host = {
+											giving_scripted_relation = {
+												type = relation_type:mnt_commercial_charter
+												target = scope:mnt_fprod_co
+											}
+										}
+										scope:mnt_fprod_co = { is_subject_of = scope:mnt_fprod_host }
+										AND = {
+											local_var:mnt_fprod_co_has_ovl = 1
+											scope:mnt_fprod_host = { is_subject_of = scope:mnt_fprod_co.overlord }
+										}
+									}
+								}
+								set_local_variable = { name = mnt_fprod_share value = 1.0 }
+							}
 						}
+						add_to_local_variable_map = { name = mnt_fprod_host_share_map key = scope:mnt_fprod_host value = local_var:mnt_fprod_share }
+					}
+
+					if = {
+						limit = { local_var:mnt_fprod_share > 0 }
 						# Aggregate 3-month quarterly drain per unique host location from ACTUAL building_profit
 						set_local_variable = {
 							name = mnt_fprod_b_drain_3mo
@@ -1636,6 +1655,7 @@ mnt_company_fprod_quarterly_repatriation = {
 					}
 				}
 			}
+			if = { limit = { has_local_variable_map = mnt_fprod_host_share_map } clear_local_variable_map = mnt_fprod_host_share_map }
 
 			# Execute aggregated zero-sum wealth debit ONCE per unique host city
 			every_in_list = {
@@ -1787,7 +1807,7 @@ mnt_company_ai_manage_foreign_factories = {
 					}
 				}
 			}
-			# Perf Pack 7: hoist loop-invariant 11-way rural mining spec check ONCE per company before scanning hosts.
+			# Perf Pack 7+9A: hoist loop-invariant 14-way rural mining & colonial plantation spec check ONCE per company before scanning hosts.
 			set_local_variable = { name = mnt_co_has_rural_spec value = 0 }
 			if = {
 				limit = {
@@ -1803,6 +1823,9 @@ mnt_company_ai_manage_foreign_factories = {
 						has_variable = mnt_co_spec_stone
 						has_variable = mnt_co_spec_marble
 						has_variable = mnt_co_spec_gems
+						has_variable = mnt_co_spec_cotton
+						has_variable = mnt_co_spec_sugar
+						has_variable = mnt_co_spec_tobacco
 					}
 				}
 				set_local_variable = { name = mnt_co_has_rural_spec value = 1 }
@@ -1834,77 +1857,134 @@ mnt_company_ai_manage_foreign_factories = {
 				limit = { gold >= local_var:mnt_co_buyout_min_gold }
 				save_temporary_scope_as = mnt_buyout_co
 				save_temporary_scope_as = owner
-				# Perf Pack 6 (~4.5s/yr saved): pre-build tiny local list of this company's 1-8 specialized domestic building types ONCE
-				# instead of evaluating the 650-line 42-spec OR trigger on 122,942 host buildings/yr.
+				# Perf Pack 9A: O(1) local_variable_map for allowed domestic building types + rural raw_material pre-gate.
 				mnt_fprod_populate_buyout_btypes = yes
-				set_local_variable = { name = mnt_co_buyouts_left value = 1 }
-				every_in_local_list = {
-					variable = mnt_co_fprod_hosts
-					limit = {
-						local_var:mnt_co_buyouts_left > 0
-						scope:mnt_buyout_co = { gold >= local_var:mnt_co_buyout_min_gold }
-						OR = {
-							societal_value:mercantilism_vs_free_trade >= -25
-							num_loans > 0
-							at_war = yes
-							any_owned_location = {
-								has_variable = mnt_wealth_pool
-								var:mnt_wealth_pool < 350
-							}
-						}
-					}
-					ordered_owned_location = {
+				if = {
+					limit = { has_local_variable_map = mnt_buyout_allowed_btypes }
+					set_local_variable = { name = mnt_co_buyouts_left value = 1 }
+					every_in_local_list = {
+						variable = mnt_co_fprod_hosts
 						limit = {
+							local_var:mnt_co_buyouts_left > 0
+							scope:mnt_buyout_co = { gold >= local_var:mnt_co_buyout_min_gold }
 							OR = {
-								location_rank ?= location_rank:town
-								location_rank ?= location_rank:city
-								location_rank ?= location_rank:megalopolis
-								AND = {
-									local_var:mnt_co_has_rural_spec = 1
-									location_rank ?= location_rank:rural_settlement
-								}
-							}
-							controller ?= owner
-							any_buildings_in_location = {
-								is_target_in_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type }
-								building_profit > 0.05
-								mnt_fprod_domestic_matches_company_spec = yes
-							}
-						}
-						# Prefer capital-starved urban hubs (low mnt_wealth_pool) with high commercial potential
-						order_by = {
-							value = mnt_company_depot_location_score
-							if = {
-								limit = {
+								societal_value:mercantilism_vs_free_trade >= -25
+								num_loans > 0
+								at_war = yes
+								any_owned_location = {
 									has_variable = mnt_wealth_pool
-									var:mnt_wealth_pool < 400
+									var:mnt_wealth_pool < 350
 								}
-								add = 40
 							}
 						}
-						max = 1
-						check_range_bounds = no
 						if = {
-							limit = { local_var:mnt_co_buyouts_left > 0 }
-							set_local_variable = { name = mnt_buyout_succeeded value = 0 }
-							ordered_buildings_in_location = {
+							limit = { local_var:mnt_co_has_rural_spec = 0 }
+							ordered_owned_non_rural_location = {
 								limit = {
-									is_target_in_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type }
-									building_profit > 0.05
-									mnt_fprod_domestic_matches_company_spec = yes
+									controller ?= owner
+									any_buildings_in_location = {
+										is_key_in_local_variable_map = { name = mnt_buyout_allowed_btypes target = building_type }
+										building_profit > 0.05
+										mnt_fprod_domestic_matches_company_spec = yes
+									}
 								}
-								order_by = building_profit
+								# Prefer capital-starved urban hubs (low mnt_wealth_pool) with high commercial potential
+								order_by = {
+									value = mnt_company_depot_location_score
+									if = {
+										limit = {
+											has_variable = mnt_wealth_pool
+											var:mnt_wealth_pool < 400
+										}
+										add = 40
+									}
+								}
 								max = 1
 								check_range_bounds = no
-								mnt_fprod_buyout_domestic_building = yes
+								if = {
+									limit = { local_var:mnt_co_buyouts_left > 0 }
+									set_local_variable = { name = mnt_buyout_succeeded value = 0 }
+									ordered_buildings_in_location = {
+										limit = {
+											is_key_in_local_variable_map = { name = mnt_buyout_allowed_btypes target = building_type }
+											building_profit > 0.05
+											mnt_fprod_domestic_matches_company_spec = yes
+										}
+										order_by = building_profit
+										max = 1
+										check_range_bounds = no
+										mnt_fprod_buyout_domestic_building = yes
+									}
+									if = {
+										limit = { local_var:mnt_buyout_succeeded = 1 }
+										change_local_variable = { name = mnt_co_buyouts_left subtract = 1 }
+									}
+								}
 							}
-							if = {
-								limit = { local_var:mnt_buyout_succeeded = 1 }
-								change_local_variable = { name = mnt_co_buyouts_left subtract = 1 }
+						}
+						else = {
+							ordered_owned_location = {
+								limit = {
+									OR = {
+										location_rank ?= location_rank:town
+										location_rank ?= location_rank:city
+										location_rank ?= location_rank:megalopolis
+										AND = {
+											location_rank ?= location_rank:rural_settlement
+											OR = {
+												local_var:mnt_buyout_has_non_mine_rural = 1
+												AND = {
+													has_local_variable_map = mnt_buyout_allowed_raw_mats
+													is_key_in_local_variable_map = { name = mnt_buyout_allowed_raw_mats target = raw_material }
+												}
+											}
+										}
+									}
+									controller ?= owner
+									any_buildings_in_location = {
+										is_key_in_local_variable_map = { name = mnt_buyout_allowed_btypes target = building_type }
+										building_profit > 0.05
+										mnt_fprod_domestic_matches_company_spec = yes
+									}
+								}
+								# Prefer capital-starved urban hubs (low mnt_wealth_pool) with high commercial potential
+								order_by = {
+									value = mnt_company_depot_location_score
+									if = {
+										limit = {
+											has_variable = mnt_wealth_pool
+											var:mnt_wealth_pool < 400
+										}
+										add = 40
+									}
+								}
+								max = 1
+								check_range_bounds = no
+								if = {
+									limit = { local_var:mnt_co_buyouts_left > 0 }
+									set_local_variable = { name = mnt_buyout_succeeded value = 0 }
+									ordered_buildings_in_location = {
+										limit = {
+											is_key_in_local_variable_map = { name = mnt_buyout_allowed_btypes target = building_type }
+											building_profit > 0.05
+											mnt_fprod_domestic_matches_company_spec = yes
+										}
+										order_by = building_profit
+										max = 1
+										check_range_bounds = no
+										mnt_fprod_buyout_domestic_building = yes
+									}
+									if = {
+										limit = { local_var:mnt_buyout_succeeded = 1 }
+										change_local_variable = { name = mnt_co_buyouts_left subtract = 1 }
+									}
+								}
 							}
 						}
 					}
 				}
+				if = { limit = { has_local_variable_map = mnt_buyout_allowed_btypes } clear_local_variable_map = mnt_buyout_allowed_btypes }
+				if = { limit = { has_local_variable_map = mnt_buyout_allowed_raw_mats } clear_local_variable_map = mnt_buyout_allowed_raw_mats }
 			}
 			# 1b. Greenfield foreign factory construction (after buyout check, when liquid treasury >= 300g)
 			if = {
@@ -1925,53 +2005,97 @@ mnt_company_ai_manage_foreign_factories = {
 				every_in_local_list = {
 					variable = mnt_co_fprod_hosts
 					limit = { local_var:mnt_co_fprod_budget > 0 }
-					ordered_owned_location = {
-						limit = {
-							OR = {
-								location_rank ?= location_rank:town
-								location_rank ?= location_rank:city
-								location_rank ?= location_rank:megalopolis
-								AND = {
-									local_var:mnt_co_has_rural_spec = 1
-									location_rank ?= location_rank:rural_settlement
+					if = {
+						limit = { local_var:mnt_co_has_rural_spec = 0 }
+						ordered_owned_non_rural_location = {
+							limit = {
+								controller ?= owner
+								num_civil_constructions < 4
+								can_build_building = scope:mnt_co_fprod_btype
+								NOT = {
+									location_building_level = {
+										building_type = scope:mnt_co_fprod_btype
+										owner = scope:mnt_co_fprod_builder
+										value >= mnt_foreign_prod_max_level
+									}
+								}
+								NOT = {
+									any_foreign_buildings_in_location = {
+										is_building_owned_by = scope:mnt_co_fprod_builder
+										building_levels_under_construction >= 1
+									}
 								}
 							}
-							controller ?= owner
-							num_civil_constructions < 4
-							can_build_building = scope:mnt_co_fprod_btype
-							NOT = {
-								location_building_level = {
+							order_by = mnt_company_depot_location_score
+							max = 2
+							check_range_bounds = no
+							if = {
+								limit = {
+									local_var:mnt_co_fprod_budget > 0
+									scope:mnt_co_fprod_builder = { gold >= 250 }
+								}
+								construct_building = {
 									building_type = scope:mnt_co_fprod_btype
 									owner = scope:mnt_co_fprod_builder
-									value >= mnt_foreign_prod_max_level
+									payer = scope:mnt_co_fprod_builder
 								}
-							}
-							NOT = {
-								any_foreign_buildings_in_location = {
-									is_building_owned_by = scope:mnt_co_fprod_builder
-									building_levels_under_construction >= 1
+								change_local_variable = { name = mnt_co_fprod_budget subtract = 1 }
+								if = {
+									limit = { mnt_stock_market_debug_logging = yes }
+									scope:mnt_co_fprod_builder = {
+										set_local_variable = { name = mnt_fprod_dbg_gold value = gold }
+										debug_log = "MNT-Company [GetCurrentYear] FPROD-BUILD company=[THIS.GetCountry.GetTag] host=[PREV.GetLocation.GetOwner.GetTag] loc=[PREV.GetLocation.GetNameWithNoTooltip] gold_after=[SCOPE.GetLocalVariable('mnt_fprod_dbg_gold').GetValue|0]"
+									}
 								}
 							}
 						}
-						order_by = mnt_company_depot_location_score
-						max = 2
-						check_range_bounds = no
-						if = {
+					}
+					else = {
+						ordered_owned_location = {
 							limit = {
-								local_var:mnt_co_fprod_budget > 0
-								scope:mnt_co_fprod_builder = { gold >= 250 }
+								OR = {
+									location_rank ?= location_rank:town
+									location_rank ?= location_rank:city
+									location_rank ?= location_rank:megalopolis
+									location_rank ?= location_rank:rural_settlement
+								}
+								controller ?= owner
+								num_civil_constructions < 4
+								can_build_building = scope:mnt_co_fprod_btype
+								NOT = {
+									location_building_level = {
+										building_type = scope:mnt_co_fprod_btype
+										owner = scope:mnt_co_fprod_builder
+										value >= mnt_foreign_prod_max_level
+									}
+								}
+								NOT = {
+									any_foreign_buildings_in_location = {
+										is_building_owned_by = scope:mnt_co_fprod_builder
+										building_levels_under_construction >= 1
+									}
+								}
 							}
-							construct_building = {
-								building_type = scope:mnt_co_fprod_btype
-								owner = scope:mnt_co_fprod_builder
-								payer = scope:mnt_co_fprod_builder
-							}
-							change_local_variable = { name = mnt_co_fprod_budget subtract = 1 }
+							order_by = mnt_company_depot_location_score
+							max = 2
+							check_range_bounds = no
 							if = {
-								limit = { mnt_stock_market_debug_logging = yes }
-								scope:mnt_co_fprod_builder = {
-									set_local_variable = { name = mnt_fprod_dbg_gold value = gold }
-									debug_log = "MNT-Company [GetCurrentYear] FPROD-BUILD company=[THIS.GetCountry.GetTag] host=[PREV.GetLocation.GetOwner.GetTag] loc=[PREV.GetLocation.GetNameWithNoTooltip] gold_after=[SCOPE.GetLocalVariable('mnt_fprod_dbg_gold').GetValue|0]"
+								limit = {
+									local_var:mnt_co_fprod_budget > 0
+									scope:mnt_co_fprod_builder = { gold >= 250 }
+								}
+								construct_building = {
+									building_type = scope:mnt_co_fprod_btype
+									owner = scope:mnt_co_fprod_builder
+									payer = scope:mnt_co_fprod_builder
+								}
+								change_local_variable = { name = mnt_co_fprod_budget subtract = 1 }
+								if = {
+									limit = { mnt_stock_market_debug_logging = yes }
+									scope:mnt_co_fprod_builder = {
+										set_local_variable = { name = mnt_fprod_dbg_gold value = gold }
+										debug_log = "MNT-Company [GetCurrentYear] FPROD-BUILD company=[THIS.GetCountry.GetTag] host=[PREV.GetLocation.GetOwner.GetTag] loc=[PREV.GetLocation.GetNameWithNoTooltip] gold_after=[SCOPE.GetLocalVariable('mnt_fprod_dbg_gold').GetValue|0]"
+									}
 								}
 							}
 						}
@@ -4718,230 +4842,256 @@ mnt_company_incorporate_from_province = {
 # Country scope (commercial company): pre-populates local list `mnt_buyout_allowed_btypes` with the 1-8
 # domestic building types matching this company's specializations ONCE per company (saves ~4.5s/yr).
 mnt_fprod_populate_buyout_btypes = {
-	clear_local_variable_list = mnt_buyout_allowed_btypes
+	if = { limit = { has_local_variable_map = mnt_buyout_allowed_btypes } clear_local_variable_map = mnt_buyout_allowed_btypes }
+	if = { limit = { has_local_variable_map = mnt_buyout_allowed_raw_mats } clear_local_variable_map = mnt_buyout_allowed_raw_mats }
+	set_local_variable = { name = mnt_buyout_has_non_mine_rural value = 0 }
 	if = {
 		limit = { has_variable = mnt_co_spec_beer }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:beer_workshop }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:brewery }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:brewery_manufactory }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:brewery_mill }
+		set_local_variable = { name = mnt_buyout_has_non_mine_rural value = 1 }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:beer_workshop value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:brewery value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:brewery_manufactory value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:brewery_mill value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_books }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:printing_manufactory }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:printing_mill }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:printing_press_shop }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:scriptorium }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:printing_manufactory value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:printing_mill value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:printing_press_shop value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:scriptorium value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_cannons }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:cannon_foundry }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:cannon_maker }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:cannon_workshop }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:cannons_factory }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:cannon_foundry value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:cannon_maker value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:cannon_workshop value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:cannons_factory value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_cloth }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:cloth_guild }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:cloth_manufactory }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:cloth_workshop }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:textile_mill }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:cloth_guild value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:cloth_manufactory value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:cloth_workshop value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:textile_mill value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_coal }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:charcoal_maker }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:improved_charcoal_maker }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:mnt_coal_works }
+		set_local_variable = { name = mnt_buyout_has_non_mine_rural value = 1 }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_raw_mats key = goods:coal value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:charcoal_maker value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:improved_charcoal_maker value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:mnt_coal_works value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_copper }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:mnt_copper_works }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_raw_mats key = goods:copper value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:mnt_copper_works value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_cotton }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:cotton_plantation }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_raw_mats key = goods:cotton value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:cotton_plantation value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_dyes }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:dyes_guild }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:dyes_mill }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:dyes_workshop }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:dyesworks }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:dyes_guild value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:dyes_mill value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:dyes_workshop value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:dyesworks value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_fine_cloth }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:fine_cloth_guild }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:fine_cloth_manufactory }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:fine_cloth_mill }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:fine_cloth_workshop }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:fine_cloth_guild value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:fine_cloth_manufactory value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:fine_cloth_mill value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:fine_cloth_workshop value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_firearms }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:firearms_factory }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:firearms_manufactory }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:gun_smith }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:guns_workshop }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:hand_cannon_guild }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:firearms_factory value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:firearms_manufactory value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:gun_smith value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:guns_workshop value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:hand_cannon_guild value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_furniture }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:furniture_guild }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:furniture_manufactory }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:furniture_mill }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:furniture_workshop }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:furniture_guild value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:furniture_manufactory value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:furniture_mill value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:furniture_workshop value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_gems }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:mnt_gem_works }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_raw_mats key = goods:gems value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:mnt_gem_works value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_glass }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:glass_guild }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:glass_mill }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:glass_workshop }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:glassworks }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:glass_guild value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:glass_mill value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:glass_workshop value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:glassworks value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_goods_gold }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:mnt_gold_works }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_raw_mats key = goods:goods_gold value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:mnt_gold_works value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_incense }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:perfumery }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:perfumery value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_jewelry }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:jewelry_guild }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:jewelry_guild value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_lacquerware }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:lacquerware_guild }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:lacquerware_manufactory }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:lacquerware_guild value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:lacquerware_manufactory value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_lead }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:mnt_lead_works }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_raw_mats key = goods:lead value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:mnt_lead_works value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_leather }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:tannery }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:tannery_manufactory }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:tannery_mill }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:tanning_workshop }
+		set_local_variable = { name = mnt_buyout_has_non_mine_rural value = 1 }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:tannery value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:tannery_manufactory value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:tannery_mill value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:tanning_workshop value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_liquor }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:distiller_manufactory }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:distiller_mill }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:distillers_guild }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:distillers_workshop }
+		set_local_variable = { name = mnt_buyout_has_non_mine_rural value = 1 }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:distiller_manufactory value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:distiller_mill value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:distillers_guild value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:distillers_workshop value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_lumber }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:lumber_mill }
+		set_local_variable = { name = mnt_buyout_has_non_mine_rural value = 1 }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:lumber_mill value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_marble }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:mnt_marble_quarry_works }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_raw_mats key = goods:marble value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:mnt_marble_quarry_works value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_masonry }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:mason }
+		set_local_variable = { name = mnt_buyout_has_non_mine_rural value = 1 }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:mason value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_medicaments }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:apothecary }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:apothecary value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_mercury }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:mnt_mercury_works }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_raw_mats key = goods:mercury value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:mnt_mercury_works value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_naval_supplies }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:naval_supplies_guild }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:naval_supplies_manufactory }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:naval_supplies_mill }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:naval_supplies_workshop }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:naval_supplies_guild value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:naval_supplies_manufactory value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:naval_supplies_mill value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:naval_supplies_workshop value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_paper }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:paper_guild }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:paper_manufactory }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:paper_mill }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:paper_workshop }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:paper_guild value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:paper_manufactory value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:paper_mill value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:paper_workshop value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_porcelain }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:porcelain_guild }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:porcelain_manufactory }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:porcelain_guild value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:porcelain_manufactory value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_pottery }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:pottery_guild }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:pottery_manufactory }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:pottery_mill }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:pottery_workshop }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:pottery_guild value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:pottery_manufactory value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:pottery_mill value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:pottery_workshop value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_salt }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:mnt_salt_works }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_raw_mats key = goods:salt value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:mnt_salt_works value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_saltpeter }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:putrefaction_mill }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:putrefaction_works }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:saltpeter_guild }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:saltpeter_workshop }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:putrefaction_mill value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:putrefaction_works value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:saltpeter_guild value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:saltpeter_workshop value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_silk }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:silk_production_guild }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:silk_production_guild value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_silver }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:mnt_silver_works }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_raw_mats key = goods:silver value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:mnt_silver_works value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_steel }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:steel_mill }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:steel_mill value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_stone }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:mnt_stone_quarry_works }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_raw_mats key = goods:stone value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:mnt_stone_quarry_works value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_sugar }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:sugar_plantation }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_raw_mats key = goods:sugar value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:sugar_plantation value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_tar }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:tar_kiln }
+		set_local_variable = { name = mnt_buyout_has_non_mine_rural value = 1 }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:tar_kiln value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_tin }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:mnt_tin_works }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_raw_mats key = goods:tin value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:mnt_tin_works value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_tobacco }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:tobacco_plantation }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_raw_mats key = goods:tobacco value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:tobacco_plantation value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_tools }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:iron_foundry }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:iron_mill }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:tools_guild }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:tools_workshop }
+		set_local_variable = { name = mnt_buyout_has_non_mine_rural value = 1 }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:iron_foundry value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:iron_mill value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:tools_guild value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:tools_workshop value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_weaponry }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:weapon_factory }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:weapon_guild }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:weapon_manufactory }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:weapon_workshop }
+		set_local_variable = { name = mnt_buyout_has_non_mine_rural value = 1 }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:weapon_factory value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:weapon_guild value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:weapon_manufactory value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:weapon_workshop value = yes }
 	}
 	if = {
 		limit = { has_variable = mnt_co_spec_wine }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:winery }
-		add_to_local_variable_list = { name = mnt_buyout_allowed_btypes target = building_type:winery_manufactory }
+		set_local_variable = { name = mnt_buyout_has_non_mine_rural value = 1 }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:winery value = yes }
+		add_to_local_variable_map = { name = mnt_buyout_allowed_btypes key = building_type:winery_manufactory value = yes }
 	}
 }
