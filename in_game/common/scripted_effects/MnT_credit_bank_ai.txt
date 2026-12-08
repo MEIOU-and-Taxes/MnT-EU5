@@ -955,6 +955,10 @@ mnt_bank_handle_bankruptcy = {
 			set_local_variable = { name = mnt_bkr_vault_lost value = var:mnt_bank_staked_capital }
 			set_variable = { name = mnt_bank_staked_capital value = 0 }
 			set_variable = { name = mnt_bank_stake_total_gold value = 0 }
+			set_variable = { name = mnt_bank_stake_monthly_income value = 0 }
+			set_variable = { name = mnt_bank_stake_yearly_income value = 0 }
+			set_variable = { name = mnt_bank_stake_net_monthly value = 0 }
+			set_variable = { name = mnt_bank_stake_ratio_pct value = 0 }
 			set_variable = { name = mnt_bank_stake_monthly_loss value = 0 }
 			set_variable = { name = mnt_bank_stake_pending_run_loss value = 0 }
 			set_variable = { name = mnt_bank_stake_calm_months value = 0 }
@@ -2513,11 +2517,43 @@ mnt_bank_staking_rebalance_vault = {
 		}
 		if = {
 			limit = { local_var:mnt_stk_reb_wd > 0.05 }
+			set_local_variable = { name = mnt_stk_reb_old_v value = var:mnt_bank_staked_capital }
 			add_gold = local_var:mnt_stk_reb_wd
 			change_variable = { name = mnt_bank_staked_capital subtract = local_var:mnt_stk_reb_wd }
 			if = {
 				limit = { var:mnt_bank_staked_capital < 0 }
 				set_variable = { name = mnt_bank_staked_capital value = 0 }
+			}
+			# Anti-exploit (Day-4 snapshot -> Day-5 withdraw free yield): proportionally scale down pending staking income on withdrawal.
+			if = {
+				limit = { var:mnt_bank_staked_capital <= 0.05 }
+				set_variable = { name = mnt_bank_stake_monthly_income value = 0 }
+				set_variable = { name = mnt_bank_stake_yearly_income value = 0 }
+				set_variable = { name = mnt_bank_stake_net_monthly value = 0 }
+				set_variable = { name = mnt_bank_stake_total_gold value = 0 }
+			}
+			else_if = {
+				limit = { local_var:mnt_stk_reb_old_v > 0.05 }
+				set_local_variable = {
+					name = mnt_stk_reb_scale
+					value = { value = var:mnt_bank_staked_capital divide = local_var:mnt_stk_reb_old_v min = 0 max = 1 }
+				}
+				if = {
+					limit = { has_variable = mnt_bank_stake_monthly_income var:mnt_bank_stake_monthly_income > 0 }
+					set_variable = { name = mnt_bank_stake_monthly_income value = { value = var:mnt_bank_stake_monthly_income multiply = local_var:mnt_stk_reb_scale min = 0 } }
+				}
+				if = {
+					limit = { has_variable = mnt_bank_stake_yearly_income var:mnt_bank_stake_yearly_income > 0 }
+					set_variable = { name = mnt_bank_stake_yearly_income value = { value = var:mnt_bank_stake_yearly_income multiply = local_var:mnt_stk_reb_scale min = 0 } }
+				}
+				if = {
+					limit = { has_variable = mnt_bank_stake_net_monthly var:mnt_bank_stake_net_monthly > 0 }
+					set_variable = { name = mnt_bank_stake_net_monthly value = { value = var:mnt_bank_stake_net_monthly multiply = local_var:mnt_stk_reb_scale min = 0 } }
+				}
+				if = {
+					limit = { has_variable = mnt_bank_stake_total_gold var:mnt_bank_stake_total_gold > var:mnt_bank_staked_capital }
+					set_variable = { name = mnt_bank_stake_total_gold value = var:mnt_bank_staked_capital }
+				}
 			}
 			set_local_variable = {
 				name = mnt_stk_reb_delta
@@ -2620,41 +2656,44 @@ mnt_bank_staking_monthly_update = {
 	}
 	set_global_variable = { name = mnt_bank_stake_world_vref value = local_var:mnt_stk_vref }
 
-	# Self-heal stale cached creditors (cleans repaid/dead creditors on loaded saves so bankruptcy never fires fake bank runs).
-	every_country = {
-		limit = {
-			country_exists = this
-			is_during_bankruptcy = no
-			has_variable_list = mnt_bank_active_creditors
-		}
-		save_temporary_scope_as = mnt_cred_prune_borrower
-		clear_local_variable_list = mnt_cred_stale_list
-		every_in_list = {
-			variable = mnt_bank_active_creditors
-			save_temporary_scope_as = mnt_cred_prune_bank
-			if = {
-				limit = {
-					OR = {
-						NOT = { country_exists = this }
-						scope:mnt_cred_prune_borrower = {
-							NOT = { any_loan = { owner ?= scope:mnt_cred_prune_bank } }
+	# Self-heal stale cached creditors yearly in April (Perf Pack 4: avoids 11 redundant full-world scans per year).
+	if = {
+		limit = { current_month = 4 }
+		every_country = {
+			limit = {
+				country_exists = this
+				is_during_bankruptcy = no
+				has_variable_list = mnt_bank_active_creditors
+			}
+			save_temporary_scope_as = mnt_cred_prune_borrower
+			clear_local_variable_list = mnt_cred_stale_list
+			every_in_list = {
+				variable = mnt_bank_active_creditors
+				save_temporary_scope_as = mnt_cred_prune_bank
+				if = {
+					limit = {
+						OR = {
+							NOT = { country_exists = this }
+							scope:mnt_cred_prune_borrower = {
+								NOT = { any_loan = { owner ?= scope:mnt_cred_prune_bank } }
+							}
 						}
 					}
-				}
-				add_to_local_variable_list = { name = mnt_cred_stale_list target = scope:mnt_cred_prune_bank }
-			}
-		}
-		every_in_local_list = {
-			variable = mnt_cred_stale_list
-			save_temporary_scope_as = mnt_cred_stale_bank
-			scope:mnt_cred_prune_borrower = {
-				remove_list_variable = {
-					name = mnt_bank_active_creditors
-					target = scope:mnt_cred_stale_bank
+					add_to_local_variable_list = { name = mnt_cred_stale_list target = scope:mnt_cred_prune_bank }
 				}
 			}
+			every_in_local_list = {
+				variable = mnt_cred_stale_list
+				save_temporary_scope_as = mnt_cred_stale_bank
+				scope:mnt_cred_prune_borrower = {
+					remove_list_variable = {
+						name = mnt_bank_active_creditors
+						target = scope:mnt_cred_stale_bank
+					}
+				}
+			}
+			clear_local_variable_list = mnt_cred_stale_list
 		}
-		clear_local_variable_list = mnt_cred_stale_list
 	}
 
 	# --- Pass 0: Clear previous month's per-market staking maps, tick cooldowns, recover raw demand, update EMA ---
