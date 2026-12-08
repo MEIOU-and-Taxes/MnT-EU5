@@ -177,6 +177,11 @@ mnt_company_charter_monopoly_at_location = {
 				limit = { exists = scope:mnt_co_hq_loc.market }
 				set_variable = { name = mnt_monopoly_charter_market value = scope:mnt_co_hq_loc.market }
 			}
+			# Refresh valuation after setting actual 650g seed (overrides any 1,500g on_subject_created preview).
+			if = {
+				limit = { has_variable = mnt_stock_initialized }
+				mnt_stock_recalculate_company_valuation = yes
+			}
 		}
 		scope:mnt_co_patron = {
 			if = {
@@ -821,7 +826,6 @@ mnt_company_execute_merger_absorption = {
 						limit = {
 							country_exists = this
 							NOT = { this = scope:mnt_merge_target }
-							NOT = { this = scope:mnt_merge_acquirer }
 							has_variable_map = mnt_stock_shares_map
 							is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_merge_target }
 						}
@@ -941,6 +945,7 @@ mnt_company_execute_merger_absorption = {
 
 			# Dissolve absorbed company cleanly via diplomatic annexation into surviving acquirer (guarded in case stripping its last building already dissolved the tag).
 			scope:mnt_merge_acquirer = {
+				set_variable = { name = mnt_company_merger_cd value = 1 days = 360 }
 				if = {
 					limit = { scope:mnt_merge_target = { country_exists = this } }
 					annex_country = {
@@ -982,6 +987,7 @@ mnt_company_ai_check_mergers = {
 		limit = {
 			mnt_company_is_mergeable_company = yes
 			is_ai = yes
+			NOT = { AND = { is_subject = yes overlord ?= { is_human = yes } } }
 			OR = {
 				is_during_bankruptcy = yes
 				AND = {
@@ -1002,6 +1008,7 @@ mnt_company_ai_check_mergers = {
 				mnt_company_is_mergeable_company = yes
 				is_ai = yes
 				NOT = { this = scope:mnt_merge_target }
+				NOT = { has_variable = mnt_company_merger_cd }
 				is_during_bankruptcy = no
 				OR = {
 					AND = {
@@ -1010,7 +1017,7 @@ mnt_company_ai_check_mergers = {
 							ai_personality = ai_personality:ai_opportunistic
 							ai_personality = ai_personality:ai_aggressive
 						}
-						gold >= 250
+						gold >= 300
 					}
 					AND = {
 						OR = {
@@ -1034,6 +1041,19 @@ mnt_company_ai_check_mergers = {
 				}
 				monthly_balance >= 0
 				NOT = { is_at_war_with = scope:mnt_merge_target }
+				save_temporary_scope_as = mnt_stock_emb_a
+				scope:mnt_merge_target = { save_temporary_scope_as = mnt_stock_emb_b }
+				mnt_stock_is_embargoed_pair = no
+				OR = {
+					scope:mnt_merge_target = { is_subject = no }
+					AND = {
+						is_subject = yes
+						scope:mnt_merge_target = { is_subject = yes }
+						exists = overlord
+						scope:mnt_merge_target = { exists = overlord }
+						overlord = scope:mnt_merge_target.overlord
+					}
+				}
 				OR = {
 					within_diplomatic_range = scope:mnt_merge_target
 					AND = {
@@ -1073,6 +1093,7 @@ mnt_company_ai_check_mergers = {
 		limit = {
 			mnt_company_is_mergeable_company = yes
 			is_ai = yes
+			NOT = { has_variable = mnt_company_merger_cd }
 			is_during_bankruptcy = no
 			gold >= 400
 			has_variable_list = mnt_stock_portfolio
@@ -1087,8 +1108,12 @@ mnt_company_ai_check_mergers = {
 				mnt_company_is_mergeable_company = yes
 				is_ai = yes
 				NOT = { this = scope:mnt_merge_acquirer }
+				NOT = { AND = { is_subject = yes overlord ?= { is_human = yes } } }
 				mnt_company_has_supermajority_stake = yes
 				NOT = { is_at_war_with = scope:mnt_merge_acquirer }
+				save_temporary_scope_as = mnt_stock_emb_a
+				scope:mnt_merge_acquirer = { save_temporary_scope_as = mnt_stock_emb_b }
+				mnt_stock_is_embargoed_pair = no
 			}
 			order_by = {
 				value = 0
@@ -1199,15 +1224,18 @@ mnt_company_ai_yearly_global_tick = {
 		}
 	}
 
-	# 1. Age-scaled cap for organic Independent Cross-Border Trading Companies (8 -> 14 -> 20 -> 26).
-	set_local_variable = { name = mnt_co_intl_cap value = 8 }
+	# 0. Run M&A acquisitions BEFORE spawning brand-new companies (prevents 0-day-old firms from immediately swallowing peers).
+	mnt_company_ai_check_mergers = yes
+
+	# 1. Organic probabilistic incorporation (smooth 1 / (1 + count / age_scale) dampening — NO hard cap!).
+	set_local_variable = { name = mnt_co_intl_scale value = 6 }
 	if = {
 		limit = { current_age = age_3_discovery }
-		set_local_variable = { name = mnt_co_intl_cap value = 14 }
+		set_local_variable = { name = mnt_co_intl_scale value = 10 }
 	}
 	else_if = {
 		limit = { current_age = age_4_reformation }
-		set_local_variable = { name = mnt_co_intl_cap value = 20 }
+		set_local_variable = { name = mnt_co_intl_scale value = 15 }
 	}
 	else_if = {
 		limit = {
@@ -1216,7 +1244,19 @@ mnt_company_ai_yearly_global_tick = {
 				current_age = age_6_revolutions
 			}
 		}
-		set_local_variable = { name = mnt_co_intl_cap value = 26 }
+		set_local_variable = { name = mnt_co_intl_scale value = 20 }
+	}
+	set_local_variable = {
+		name = mnt_co_intl_prob
+		value = {
+			value = 100
+			divide = {
+				value = 1
+				add = { value = local_var:mnt_co_cnt_intl divide = local_var:mnt_co_intl_scale }
+			}
+			min = 5
+			max = 90
+		}
 	}
 
 	# Spawn at most 1 independent corporation per year by organically incorporating from a wealthy industrial province:
@@ -1224,13 +1264,11 @@ mnt_company_ai_yearly_global_tick = {
 	# workshops, pulls 30% of local Burgher wealth (zero-sum), grants founding equity to the country's Burgher Estate,
 	# and places its HQ in the province capital.
 	if = {
-		limit = {
-			current_year >= 1338
-			local_var:mnt_co_cnt_intl < local_var:mnt_co_intl_cap
-		}
-		set_local_variable = { name = mnt_co_inc_done value = 0 }
-		# Probabilistic Burgher-wealth-weighted host selection (NO hard cap; O(1) estate_gold weight + smooth dampening by host company count).
-		random_country = {
+		limit = { current_year >= 1338 }
+		random = {
+			chance = local_var:mnt_co_intl_prob
+			# Probabilistic Burgher-wealth-weighted host selection (NO hard cap; O(1) estate_gold weight + smooth dampening by host company count).
+			random_country = {
 			limit = {
 				country_exists = this
 				is_real_country = yes
@@ -1350,7 +1388,6 @@ mnt_company_ai_yearly_global_tick = {
 						mnt_company_incorporate_from_province = yes
 						if = {
 							limit = { exists = scope:mnt_new_intl_company }
-							set_local_variable = { name = mnt_co_inc_done value = 1 }
 							change_local_variable = { name = mnt_co_cnt_intl add = 1 }
 							scope:mnt_inc_host = {
 								if = {
@@ -1367,15 +1404,27 @@ mnt_company_ai_yearly_global_tick = {
 				}
 			}
 		}
+		}
 	}
 
-	# 2. Organic AI Chartered Monopoly creation (probabilistic Burgher/treasury wealth-weighted, smooth dampening, NO hard patron cap).
+	# 2. Organic AI Chartered Monopoly creation (smooth 1 / (1 + count / 6) dampening + Burgher/treasury wealth weight, NO hard cap).
 	if = {
-		limit = {
-			current_year >= 1345
-			local_var:mnt_co_cnt_mono < 12
+		limit = { current_year >= 1345 }
+		set_local_variable = {
+			name = mnt_co_mono_prob
+			value = {
+				value = 90
+				divide = {
+					value = 1
+					add = { value = local_var:mnt_co_cnt_mono divide = 6 }
+				}
+				min = 5
+				max = 80
+			}
 		}
-		random_country = {
+		random = {
+			chance = local_var:mnt_co_mono_prob
+			random_country = {
 			limit = {
 				country_exists = this
 				is_ai = yes
@@ -1490,19 +1539,17 @@ mnt_company_ai_yearly_global_tick = {
 				}
 			}
 		}
+		}
 	}
 
-	# 3. Run M&A acquisitions BEFORE greenfield depot/factory construction so cash-rich peers buy distressed companies first!
-	mnt_company_ai_check_mergers = yes
-
-	# 4. Active Capital Deployment: commercial companies spend treasury / raised equity on foreign buyouts, depots & factories.
+	# 4. Active Capital Deployment: factory buyouts & builds run BEFORE greenfield depots so depot costs don't trigger same-tick FPROD-DIVEST.
 	every_country = {
 		limit = {
 			country_exists = this
 			mnt_stock_market_is_commercial_company = yes
 		}
-		mnt_company_expand_depots = yes
 		mnt_company_ai_manage_foreign_factories = yes
+		mnt_company_expand_depots = yes
 		every_owned_foreign_building = {
 			limit = { building_level > 0 }
 			if = {
