@@ -2772,6 +2772,12 @@ mnt_bank_war_on_war_declared = {
 			mnt_bank_war_eval_side = yes
 		}
 		# Phase 4: Immediately purge wartime Buy Bids & begin rival/enemy stock unwind (scoped to this war's belligerents).
+		# Clear any transient embargo cache defensively whenever diplomatic war state changes.
+		every_in_global_list = {
+			variable = mnt_stock_all_companies
+			limit = { country_exists = this has_variable_map = mnt_bw_emb_cache }
+			clear_variable_map = mnt_bw_emb_cache
+		}
 		scope:war = { save_temporary_scope_as = mnt_bw_unwind_war_filter }
 		mnt_bank_war_unwind_rival_stocks = yes
 	}
@@ -4977,9 +4983,47 @@ mnt_bank_war_on_ending_war_cleanup = {
 
 # World scope: purges embargoed Buy Bids, runs two-step real-gold stock unwind for newly
 # rival/wartime shareholdings (1: instant 0.95x buyback capped at 25% of issuer liquid gold;
+# Company scope (expects scope:mnt_stock_check_buyer).
+# Evaluates mnt_stock_is_embargoed_pair (using O(1) cache if already populated) and, when
+# local_var:mnt_bw_use_emb_cache is active, memoizes the result in transient variable_map mnt_bw_emb_cache.
+# Outputs: local_var:mnt_bw_emb_result (0 or 1).
+mnt_bw_check_embargo_cached = {
+	set_local_variable = { name = mnt_bw_emb_result value = 0 }
+	if = {
+		limit = {
+			has_local_variable = mnt_bw_use_emb_cache
+			has_variable_map = mnt_bw_emb_cache
+			is_key_in_variable_map = { name = mnt_bw_emb_cache target = scope:mnt_stock_check_buyer }
+		}
+		set_local_variable = { name = mnt_bw_emb_result value = "variable_map(mnt_bw_emb_cache|scope:mnt_stock_check_buyer)" }
+	}
+	else = {
+		if = {
+			limit = { mnt_stock_is_embargoed_pair = yes }
+			set_local_variable = { name = mnt_bw_emb_result value = 1 }
+		}
+		if = {
+			limit = {
+				has_local_variable = mnt_bw_use_emb_cache
+				exists = scope:mnt_stock_check_buyer
+				country_exists = this
+				scope:mnt_stock_check_buyer = { country_exists = this }
+			}
+			add_to_variable_map = {
+				name = mnt_bw_emb_cache
+				key = scope:mnt_stock_check_buyer
+				value = local_var:mnt_bw_emb_result
+			}
+		}
+	}
+}
+
 # 2: freeze remaining shares & auto-list as -5% Sell Asks), and unfreezes on peace/de-rivalry.
 # ZERO printed gold.
 mnt_bank_war_unwind_rival_stocks = {
+	# Perf Pack 8 #6a: self-contained per-company transient embargo cache (shared across bid purge,
+	# shareholder unwind, and post-unwind orderbook match/sort; cleared immediately per company).
+	set_local_variable = { name = mnt_bw_use_emb_cache value = 1 }
 	every_in_global_list = {
 		variable = mnt_stock_listed_companies
 		limit = {
@@ -5021,6 +5065,7 @@ mnt_bank_war_unwind_rival_stocks = {
 			}
 		}
 		save_temporary_scope_as = mnt_bw_uw_co
+		if = { limit = { has_variable_map = mnt_bw_emb_cache } clear_variable_map = mnt_bw_emb_cache }
 		set_local_variable = { name = mnt_bw_co_frozen_cnt value = 0 }
 		set_local_variable = { name = mnt_bw_co_did_ask value = 0 }
 		set_local_variable = { name = mnt_bw_co_did_unfreeze_ask value = 0 }
@@ -5065,11 +5110,14 @@ mnt_bank_war_unwind_rival_stocks = {
 								NOT = { is_key_in_variable_map = { name = mnt_stock_bid_is_burgher_map target = scope:mnt_stock_check_buyer } }
 								"variable_map(mnt_stock_bid_is_burgher_map|scope:mnt_stock_check_buyer)" = 0
 							}
-							mnt_stock_is_embargoed_pair = yes
 						}
 					}
 					scope:mnt_bw_uw_co = {
-						add_to_variable_list = { name = mnt_bw_tmp_drop_bids target = scope:mnt_stock_check_buyer }
+						mnt_bw_check_embargo_cached = yes
+						if = {
+							limit = { local_var:mnt_bw_emb_result = 1 }
+							add_to_variable_list = { name = mnt_bw_tmp_drop_bids target = scope:mnt_stock_check_buyer }
+						}
 					}
 				}
 			}
@@ -5151,10 +5199,15 @@ mnt_bank_war_unwind_rival_stocks = {
 						is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_bw_uw_holder }
 					}
 					set_local_variable = { name = mnt_bw_uw_held value = "variable_map(mnt_stock_shares_map|scope:mnt_bw_uw_holder)" }
+					set_local_variable = { name = mnt_bw_emb_result value = 0 }
+					if = {
+						limit = { local_var:mnt_bw_uw_held >= 1 }
+						mnt_bw_check_embargo_cached = yes
+					}
 					if = {
 						limit = {
 							local_var:mnt_bw_uw_held >= 1
-							mnt_stock_is_embargoed_pair = yes
+							local_var:mnt_bw_emb_result = 1
 						}
 						set_local_variable = { name = mnt_bw_uw_already value = 0 }
 						if = {
@@ -5418,7 +5471,9 @@ mnt_bank_war_unwind_rival_stocks = {
 			}
 		}
 		set_variable = { name = mnt_stock_has_frozen_shares value = local_var:mnt_bw_co_frozen_cnt }
+		if = { limit = { has_variable_map = mnt_bw_emb_cache } clear_variable_map = mnt_bw_emb_cache }
 	}
+	remove_local_variable = mnt_bw_use_emb_cache
 	# Clear any leftover frozen flags/maps on unlisted or dead companies (only on full monthly sweep, not war-scoped hook)
 	if = {
 		limit = { NOT = { exists = scope:mnt_bw_unwind_war_filter } }
