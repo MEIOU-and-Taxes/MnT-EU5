@@ -864,11 +864,11 @@ mnt_bank_apply_default_consequences = {
 		add_opinion = { target = scope:mnt_defaulter modifier = opinion_mnt_bank_defaulted_network }
 	}
 
-	# Exposure-scaled contagion on the burned bank.
+	# Exposure-scaled contagion on the burned bank (includes staked vault capital so solvent staked houses aren't falsely flagged).
 	set_local_variable = {
 		name = mnt_bank_capital_base
 		value = {
-			value = gold
+			value = mnt_bank_total_capital
 			add = { value = monthly_income_total multiply = 12 }
 			min = 250
 		}
@@ -877,7 +877,7 @@ mnt_bank_apply_default_consequences = {
 		limit = {
 			OR = {
 				local_var:mnt_exposed_debt >= { value = local_var:mnt_bank_capital_base multiply = 0.5 }
-				gold < 100
+				mnt_bank_total_capital < 200
 			}
 		}
 		add_country_modifier = {
@@ -1125,7 +1125,7 @@ mnt_bank_handle_bankruptcy = {
 					if = {
 						limit = { mnt_bank_ai_debug_enabled = yes }
 						set_local_variable = { name = mnt_run_dbg_v value = var:mnt_bank_staked_capital }
-						debug_log = "MNT-BankStake [GetCurrentYear] STAKE-BANK-RUN-BANK bank=[THIS.GetCountry.GetTag] defaulter=[ROOT.GetCountry.GetTag] mkt=[PREV.GetLocation.GetNameWithNoTooltip] local_stake=[SCOPE.GetLocalVariable('mnt_run_local_stake').GetValue|1] loss=[SCOPE.GetLocalVariable('mnt_run_loss').GetValue|2] vault_after=[SCOPE.GetLocalVariable('mnt_run_dbg_v').GetValue|1]"
+						debug_log = "MNT-BankStake [GetCurrentYear] STAKE-BANK-RUN-BANK bank=[THIS.GetCountry.GetTag] mkt=[PREV.GetLocation.GetNameWithNoTooltip] local_stake=[SCOPE.GetLocalVariable('mnt_run_local_stake').GetValue|1] loss=[SCOPE.GetLocalVariable('mnt_run_loss').GetValue|2] vault_after=[SCOPE.GetLocalVariable('mnt_run_dbg_v').GetValue|1]"
 					}
 				}
 			}
@@ -1439,11 +1439,13 @@ mnt_bank_try_merger_buyout = {
 		limit = {
 			has_reform = government_reform:banking_country
 			is_ai = yes
+			is_subject = no
+			NOT = { is_subject_type = state_bank }
 			OR = {
 				is_during_bankruptcy = yes
 				AND = {
 					has_country_modifier = mnt_bank_run_crisis
-					gold < 150
+					mnt_bank_total_capital < 250
 				}
 			}
 		}
@@ -1453,6 +1455,7 @@ mnt_bank_try_merger_buyout = {
 			limit = {
 				has_reform = government_reform:banking_country
 				NOT = { this = scope:mnt_collapsing_bank }
+				NOT = { is_at_war_with = scope:mnt_collapsing_bank }
 				is_during_bankruptcy = no
 				NOT = { has_country_modifier = mnt_bank_run_crisis }
 				gold >= 1000
@@ -1638,14 +1641,23 @@ mnt_bank_try_merger_buyout = {
 					limit = { local_var:mnt_buyout_unpaid > 0.01 }
 					scope:mnt_buyer_bank = { add_gold = local_var:mnt_buyout_unpaid }
 				}
+				scope:mnt_buyer_bank = { add_gold = -300 }
 			}
-			else_if = {
-				limit = { local_var:mnt_buyout_vault > 0 }
-				scope:mnt_buyer_bank = { add_gold = local_var:mnt_buyout_vault }
+			else = {
+				# Uninitialized bank (no shareholders to pay): recover vault + remaining positive liquid gold without destroying 300g.
+				if = {
+					limit = { local_var:mnt_buyout_vault > 0 }
+					scope:mnt_buyer_bank = { add_gold = local_var:mnt_buyout_vault }
+				}
+				if = {
+					limit = { gold > 0 }
+					set_local_variable = { name = mnt_buyout_liq value = gold }
+					set_gold = 0
+					scope:mnt_buyer_bank = { add_gold = local_var:mnt_buyout_liq }
+				}
 			}
 
 			scope:mnt_buyer_bank = {
-				add_gold = -300
 				if = {
 					limit = { mnt_bank_ai_debug_enabled = yes }
 					debug_log = "MNT-BankAI [GetCurrentYear] BANK-MERGER-BUYOUT buyer=[THIS.GetCountry.GetTag] acquired=[PREV.GetCountry.GetTag] loans_transferred=[SCOPE.GetLocalVariable('mnt_buyout_loans').GetValue] branches_transferred=[SCOPE.GetLocalVariable('mnt_buyout_branches').GetValue] vault_liquidated=[SCOPE.GetLocalVariable('mnt_buyout_vault').GetValue|1]"
@@ -2081,7 +2093,20 @@ mnt_bank_staking_rebalance_vault = {
 			}
 			if = {
 				limit = { has_variable = mnt_bank_stake_crisis_withdraw_used }
-				set_local_variable = { name = mnt_stk_reb_wd value = 0 }
+				# Always allow recalling the mandatory crisis bill shortfall even during the 28-day manual withdrawal cooldown.
+				set_local_variable = {
+					name = mnt_stk_bill_shortfall
+					value = {
+						value = local_var:mnt_stk_reb_bill
+						subtract = { value = gold min = 0 }
+						min = 0
+						max = local_var:mnt_stk_reb_v
+					}
+				}
+				if = {
+					limit = { local_var:mnt_stk_reb_wd > local_var:mnt_stk_bill_shortfall }
+					set_local_variable = { name = mnt_stk_reb_wd value = local_var:mnt_stk_bill_shortfall }
+				}
 				set_local_variable = { name = mnt_stk_reb_cap value = 1 }
 			}
 			else = {
@@ -2217,6 +2242,7 @@ mnt_bank_staking_monthly_update = {
 			has_variable_list = mnt_bank_active_creditors
 		}
 		save_temporary_scope_as = mnt_cred_prune_borrower
+		clear_local_variable_list = mnt_cred_stale_list
 		every_in_list = {
 			variable = mnt_bank_active_creditors
 			save_temporary_scope_as = mnt_cred_prune_bank
@@ -2229,14 +2255,20 @@ mnt_bank_staking_monthly_update = {
 						}
 					}
 				}
-				scope:mnt_cred_prune_borrower = {
-					remove_list_variable = {
-						name = mnt_bank_active_creditors
-						target = scope:mnt_cred_prune_bank
-					}
+				add_to_local_variable_list = { name = mnt_cred_stale_list target = scope:mnt_cred_prune_bank }
+			}
+		}
+		every_in_local_list = {
+			variable = mnt_cred_stale_list
+			save_temporary_scope_as = mnt_cred_stale_bank
+			scope:mnt_cred_prune_borrower = {
+				remove_list_variable = {
+					name = mnt_bank_active_creditors
+					target = scope:mnt_cred_stale_bank
 				}
 			}
 		}
+		clear_local_variable_list = mnt_cred_stale_list
 	}
 
 	# --- Pass 0: Clear previous month's per-market staking maps, tick cooldowns, recover raw demand, update EMA ---
@@ -3679,8 +3711,9 @@ mnt_bank_staking_monthly_update = {
 			name = mnt_bank_stake_avg_rate_pct
 			value = {
 				value = local_var:mnt_stk_b_tot_yield
-				multiply = 1200
+				multiply = 100
 				divide = { value = local_var:mnt_stk_v_bef min = 1 }
+				multiply = 12
 			}
 		}
 

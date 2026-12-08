@@ -212,12 +212,12 @@ mnt_epbm_aggregate_maintenance = {
 
 mnt_epbm_price_building = {
 	# Sets mnt_epbm_building_cost to the building's monthly maintenance: the price of its maintenance method's inputs in its market, at
-	# its level and efficiency.
+	# its level and efficiency. Multi-slot credit buildings (e.g. 2-slot banks) deduplicate required goods across all active slots
+	# and skip the per-PM market cache so overlapping inputs (like copper) are never double-counted or cache-poisoned.
 	set_local_variable = { name = mnt_epbm_building_cost value = 0 }
 	set_local_variable = { name = mnt_epbm_method_found  value = 0 }
 
-	random_production_method_of_building = {
-		# The existence check comes first, because it is cheaper than iterating the goods list and it rejects most methods.
+	every_production_method_of_building = {
 		limit = {
 			OR = {
 				NOT = { exists = produced_goods }
@@ -228,21 +228,110 @@ mnt_epbm_price_building = {
 			is_allowed_for = scope:mnt_epbm_building.owner
 			is_visible_for = scope:mnt_epbm_building.owner
 		}
+		change_local_variable = { name = mnt_epbm_method_found add = 1 }
 		save_temporary_scope_as = mnt_epbm_production_method
-		set_local_variable = { name = mnt_epbm_method_found value = 1 }
+	}
 
-		prev = {
-			# Saved here, not by the callers: most buildings have no maintenance method and never reach this point.
-			if = {
-				limit = { exists = building_type location ?= { exists = market } }
-				building_type = { save_temporary_scope_as = mnt_epbm_building_type }
-				location = { market = { save_temporary_scope_as = mnt_epbm_market } }
-				mnt_epbm_read_cached_method_price = yes
+	if = {
+		limit = {
+			local_var:mnt_epbm_method_found = 1
+			exists = building_type
+			location ?= { exists = market }
+		}
+		building_type = { save_temporary_scope_as = mnt_epbm_building_type }
+		location = { market = { save_temporary_scope_as = mnt_epbm_market } }
+		mnt_epbm_read_cached_method_price = yes
 
-				if = { limit = { local_var:mnt_epbm_production_method_cache_hit = 0 } mnt_epbm_price_method_from_inputs = yes }
+		if = { limit = { local_var:mnt_epbm_production_method_cache_hit = 0 } mnt_epbm_price_method_from_inputs = yes }
 
-				mnt_epbm_apply_building_level_and_efficiency = yes
+		mnt_epbm_apply_building_level_and_efficiency = yes
+	}
+	else_if = {
+		limit = {
+			local_var:mnt_epbm_method_found > 1
+			exists = building_type
+			location ?= { exists = market }
+		}
+		building_type = { save_temporary_scope_as = mnt_epbm_building_type }
+		location = { market = { save_temporary_scope_as = mnt_epbm_market } }
+		clear_local_variable_list = mnt_epbm_seen_goods
+		every_production_method_of_building = {
+			limit = {
+				OR = {
+					NOT = { exists = produced_goods }
+					produced_goods = goods:credit
+				}
+				any_required_goods = { count >= 1 }
+				is_available_for = scope:mnt_epbm_building.owner
+				is_allowed_for = scope:mnt_epbm_building.owner
+				is_visible_for = scope:mnt_epbm_building.owner
 			}
+			every_required_goods = {
+				limit = { NOT = { is_target_in_local_variable_list = { name = mnt_epbm_seen_goods target = this } } }
+				add_to_local_variable_list = { name = mnt_epbm_seen_goods target = this }
+				save_temporary_scope_as = mnt_epbm_current_good
+				set_local_variable = { name = mnt_epbm_price value = "price_in_market(scope:mnt_epbm_market)" }
+				scope:mnt_epbm_building = {
+					set_local_variable = { name = mnt_epbm_quantity value = "building_goods_input(scope:mnt_epbm_current_good)" }
+				}
+				change_local_variable = {
+					name = mnt_epbm_building_cost
+					add = { value = local_var:mnt_epbm_price multiply = local_var:mnt_epbm_quantity }
+				}
+			}
+		}
+		clear_local_variable_list = mnt_epbm_seen_goods
+		set_local_variable = { name = mnt_epbm_location_market_access value = "location.market_access" }
+		set_local_variable = {
+			name = mnt_epbm_building_efficiency
+			value = "location.building_efficiency(scope:mnt_epbm_building_type)"
+		}
+		if = {
+			limit = {
+				local_var:mnt_epbm_building_efficiency > 0
+				local_var:mnt_epbm_location_market_access > 0
+				building_level >= 1
+			}
+			set_local_variable = {
+				name = mnt_epbm_per_level_price
+				value = {
+					value = local_var:mnt_epbm_building_cost
+					divide = local_var:mnt_epbm_location_market_access
+					divide = local_var:mnt_epbm_building_efficiency
+					divide = building_level
+				}
+			}
+			scope:mnt_epbm_market = {
+				location = {
+					if = {
+						limit = {
+							has_variable_map = mnt_epbm_building_type_display
+							is_key_in_variable_map = { name = mnt_epbm_building_type_display target = scope:mnt_epbm_building_type }
+						}
+						remove_from_variable_map = { name = mnt_epbm_building_type_display key = scope:mnt_epbm_building_type }
+					}
+					add_to_variable_map = {
+						name = mnt_epbm_building_type_display
+						key = scope:mnt_epbm_building_type
+						value = local_var:mnt_epbm_per_level_price
+					}
+				}
+			}
+		}
+		else_if = {
+			limit = {
+				scope:mnt_epbm_market = {
+					location = {
+						has_variable_map = mnt_epbm_building_type_display
+						is_key_in_variable_map = { name = mnt_epbm_building_type_display target = scope:mnt_epbm_building_type }
+					}
+				}
+			}
+			set_local_variable = {
+				name = mnt_epbm_per_level_price
+				value = "scope:mnt_epbm_market.location.variable_map(mnt_epbm_building_type_display|scope:mnt_epbm_building_type)"
+			}
+			mnt_epbm_apply_building_level_and_efficiency = yes
 		}
 	}
 
