@@ -371,6 +371,11 @@ mnt_stock_refresh_shareholder_pcts = {
 				if = {
 					limit = { has_variable_map = mnt_stock_frozen_shares_map is_key_in_variable_map = { name = mnt_stock_frozen_shares_map target = scope:mnt_stock_sh_holder } }
 					remove_from_variable_map = { name = mnt_stock_frozen_shares_map key = scope:mnt_stock_sh_holder }
+					if = {
+						limit = { has_variable = mnt_stock_has_frozen_shares var:mnt_stock_has_frozen_shares > 0 }
+						change_variable = { name = mnt_stock_has_frozen_shares subtract = 1 }
+						if = { limit = { var:mnt_stock_has_frozen_shares < 0 } set_variable = { name = mnt_stock_has_frozen_shares value = 0 } }
+					}
 				}
 				remove_list_variable = { name = mnt_stock_shareholders target = scope:mnt_stock_sh_holder }
 			}
@@ -2604,13 +2609,13 @@ mnt_bbc_assign_ai_personality = {
 	if = {
 		limit = {
 			country_exists = this
+			is_ai = yes
 			country_type = building
 			NOT = { has_variable = mnt_bbc_personality_set }
 		}
 		set_variable = { name = mnt_bbc_personality_set value = 1 }
 		if = {
 			limit = {
-				is_ai = yes
 				ai_personality = ai_personality:ai_balanced
 			}
 			set_local_variable = { name = mnt_bbc_pers_code value = 0 }
@@ -3158,11 +3163,11 @@ mnt_stock_refresh_financial_sheets = {
 	set_variable = { name = mnt_stock_nav_cached value = local_var:mnt_fs_nav }
 	set_local_variable = { name = mnt_fs_dcf value = 0 }
 	if = { limit = { has_variable = mnt_stock_dcf_cached var:mnt_stock_dcf_cached > 0 } set_local_variable = { name = mnt_fs_dcf value = var:mnt_stock_dcf_cached } }
-	set_local_variable = { name = mnt_fs_intr value = { value = local_var:mnt_fs_nav multiply = 0.85 add = { value = local_var:mnt_fs_dcf multiply = 0.5 } min = { value = local_var:mnt_fs_nav multiply = 0.75 } } }
+	set_local_variable = { name = mnt_fs_intr value = { value = local_var:mnt_fs_nav multiply = 0.85 add = { value = local_var:mnt_fs_dcf multiply = 0.5 } min = { value = local_var:mnt_fs_nav multiply = 0.75 } max = 2000000 } }
 	set_local_variable = { name = mnt_fs_sent value = 1 }
 	if = { limit = { has_variable = mnt_stock_sentiment var:mnt_stock_sentiment > 0 } set_local_variable = { name = mnt_fs_sent value = var:mnt_stock_sentiment } }
 	set_variable = { name = mnt_stock_intrinsic_cached value = local_var:mnt_fs_intr }
-	set_variable = { name = mnt_stock_fair_cap_cached value = { value = local_var:mnt_fs_intr multiply = local_var:mnt_fs_sent min = 50 } }
+	set_variable = { name = mnt_stock_fair_cap_cached value = { value = local_var:mnt_fs_intr multiply = local_var:mnt_fs_sent min = 50 max = 2000000 } }
 	set_local_variable = { name = mnt_fs_sh value = 100 }
 	if = { limit = { has_variable = mnt_stock_total_shares var:mnt_stock_total_shares > 0 } set_local_variable = { name = mnt_fs_sh value = var:mnt_stock_total_shares } }
 	set_variable = { name = mnt_stock_nav_per_share_cached value = { value = local_var:mnt_fs_nav divide = local_var:mnt_fs_sh min = 0.01 } }
@@ -4497,6 +4502,8 @@ mnt_stock_execute_cycle_payout = {
 		else = {
 			set_variable = { name = mnt_stock_payout_ratio value = 0.25 }
 		}
+		# Respect manual human payout choices for 5 years before AI dividend policy adjusts them.
+		set_variable = { name = mnt_stock_ai_payout_cd value = 1 days = 1825 }
 		if = {
 			limit = { mnt_stock_market_debug_logging = yes }
 			set_local_variable = { name = mnt_stock_dbg_payout value = var:mnt_stock_payout_ratio }
@@ -4844,14 +4851,25 @@ mnt_stock_ai_monthly_investing = {
 					var:mnt_stock_sentiment >= 1.35
 				}
 				AND = {
-					# High-ROI + Strong-Bidder Growth Capital Raise
+					# High-ROI + Strong-Bidder Growth Capital Raise (excludes self-buyback bids & requires genuine positive ROI)
 					mnt_stock_current_share_price >= 2.0
-					has_variable = mnt_stock_best_bid
-					var:mnt_stock_best_bid >= { value = mnt_stock_current_share_price multiply = 0.95 }
+					monthly_balance > 0
 					OR = {
-						any_in_list = { variable = mnt_stock_bidders count >= 2 }
+						NOT = { has_variable = mnt_stock_sentiment }
+						var:mnt_stock_sentiment >= 1.00
+					}
+					NOT = {
 						AND = {
-							any_in_list = { variable = mnt_stock_bidders count >= 1 }
+							has_variable_map = mnt_stock_bid_qty_map
+							is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = this }
+						}
+					}
+					has_variable = mnt_stock_best_bid
+					var:mnt_stock_best_bid >= { value = mnt_stock_current_share_price multiply = 0.98 }
+					OR = {
+						any_in_list = { variable = mnt_stock_bidders NOT = { this = prev } count >= 3 }
+						AND = {
+							any_in_list = { variable = mnt_stock_bidders NOT = { this = prev } count >= 2 }
 							OR = {
 								ai_personality = ai_personality:ai_expansionist
 								ai_personality = ai_personality:ai_opportunistic
@@ -4862,6 +4880,7 @@ mnt_stock_ai_monthly_investing = {
 					OR = {
 						AND = {
 							mnt_stock_market_is_bank_company = yes
+							mnt_bank_total_capital < 10000
 							OR = {
 								AND = {
 									has_variable = mnt_bank_stake_avg_rate_pct
@@ -4872,7 +4891,6 @@ mnt_stock_ai_monthly_investing = {
 						}
 						AND = {
 							NOT = { mnt_stock_market_is_bank_company = yes }
-							monthly_balance > 0
 							gold < 2500
 							OR = {
 								AND = {
@@ -4903,6 +4921,8 @@ mnt_stock_ai_monthly_investing = {
 			has_variable = mnt_stock_total_shares
 			var:mnt_stock_total_shares < 10000
 			NOT = { has_variable = mnt_stock_ai_issue_cd }
+			NOT = { has_variable = mnt_stock_issue_cd }
+			NOT = { has_variable = mnt_stock_ai_buyback_cd }
 			# Block zombie loss-makers from endlessly diluting penny shares for trivial cash so distressed M&A can clear them naturally.
 			NOT = {
 				AND = {
@@ -4938,14 +4958,22 @@ mnt_stock_ai_monthly_investing = {
 			limit = { has_variable = mnt_stock_sentiment }
 			set_local_variable = { name = mnt_stock_ai_sent value = var:mnt_stock_sentiment }
 		}
-		# Detect High-ROI + Strong-Bidder growth issuance opportunity (boosts issuance appetite & tranche size).
+		# Detect High-ROI + Strong-Bidder growth issuance opportunity (excludes self-bids & requires positive ROI + non-depressed sentiment).
 		set_local_variable = { name = mnt_stock_roi_bid_flag value = 0 }
 		if = {
 			limit = {
 				mnt_stock_current_share_price >= 2.0
+				monthly_balance > 0
+				local_var:mnt_stock_ai_sent >= 1.00
+				NOT = {
+					AND = {
+						has_variable_map = mnt_stock_bid_qty_map
+						is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = this }
+					}
+				}
 				has_variable = mnt_stock_best_bid
-				var:mnt_stock_best_bid >= { value = mnt_stock_current_share_price multiply = 0.95 }
-				any_in_list = { variable = mnt_stock_bidders count >= 1 }
+				var:mnt_stock_best_bid >= { value = mnt_stock_current_share_price multiply = 0.98 }
+				any_in_list = { variable = mnt_stock_bidders NOT = { this = prev } count >= 2 }
 			}
 			set_local_variable = { name = mnt_stock_roi_bid_flag value = 1 }
 		}
@@ -5037,7 +5065,7 @@ mnt_stock_ai_monthly_investing = {
 		}
 	}
 
-	# --- 1a2. Personality-Driven Dynamic Dividend Policy (AI independent BBCs) ---
+	# --- 1a2. Personality-Driven Dynamic Dividend Policy (AI independent BBCs without human >50% control) ---
 	every_in_global_list = {
 		variable = mnt_stock_listed_companies
 		limit = {
@@ -5046,11 +5074,24 @@ mnt_stock_ai_monthly_investing = {
 			is_subject = no
 			has_variable = mnt_stock_payout_ratio
 			NOT = { has_variable = mnt_stock_ai_payout_cd }
+			# Never override dividend policy when a human player holds >50% majority control.
+			OR = {
+				NOT = { has_variable = mnt_stock_top1_holder }
+				NOT = { has_variable = mnt_stock_top1_pct }
+				var:mnt_stock_top1_pct <= 50
+				var:mnt_stock_top1_holder = { is_ai = yes }
+			}
 		}
 		set_local_variable = { name = mnt_pol_old_payout value = var:mnt_stock_payout_ratio }
 		set_local_variable = { name = mnt_pol_new_payout value = var:mnt_stock_payout_ratio }
 		set_local_variable = { name = mnt_pol_sent value = 1.0 }
 		if = { limit = { has_variable = mnt_stock_sentiment } set_local_variable = { name = mnt_pol_sent value = var:mnt_stock_sentiment } }
+		# Evaluate banks on total capital (gold + staked vault) so auto-staking banks aren't misclassified as cash-poor.
+		set_local_variable = { name = mnt_pol_capital value = gold }
+		if = {
+			limit = { mnt_stock_market_is_bank_company = yes }
+			set_local_variable = { name = mnt_pol_capital value = mnt_bank_total_capital }
+		}
 		if = {
 			limit = {
 				OR = {
@@ -5058,13 +5099,13 @@ mnt_stock_ai_monthly_investing = {
 					ai_personality = ai_personality:ai_aggressive
 				}
 			}
-			# Growth & Aggressive houses retain earnings to compound expansion unless flush with cash.
+			# Growth & Aggressive houses retain earnings to compound expansion unless flush with capital.
 			if = {
-				limit = { gold < 2000 }
+				limit = { local_var:mnt_pol_capital < 2000 }
 				set_local_variable = { name = mnt_pol_new_payout value = 0.25 }
 			}
 			else_if = {
-				limit = { gold >= 3500 monthly_balance > 0 }
+				limit = { local_var:mnt_pol_capital >= 3500 monthly_balance > 0 }
 				set_local_variable = { name = mnt_pol_new_payout value = 0.50 }
 			}
 		}
@@ -5077,11 +5118,11 @@ mnt_stock_ai_monthly_investing = {
 			}
 			# Cautious & Friendly houses reward loyal shareholders with generous steady payouts.
 			if = {
-				limit = { gold >= 1800 monthly_balance > 0 }
+				limit = { local_var:mnt_pol_capital >= 1800 monthly_balance > 0 }
 				set_local_variable = { name = mnt_pol_new_payout value = 0.75 }
 			}
 			else_if = {
-				limit = { gold < 1000 }
+				limit = { local_var:mnt_pol_capital < 1000 }
 				set_local_variable = { name = mnt_pol_new_payout value = 0.50 }
 			}
 		}
@@ -5093,7 +5134,7 @@ mnt_stock_ai_monthly_investing = {
 				set_local_variable = { name = mnt_pol_new_payout value = 0.25 }
 			}
 			else_if = {
-				limit = { local_var:mnt_pol_sent < 0.90 gold >= 1000 }
+				limit = { local_var:mnt_pol_sent < 0.90 local_var:mnt_pol_capital >= 1000 }
 				set_local_variable = { name = mnt_pol_new_payout value = 0.75 }
 			}
 			else = {
@@ -5211,7 +5252,15 @@ mnt_stock_ai_monthly_investing = {
 					change_variable = { name = mnt_stock_total_shares subtract = local_var:mnt_stock_bb_qty }
 					change_variable = { name = mnt_stock_demand_pressure add = 0.03 }
 					mnt_stock_refresh_shareholder_pcts = yes
-					mnt_stock_recalculate_company_valuation = yes
+					set_variable = {
+						name = mnt_stock_market_cap
+						value = {
+							value = mnt_stock_current_share_price
+							multiply = { value = var:mnt_stock_total_shares min = 1 }
+							max = 2000000
+						}
+					}
+					mnt_stock_refresh_financial_sheets = yes
 					if = {
 						limit = { mnt_stock_market_debug_logging = yes }
 						set_local_variable = { name = mnt_stock_dbg_total value = var:mnt_stock_total_shares }
@@ -5585,6 +5634,7 @@ mnt_stock_ai_monthly_investing = {
 								limit = {
 									has_variable = mnt_stock_dividend_yield
 									var:mnt_stock_dividend_yield >= 0.8
+									has_variable = mnt_stock_public_float
 									var:mnt_stock_public_float < 8
 								}
 								set_local_variable = { name = mnt_stock_order_mode value = 1 }
@@ -6281,6 +6331,7 @@ mnt_stock_ai_monthly_investing = {
 									variable = mnt_stock_listed_companies
 									limit = {
 										country_exists = this
+										NOT = { this = scope:mnt_stock_ai_actor }
 										NOT = { mnt_stock_is_embargoed_pair = yes }
 										has_variable = mnt_stock_share_price
 										NOT = {
@@ -6454,6 +6505,7 @@ mnt_stock_ai_monthly_investing = {
 												AND = {
 													has_variable = mnt_stock_dividend_yield
 													var:mnt_stock_dividend_yield >= 2.5
+													has_variable = mnt_stock_public_float
 													var:mnt_stock_public_float < 10
 												}
 											}
@@ -7054,16 +7106,8 @@ mnt_stock_yearly_split_check = {
 			}
 			set_local_variable = { name = mnt_split_triggered value = 0 }
 			if = {
-				limit = { local_var:mnt_stock_split_chance = 30 }
-				random = { chance = 30 set_local_variable = { name = mnt_split_triggered value = 1 } }
-			}
-			else_if = {
 				limit = { local_var:mnt_stock_split_chance = 25 }
 				random = { chance = 25 set_local_variable = { name = mnt_split_triggered value = 1 } }
-			}
-			else_if = {
-				limit = { local_var:mnt_stock_split_chance = 20 }
-				random = { chance = 20 set_local_variable = { name = mnt_split_triggered value = 1 } }
 			}
 			else_if = {
 				limit = { local_var:mnt_stock_split_chance = 15 }
