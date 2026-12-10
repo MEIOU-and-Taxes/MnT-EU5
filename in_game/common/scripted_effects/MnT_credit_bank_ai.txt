@@ -4684,7 +4684,22 @@ mnt_bank_staking_monthly_update = {
 				is_human = no
 				NOT = { has_variable = mnt_bank_stake_manual_override }
 			}
+			if = {
+				limit = {
+					has_variable = mnt_bank_stake_ratio_cd
+					var:mnt_bank_stake_ratio_cd > 0
+				}
+				change_variable = { name = mnt_bank_stake_ratio_cd subtract = 1 }
+			}
 			set_local_variable = { name = mnt_stk_old_ratio value = var:mnt_bank_stake_ratio }
+			# Compare hysteresis against the pre-personality base tier so +/-10% personality tilts never cross hysteresis thresholds.
+			if = {
+				limit = { has_variable = mnt_bank_stake_base_ratio }
+				set_local_variable = { name = mnt_stk_old_base value = var:mnt_bank_stake_base_ratio }
+			}
+			else = {
+				set_local_variable = { name = mnt_stk_old_base value = var:mnt_bank_stake_ratio }
+			}
 			set_local_variable = {
 				name = mnt_stk_tot_cap
 				value = { value = gold add = var:mnt_bank_staked_capital min = 0 }
@@ -4709,7 +4724,7 @@ mnt_bank_staking_monthly_update = {
 						OR = {
 							local_var:mnt_stk_tot_cap < 5500
 							AND = {
-								local_var:mnt_stk_old_ratio <= 0.25
+								local_var:mnt_stk_old_base <= 0.25
 								local_var:mnt_stk_tot_cap < 5800
 							}
 						}
@@ -4729,7 +4744,7 @@ mnt_bank_staking_monthly_update = {
 						local_var:mnt_stk_b_avg_util < 0.25
 						local_var:mnt_stk_b_net_apr_per_lev < 0.001
 						AND = {
-							local_var:mnt_stk_old_ratio <= 0.35
+							local_var:mnt_stk_old_base <= 0.30
 							OR = {
 								local_var:mnt_stk_b_avg_util < 0.33
 								local_var:mnt_stk_b_net_apr_per_lev < 0.0025
@@ -4745,14 +4760,14 @@ mnt_bank_staking_monthly_update = {
 					OR = {
 						local_var:mnt_stk_loss_frac > 0.0075
 						AND = {
-							local_var:mnt_stk_old_ratio <= 0.60
+							local_var:mnt_stk_old_base <= 0.55
 							var:mnt_bank_stake_calm_months < 3
 						}
 						# Require >= 4,000g total capital (4,200g to step back up) so 75% staking leaves >= 1,000g free cash
 						# without oscillating 50% <-> 75% every month for banks between 2,000g and 4,000g.
 						local_var:mnt_stk_tot_cap < 4000
 						AND = {
-							local_var:mnt_stk_old_ratio <= 0.60
+							local_var:mnt_stk_old_base <= 0.55
 							local_var:mnt_stk_tot_cap < 4200
 						}
 					}
@@ -4768,7 +4783,7 @@ mnt_bank_staking_monthly_update = {
 						local_var:mnt_stk_b_avg_util < 0.42
 						local_var:mnt_stk_b_net_apr_per_lev < 0.0035
 						AND = {
-							local_var:mnt_stk_old_ratio <= 0.55
+							local_var:mnt_stk_old_base <= 0.55
 							OR = {
 								local_var:mnt_stk_b_avg_util < 0.50
 								local_var:mnt_stk_b_net_apr_per_lev < 0.005
@@ -4788,10 +4803,10 @@ mnt_bank_staking_monthly_update = {
 							local_var:mnt_stk_b_avg_util >= 0.55
 							local_var:mnt_stk_b_net_apr_per_lev >= 0.007
 						}
-						# Hysteresis band: stay at 90% (or 80% for cautious banks) until capital drops <= 9,500g,
-						# utilization falls < 45%, or net APR/lev falls < 0.50% so staking cannot endogenously flip 75% <-> 90%.
+						# Hysteresis band on pre-tilt base tier (0.90): stay at 90% until capital drops <= 9,500g,
+						# utilization falls < 45%, or net APR/lev falls < 0.50% so staking cannot flip 75%/85% <-> 90%.
 						AND = {
-							local_var:mnt_stk_old_ratio >= 0.80
+							local_var:mnt_stk_old_base >= 0.85
 							local_var:mnt_stk_tot_cap > 9500
 							local_var:mnt_stk_b_avg_util >= 0.45
 							local_var:mnt_stk_b_net_apr_per_lev >= 0.005
@@ -4802,6 +4817,7 @@ mnt_bank_staking_monthly_update = {
 				set_local_variable = { name = mnt_stk_ai_ratio value = 0.90 }
 				set_local_variable = { name = mnt_stk_ai_reason value = 3 }
 			}
+			set_local_variable = { name = mnt_stk_new_base value = local_var:mnt_stk_ai_ratio }
 			# Personality-driven risk appetite tilt on staking ratio (+/-10%, clamped to [25%, 90%]).
 			# Aggressive/Expansionist/Opportunistic tilt ONLY applies in calm, non-glutted months (loss_frac <= 0.005);
 			# Cautious/Defensive/Isolationist reduction stays active even during loss months (fixes inverted sign bug).
@@ -4844,10 +4860,28 @@ mnt_bank_staking_monthly_update = {
 					}
 				}
 			}
+			# Apply immediately on emergency (crisis loss, war recall, bankruptcy/run); routine rebalancing respects 6-mo cooldown
+			# so withdrawing from a thin market cannot lift utilization and bounce the ratio right back next month.
 			if = {
-				limit = { NOT = { local_var:mnt_stk_ai_ratio = local_var:mnt_stk_old_ratio } }
+				limit = {
+					NOT = { local_var:mnt_stk_ai_ratio = local_var:mnt_stk_old_ratio }
+					OR = {
+						local_var:mnt_stk_ai_reason = 1
+						AND = {
+							local_var:mnt_stk_ai_reason = 2
+							local_var:mnt_stk_ai_ratio < local_var:mnt_stk_old_ratio
+						}
+						local_var:mnt_stk_ai_reason = 4
+						is_during_bankruptcy = yes
+						has_country_modifier = mnt_bank_run_crisis
+						NOT = { has_variable = mnt_bank_stake_ratio_cd }
+						var:mnt_bank_stake_ratio_cd <= 0
+					}
+				}
 				set_variable = { name = mnt_bank_stake_ratio value = local_var:mnt_stk_ai_ratio }
+				set_variable = { name = mnt_bank_stake_base_ratio value = local_var:mnt_stk_new_base }
 				set_variable = { name = mnt_bank_stake_ratio_pct value = { value = local_var:mnt_stk_ai_ratio multiply = 100 } }
+				set_variable = { name = mnt_bank_stake_ratio_cd value = 6 }
 				if = {
 					limit = { mnt_bank_ai_debug_enabled = yes }
 					set_local_variable = { name = mnt_stk_dbg_oldp value = { value = local_var:mnt_stk_old_ratio multiply = 100 } }
