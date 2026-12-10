@@ -21,6 +21,7 @@ mnt_wealth_capital_flow_set_estate_targets = {
 		limit = { estate_type != estate_type:crown_estate }
 		save_scope_as = mnt_wealth_current_estate
 		set_local_variable = { name = mnt_wealth_estate_key value = estate_type }
+		set_local_variable = { name = mnt_wealth_current_estate_tax_base value = estate_tax_base }
 		set_local_variable = { name = mnt_wealth_savings_goal value = mnt_wealth_estate_savings_goal }
 		set_local_variable = { name = mnt_wealth_estate_savings_ceiling value = mnt_wealth_estate_savings_ceiling }
 
@@ -55,8 +56,29 @@ mnt_wealth_capital_flow_measure_estate_savings_gap = {
 }
 
 mnt_wealth_capital_flow_update_estate_seizure_demand = {
-	# Grows each month the treasury is under its goal, and decays once the treasury recovers.
+	# Leaky integrator: old seizure demand decays every cycle (monthly for players, exact 12-month closed form for AI),
+	# and any treasury shortfall adds the period's discounted demand inflow. Naturally equilibrates at 10 * (gap / goal).
 	set_local_variable = { name = mnt_wealth_seizure_demand value = mnt_wealth_get_seizure_demand }
+	set_local_variable = { name = mnt_wealth_demand_decay value = mnt_wealth_seizure_demand_decay }
+	set_local_variable = { name = mnt_wealth_demand_inflow_weight value = 1 }
+
+	if = {
+		limit = { local_var:mnt_wealth_target_capital_flow_months > 1 }
+		set_local_variable = { name = mnt_wealth_demand_decay value = mnt_wealth_seizure_demand_decay_yearly }
+		set_local_variable = {
+			name = mnt_wealth_demand_inflow_weight
+			value = {
+				value = 1
+				subtract = mnt_wealth_seizure_demand_decay_yearly
+				divide = { value = 1 subtract = mnt_wealth_seizure_demand_decay }
+			}
+		}
+	}
+
+	set_local_variable = {
+		name = mnt_wealth_seizure_demand
+		value = { value = local_var:mnt_wealth_seizure_demand multiply = local_var:mnt_wealth_demand_decay }
+	}
 
 	if = {
 		limit = { local_var:mnt_wealth_estate_gold_gap > 0 }
@@ -65,27 +87,15 @@ mnt_wealth_capital_flow_update_estate_seizure_demand = {
 			add = {
 				value = local_var:mnt_wealth_estate_gold_gap
 				divide = local_var:mnt_wealth_savings_goal
-				multiply = local_var:mnt_wealth_target_capital_flow_months
+				multiply = local_var:mnt_wealth_demand_inflow_weight
 			}
 		}
 	}
-	else = {
-		set_local_variable = { name = mnt_wealth_demand_decay value = mnt_wealth_seizure_demand_decay }
 
-		if = {
-			limit = { local_var:mnt_wealth_target_capital_flow_months > 1 }
-			set_local_variable = { name = mnt_wealth_demand_decay value = mnt_wealth_seizure_demand_decay_yearly }
-		}
-
-		set_local_variable = {
-			name = mnt_wealth_seizure_demand
-			value = { value = local_var:mnt_wealth_seizure_demand multiply = local_var:mnt_wealth_demand_decay }
-		}
-		# Snap asymptotic geometric decay tail to clean zero once below 0.01.
-		if = {
-			limit = { local_var:mnt_wealth_seizure_demand < 0.01 }
-			set_local_variable = { name = mnt_wealth_seizure_demand value = 0 }
-		}
+	# Snap asymptotic geometric decay tail to clean zero once below 0.01.
+	if = {
+		limit = { local_var:mnt_wealth_seizure_demand < 0.01 }
+		set_local_variable = { name = mnt_wealth_seizure_demand value = 0 }
 	}
 
 	add_to_variable_map = {
@@ -117,30 +127,72 @@ mnt_wealth_capital_flow_set_estate_target = {
 	if = {
 		limit = { mnt_wealth_get_national_raw_power > 0 }
 
-		# A seizure closes the gap over the refill months, faster as the seizure demand grows.
+		# A seizure closes the gap over the refill months, faster as the seizure demand grows,
+		# bounded by the estate's real positive local wealth so depleted estates cannot print unbacked gold.
 		if = {
 			limit = { local_var:mnt_wealth_estate_gold_gap > 0 }
 
-			set_local_variable = {
-				name = mnt_wealth_estate_period_total
-				value = {
-					value = local_var:mnt_wealth_estate_gold_gap
-					multiply = local_var:mnt_wealth_target_capital_flow_months
-					divide = mnt_wealth_estate_refill_months
-					multiply = { value = 1 add = local_var:mnt_wealth_seizure_demand }
-					max = local_var:mnt_wealth_estate_gold_gap
-					max = {
-						value = mnt_wealth_estate_seizure_limit_factor
-						add = local_var:mnt_wealth_seizure_demand
-						multiply = local_var:mnt_wealth_savings_goal
-						multiply = local_var:mnt_wealth_target_capital_flow_months
+			set_local_variable = { name = mnt_wealth_estate_seizable_local_wealth value = 0 }
+			every_owned_location = {
+				if = {
+					limit = {
+						has_variable_map = mnt_wealth_estate_wealth
+						is_key_in_variable_map = { name = mnt_wealth_estate_wealth target = local_var:mnt_wealth_estate_key }
 					}
-					multiply = -1
+					change_local_variable = {
+						name = mnt_wealth_estate_seizable_local_wealth
+						add = { value = "variable_map(mnt_wealth_estate_wealth|local_var:mnt_wealth_estate_key)" min = 0 }
+					}
+				}
+				if = {
+					limit = {
+						has_variable_map = mnt_wealth_invested_wealth
+						is_key_in_variable_map = { name = mnt_wealth_invested_wealth target = local_var:mnt_wealth_estate_key }
+						"variable_map(mnt_wealth_invested_wealth|local_var:mnt_wealth_estate_key)" > 0
+					}
+					change_local_variable = {
+						name = mnt_wealth_estate_seizable_local_wealth
+						add = "variable_map(mnt_wealth_invested_wealth|local_var:mnt_wealth_estate_key)"
+					}
+				}
+			}
+
+			set_local_variable = {
+				name = mnt_wealth_estate_seizure_conservation_cap
+				value = {
+					value = local_var:mnt_wealth_estate_seizable_local_wealth
+					multiply = mnt_wealth_estate_seizure_local_wealth_share
+					multiply = local_var:mnt_wealth_target_capital_flow_months
+					divide = 12
+					min = 0
+				}
+			}
+
+			if = {
+				limit = { local_var:mnt_wealth_estate_seizure_conservation_cap > 0 }
+				set_local_variable = {
+					name = mnt_wealth_estate_period_total
+					value = {
+						value = local_var:mnt_wealth_estate_gold_gap
+						multiply = local_var:mnt_wealth_target_capital_flow_months
+						divide = mnt_wealth_estate_refill_months
+						multiply = { value = 1 add = local_var:mnt_wealth_seizure_demand }
+						max = local_var:mnt_wealth_estate_gold_gap
+						max = {
+							value = mnt_wealth_estate_seizure_limit_factor
+							add = local_var:mnt_wealth_seizure_demand
+							multiply = local_var:mnt_wealth_savings_goal
+							multiply = local_var:mnt_wealth_target_capital_flow_months
+						}
+						max = local_var:mnt_wealth_estate_seizure_conservation_cap
+						min = 0
+						multiply = -1
+					}
 				}
 			}
 		}
 
-		# Investment spreads the surplus over 12 months.
+		# Investment spreads the surplus over 12 months, scaled proportionally to the estate's own economic footprint.
 		else_if = {
 			limit = { local_var:mnt_wealth_estate_gold_surplus > 0 }
 
@@ -152,6 +204,9 @@ mnt_wealth_capital_flow_set_estate_target = {
 					divide = 12
 					max = {
 						value = country_potential_tax_base
+						multiply = "estate_power(local_var:mnt_wealth_estate_key)"
+						min = local_var:mnt_wealth_current_estate_tax_base
+						min = 0
 						multiply = mnt_wealth_national_investment_limit_factor
 						multiply = local_var:mnt_wealth_target_capital_flow_months
 					}
