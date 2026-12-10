@@ -3039,6 +3039,32 @@ mnt_bank_staking_monthly_update = {
 				}
 			}
 
+			# Seed interest-rate EMA once (from prior saved rate if present, else 0.10 base) for Pass 1 multi-market allocation.
+			if = {
+				limit = { NOT = { has_variable = mnt_bank_stake_mkt_rate_ema } }
+				if = {
+					limit = { has_variable = mnt_bank_stake_mkt_rate }
+					set_variable = {
+						name = mnt_bank_stake_mkt_rate_ema
+						value = { value = var:mnt_bank_stake_mkt_rate min = 0.01 max = 0.50 }
+					}
+				}
+				else = {
+					set_variable = { name = mnt_bank_stake_mkt_rate_ema value = 0.10 }
+				}
+			}
+			# Preserve prior tick's risk rate for Pass 1 risk-aware allocation before Pass 0 zeroes current-tick risk variables.
+			if = {
+				limit = { has_variable = mnt_bank_stake_mkt_risk_rate }
+				set_variable = {
+					name = mnt_bank_stake_mkt_risk_prev
+					value = { value = var:mnt_bank_stake_mkt_risk_rate min = 0 max = 0.15 }
+				}
+			}
+			else = {
+				set_variable = { name = mnt_bank_stake_mkt_risk_prev value = 0 }
+			}
+
 			if = { limit = { has_variable_map = mnt_bank_stake_mkt_gold_map } clear_variable_map = mnt_bank_stake_mkt_gold_map }
 			if = { limit = { has_variable_map = mnt_bank_stake_mkt_credit_map } clear_variable_map = mnt_bank_stake_mkt_credit_map }
 			if = { limit = { has_variable_map = mnt_bank_stake_mkt_branches_map } clear_variable_map = mnt_bank_stake_mkt_branches_map }
@@ -3077,6 +3103,7 @@ mnt_bank_staking_monthly_update = {
 			set_variable = { name = mnt_bank_stake_mkt_r_devast value = 0 }
 			set_variable = { name = mnt_bank_stake_mkt_r_famine value = 0 }
 			set_variable = { name = mnt_bank_stake_mkt_r_plague value = 0 }
+			set_variable = { name = mnt_bank_stake_mkt_r_subprime value = 0 }
 			set_variable = { name = mnt_bank_stake_mkt_r_slump value = 0 }
 		}
 	}
@@ -3129,6 +3156,7 @@ mnt_bank_staking_monthly_update = {
 		set_variable = { name = mnt_bank_stake_loss_cat_devast value = 0 }
 		set_variable = { name = mnt_bank_stake_loss_cat_famine value = 0 }
 		set_variable = { name = mnt_bank_stake_loss_cat_plague value = 0 }
+		set_variable = { name = mnt_bank_stake_loss_cat_subprime value = 0 }
 		set_variable = { name = mnt_bank_stake_net_monthly value = 0 }
 		set_variable = { name = mnt_bank_stake_avg_rate_pct value = 0 }
 
@@ -3369,8 +3397,9 @@ mnt_bank_staking_monthly_update = {
 			set_local_variable = { name = mnt_stk_sum_gold value = 0 }
 			set_local_variable = { name = mnt_stk_sum_credit value = 0 }
 
-			# Compute EMA-damped tier x utilization allocation weight per branch market:
-			#   weight = sum(level * tier_w) * (0.25 + 0.75 * util_ema)
+			# Compute risk-aware, demand/rate/utilization-driven allocation weight per branch market:
+			#   weight = min(tw_br, 6) * max(mkt_demand, 0.5) * (0.02 + u_ema^2) * (r_ema / 0.10) * max(0.20, 1 - prev_risk * 40)
+			# Shifts staked reserves smoothly out of flooded/high-default hubs into tighter, higher-rate markets.
 			set_local_variable = { name = mnt_stk_tot_wt value = 0 }
 			every_in_list = {
 				variable = mnt_bank_stake_markets
@@ -3383,21 +3412,78 @@ mnt_bank_staking_monthly_update = {
 						value = { value = var:mnt_bank_stake_mkt_util_ema min = 0 max = 1 }
 					}
 				}
+				set_local_variable = { name = mnt_stk_m_rema value = 0.10 }
+				if = {
+					limit = { has_variable = mnt_bank_stake_mkt_rate_ema }
+					set_local_variable = {
+						name = mnt_stk_m_rema
+						value = { value = var:mnt_bank_stake_mkt_rate_ema min = 0.01 max = 0.50 }
+					}
+				}
+				set_local_variable = { name = mnt_stk_m_dem_wt value = 0.50 }
+				if = {
+					limit = { has_variable = mnt_bank_stake_mkt_demand }
+					set_local_variable = {
+						name = mnt_stk_m_dem_wt
+						value = { value = var:mnt_bank_stake_mkt_demand min = 0.50 }
+					}
+				}
+				set_local_variable = { name = mnt_stk_m_rprev value = 0 }
+				if = {
+					limit = { has_variable = mnt_bank_stake_mkt_risk_prev }
+					set_local_variable = {
+						name = mnt_stk_m_rprev
+						value = { value = var:mnt_bank_stake_mkt_risk_prev min = 0 max = 0.15 }
+					}
+				}
 				set_local_variable = { name = mnt_stk_m_tw value = 1.0 }
 				if = {
 					limit = {
 						has_local_variable_map = mnt_stk_co_tw_map
 						is_key_in_local_variable_map = { name = mnt_stk_co_tw_map target = scope:mnt_stk_mloc }
 					}
-					set_local_variable = { name = mnt_stk_m_tw value = "local_variable_map(mnt_stk_co_tw_map|scope:mnt_stk_mloc)" }
+					set_local_variable = {
+						name = mnt_stk_m_tw
+						value = {
+							value = "local_variable_map(mnt_stk_co_tw_map|scope:mnt_stk_mloc)"
+							min = 0.50
+							max = 6.0
+						}
+					}
+				}
+				set_local_variable = {
+					name = mnt_stk_m_u2
+					value = {
+						value = local_var:mnt_stk_m_uema
+						multiply = local_var:mnt_stk_m_uema
+						add = 0.02
+					}
+				}
+				set_local_variable = {
+					name = mnt_stk_m_rfac
+					value = {
+						value = local_var:mnt_stk_m_rema
+						divide = 0.10
+						min = 0.10
+					}
+				}
+				set_local_variable = {
+					name = mnt_stk_m_rpen
+					value = {
+						value = 1
+						subtract = { value = local_var:mnt_stk_m_rprev multiply = 40 }
+						min = 0.20
+						max = 1
+					}
 				}
 				set_local_variable = {
 					name = mnt_stk_m_wt
 					value = {
-						value = local_var:mnt_stk_m_uema
-						multiply = 0.75
-						add = 0.25
-						multiply = local_var:mnt_stk_m_tw
+						value = local_var:mnt_stk_m_tw
+						multiply = local_var:mnt_stk_m_dem_wt
+						multiply = local_var:mnt_stk_m_u2
+						multiply = local_var:mnt_stk_m_rfac
+						multiply = local_var:mnt_stk_m_rpen
 						min = 0.01
 					}
 				}
@@ -3716,13 +3802,14 @@ mnt_bank_staking_monthly_update = {
 		set_local_variable = { name = mnt_stk_m_vscale value = scope:mnt_stk_mloc.var:mnt_bank_stake_mkt_val_scale }
 
 		# --- Compute Market Crisis Risk Rates (#1-#4; #5 bank-run runs in mnt_bank_on_bankruptcy) ---
-		# Risk bitmask mnt_stk_r_code: +1 bankrupt, +2 siege/occ, +4 war_exh, +8 devast/loot, +16 famine, +32 plague, +64 slump.
+		# Risk bitmask mnt_stk_r_code: +1 bankrupt, +2 siege/occ, +4 war_exh, +8 devast/loot, +16 famine, +32 plague, +64 slump, +128 subprime.
 		set_local_variable = { name = mnt_stk_r_bankrupt value = 0 }
 		set_local_variable = { name = mnt_stk_r_siege value = 0 }
 		set_local_variable = { name = mnt_stk_r_war value = 0 }
 		set_local_variable = { name = mnt_stk_r_devast value = 0 }
 		set_local_variable = { name = mnt_stk_r_famine value = 0 }
 		set_local_variable = { name = mnt_stk_r_plague value = 0 }
+		set_local_variable = { name = mnt_stk_r_subprime value = 0 }
 		set_local_variable = { name = mnt_stk_r_slump value = 0 }
 		set_local_variable = { name = mnt_stk_r_code value = 0 }
 
@@ -3854,6 +3941,49 @@ mnt_bank_staking_monthly_update = {
 			}
 		}
 
+		# #4b: Reach-for-yield subprime default risk in glutted cheap-credit hubs (u < 35% AND r_M < 4.5%, up to +0.10%/mo):
+		#   r_subprime = 0.0010 * ((0.35 - u) / 0.35) * min(1.0, (0.045 - r_M) / 0.035)
+		if = {
+			limit = {
+				local_var:mnt_stk_m_util < 0.35
+				local_var:mnt_stk_m_rate < 0.045
+			}
+			set_local_variable = {
+				name = mnt_stk_rfy_u
+				value = {
+					value = 0.35
+					subtract = local_var:mnt_stk_m_util
+					divide = 0.35
+					min = 0
+					max = 1
+				}
+			}
+			set_local_variable = {
+				name = mnt_stk_rfy_r
+				value = {
+					value = 0.045
+					subtract = local_var:mnt_stk_m_rate
+					divide = 0.035
+					min = 0
+					max = 1
+				}
+			}
+			set_local_variable = {
+				name = mnt_stk_r_subprime
+				value = {
+					value = local_var:mnt_stk_rfy_u
+					multiply = local_var:mnt_stk_rfy_r
+					multiply = 0.0010
+					min = 0
+					max = 0.0010
+				}
+			}
+			if = {
+				limit = { local_var:mnt_stk_r_subprime > 0.00001 }
+				change_local_variable = { name = mnt_stk_r_code add = 128 }
+			}
+		}
+
 		set_local_variable = {
 			name = mnt_stk_r_ongoing
 			value = {
@@ -3863,6 +3993,7 @@ mnt_bank_staking_monthly_update = {
 				add = local_var:mnt_stk_r_devast
 				add = local_var:mnt_stk_r_famine
 				add = local_var:mnt_stk_r_plague
+				add = local_var:mnt_stk_r_subprime
 				min = 0
 				max = 0.0150
 			}
@@ -3912,6 +4043,23 @@ mnt_bank_staking_monthly_update = {
 			else = {
 				set_variable = { name = mnt_bank_stake_mkt_util_ema value = local_var:mnt_stk_m_util }
 			}
+			# Smooth interest-rate EMA (0.70 old + 0.30 current) alongside utilization EMA for Pass 1 allocation.
+			if = {
+				limit = { has_variable = mnt_bank_stake_mkt_rate_ema }
+				set_variable = {
+					name = mnt_bank_stake_mkt_rate_ema
+					value = {
+						value = var:mnt_bank_stake_mkt_rate_ema
+						multiply = 0.70
+						add = { value = local_var:mnt_stk_m_rate multiply = 0.30 }
+						min = 0.01
+						max = 0.50
+					}
+				}
+			}
+			else = {
+				set_variable = { name = mnt_bank_stake_mkt_rate_ema value = local_var:mnt_stk_m_rate }
+			}
 			set_variable = { name = mnt_credit_market_attraction_bonus value = local_var:mnt_stk_m_attr }
 			set_variable = { name = mnt_credit_market_attraction_pct value = local_var:mnt_stk_m_attr_pct }
 			set_variable = { name = mnt_bank_stake_mkt_risk_rate value = local_var:mnt_stk_r_total }
@@ -3929,6 +4077,7 @@ mnt_bank_staking_monthly_update = {
 					add = local_var:mnt_stk_r_devast
 					add = local_var:mnt_stk_r_famine
 					add = local_var:mnt_stk_r_plague
+					add = local_var:mnt_stk_r_subprime
 				}
 			}
 			set_local_variable = { name = mnt_stk_r_cap_scale value = 1 }
@@ -3948,6 +4097,7 @@ mnt_bank_staking_monthly_update = {
 			set_variable = { name = mnt_bank_stake_mkt_r_devast value = { value = local_var:mnt_stk_r_devast multiply = local_var:mnt_stk_r_cap_scale } }
 			set_variable = { name = mnt_bank_stake_mkt_r_famine value = { value = local_var:mnt_stk_r_famine multiply = local_var:mnt_stk_r_cap_scale } }
 			set_variable = { name = mnt_bank_stake_mkt_r_plague value = { value = local_var:mnt_stk_r_plague multiply = local_var:mnt_stk_r_cap_scale } }
+			set_variable = { name = mnt_bank_stake_mkt_r_subprime value = { value = local_var:mnt_stk_r_subprime multiply = local_var:mnt_stk_r_cap_scale } }
 			set_variable = { name = mnt_bank_stake_mkt_r_slump value = local_var:mnt_stk_r_slump }
 
 			# Compute each bank's % share of this market's total staked Credit for tooltip display.
@@ -4065,6 +4215,7 @@ mnt_bank_staking_monthly_update = {
 		set_local_variable = { name = mnt_stk_b_cat_devast value = 0 }
 		set_local_variable = { name = mnt_stk_b_cat_famine value = 0 }
 		set_local_variable = { name = mnt_stk_b_cat_plague value = 0 }
+		set_local_variable = { name = mnt_stk_b_cat_subprime value = 0 }
 		set_local_variable = { name = mnt_stk_b_util_wsum value = 0 }
 		set_local_variable = { name = mnt_stk_b_tot_br value = var:mnt_bank_stake_total_branches }
 
@@ -4090,6 +4241,11 @@ mnt_bank_staking_monthly_update = {
 				set_local_variable = { name = mnt_stk_m_r_devast value = var:mnt_bank_stake_mkt_r_devast }
 				set_local_variable = { name = mnt_stk_m_r_famine value = var:mnt_bank_stake_mkt_r_famine }
 				set_local_variable = { name = mnt_stk_m_r_plague value = var:mnt_bank_stake_mkt_r_plague }
+				set_local_variable = { name = mnt_stk_m_r_subprime value = 0 }
+				if = {
+					limit = { has_variable = mnt_bank_stake_mkt_r_subprime }
+					set_local_variable = { name = mnt_stk_m_r_subprime value = var:mnt_bank_stake_mkt_r_subprime }
+				}
 
 				scope:mnt_stk_bank = {
 					set_local_variable = { name = mnt_stk_bm_br value = "variable_map(mnt_bank_stake_co_branches_map|scope:mnt_stk_mloc)" }
@@ -4101,17 +4257,15 @@ mnt_bank_staking_monthly_update = {
 						limit = { has_variable = mnt_bank_stake_leverage }
 						set_local_variable = { name = mnt_stk_b_lev value = var:mnt_bank_stake_leverage }
 					}
-					# Leveraged Net Interest Margin (0.28 * leverage) + Soft Utilization Curve + 14% Prudential APR Cap:
-					#   eff_util = (1.5 * util) / (util + 0.5)   (eliminates quadratic util^2 collapse while preserving 0 at u=0)
-					#   eff_rate = max(r_M, 0.03)                (3% bill-discounting / FX clearing floor in liquid hubs)
+					# Leveraged Net Interest Margin (0.28 * leverage) + Linear Utilization + 14% Prudential APR Cap:
+					#   eff_util = util                          (linear: no low-utilization subsidy in glutted hubs)
+					#   eff_rate = max(r_M, 0.01)                (1% floor matching market rate lower bound)
 					#   apr      = min(0.14, eff_rate * eff_util * 0.28 * leverage)  (full uncapped leverage stays on Credit supply!)
 					#   yearly_yield = staked_gold * apr
 					set_local_variable = {
 						name = mnt_stk_eff_util
 						value = {
 							value = local_var:mnt_stk_m_util
-							multiply = 1.5
-							divide = { value = local_var:mnt_stk_m_util add = 0.5 }
 							min = 0
 							max = 1
 						}
@@ -4120,7 +4274,7 @@ mnt_bank_staking_monthly_update = {
 						name = mnt_stk_eff_rate
 						value = {
 							value = local_var:mnt_stk_m_rate
-							min = 0.03
+							min = 0.01
 						}
 					}
 					set_local_variable = {
@@ -4266,6 +4420,7 @@ mnt_bank_staking_monthly_update = {
 					change_local_variable = { name = mnt_stk_b_cat_devast add = { value = local_var:mnt_stk_bm_gold multiply = local_var:mnt_stk_m_r_devast multiply = local_var:mnt_stk_ong_util_mult min = 0 } }
 					change_local_variable = { name = mnt_stk_b_cat_famine add = { value = local_var:mnt_stk_bm_gold multiply = local_var:mnt_stk_m_r_famine multiply = local_var:mnt_stk_ong_util_mult min = 0 } }
 					change_local_variable = { name = mnt_stk_b_cat_plague add = { value = local_var:mnt_stk_bm_gold multiply = local_var:mnt_stk_m_r_plague multiply = local_var:mnt_stk_ong_util_mult min = 0 } }
+					change_local_variable = { name = mnt_stk_b_cat_subprime add = { value = local_var:mnt_stk_bm_gold multiply = local_var:mnt_stk_m_r_subprime multiply = local_var:mnt_stk_ong_util_mult multiply = local_var:mnt_stk_lev_risk min = 0 } }
 					change_local_variable = {
 						name = mnt_stk_b_util_wsum
 						add = { value = local_var:mnt_stk_bm_gold multiply = local_var:mnt_stk_m_util }
@@ -4450,6 +4605,7 @@ mnt_bank_staking_monthly_update = {
 		set_variable = { name = mnt_bank_stake_loss_cat_devast value = local_var:mnt_stk_b_cat_devast }
 		set_variable = { name = mnt_bank_stake_loss_cat_famine value = local_var:mnt_stk_b_cat_famine }
 		set_variable = { name = mnt_bank_stake_loss_cat_plague value = local_var:mnt_stk_b_cat_plague }
+		set_variable = { name = mnt_bank_stake_loss_cat_subprime value = local_var:mnt_stk_b_cat_subprime }
 		set_variable = { name = mnt_bank_stake_net_monthly value = { value = local_var:mnt_stk_b_tot_yield subtract = local_var:mnt_stk_b_disp_loss } }
 		set_variable = {
 			name = mnt_bank_stake_avg_rate_pct
@@ -4483,10 +4639,18 @@ mnt_bank_staking_monthly_update = {
 			change_variable = { name = mnt_bank_stake_calm_months add = 1 }
 		}
 
-		# Weighted average Credit utilization across this bank's deployed vault.
+		# Weighted average Credit utilization & leverage-normalized annualized net return across this bank's deployed vault.
+		# Dividing net APR by leverage keeps thresholds scale-invariant across Age 1 (0.70x) through Age 6 (4.0x+).
 		set_local_variable = { name = mnt_stk_b_avg_util value = 0 }
+		set_local_variable = { name = mnt_stk_b_net_apr value = 0 }
+		set_local_variable = { name = mnt_stk_b_net_apr_per_lev value = 0 }
 		if = {
 			limit = { local_var:mnt_stk_v_bef > 1 }
+			set_local_variable = { name = mnt_stk_p3_lev value = 0.70 }
+			if = {
+				limit = { has_variable = mnt_bank_stake_leverage }
+				set_local_variable = { name = mnt_stk_p3_lev value = { value = var:mnt_bank_stake_leverage min = 0.50 } }
+			}
 			set_local_variable = {
 				name = mnt_stk_b_avg_util
 				value = {
@@ -4494,6 +4658,22 @@ mnt_bank_staking_monthly_update = {
 					divide = local_var:mnt_stk_v_bef
 					min = 0
 					max = 1
+				}
+			}
+			set_local_variable = {
+				name = mnt_stk_b_net_apr
+				value = {
+					value = local_var:mnt_stk_b_tot_yield
+					subtract = local_var:mnt_stk_b_disp_loss
+					multiply = 12
+					divide = local_var:mnt_stk_v_bef
+				}
+			}
+			set_local_variable = {
+				name = mnt_stk_b_net_apr_per_lev
+				value = {
+					value = local_var:mnt_stk_b_net_apr
+					divide = local_var:mnt_stk_p3_lev
 				}
 			}
 		}
@@ -4542,6 +4722,25 @@ mnt_bank_staking_monthly_update = {
 				set_local_variable = { name = mnt_stk_ai_reason value = 4 }
 			}
 			else_if = {
+				# Deep glut or net capital erosion: unwind vault to 25% (retaining 75% liquid gold for sovereign/company loans & shares).
+				limit = {
+					local_var:mnt_stk_v_bef > 1
+					OR = {
+						local_var:mnt_stk_b_avg_util < 0.25
+						local_var:mnt_stk_b_net_apr_per_lev < 0.001
+						AND = {
+							local_var:mnt_stk_old_ratio <= 0.35
+							OR = {
+								local_var:mnt_stk_b_avg_util < 0.33
+								local_var:mnt_stk_b_net_apr_per_lev < 0.0025
+							}
+						}
+					}
+				}
+				set_local_variable = { name = mnt_stk_ai_ratio value = 0.25 }
+				set_local_variable = { name = mnt_stk_ai_reason value = 5 }
+			}
+			else_if = {
 				limit = {
 					OR = {
 						local_var:mnt_stk_loss_frac > 0.0075
@@ -4562,19 +4761,40 @@ mnt_bank_staking_monthly_update = {
 				set_local_variable = { name = mnt_stk_ai_reason value = 2 }
 			}
 			else_if = {
+				# Moderate glut or weak net yield: hold 50% liquid gold for loans, branches, and equity investments.
+				limit = {
+					local_var:mnt_stk_v_bef > 1
+					OR = {
+						local_var:mnt_stk_b_avg_util < 0.42
+						local_var:mnt_stk_b_net_apr_per_lev < 0.0035
+						AND = {
+							local_var:mnt_stk_old_ratio <= 0.55
+							OR = {
+								local_var:mnt_stk_b_avg_util < 0.50
+								local_var:mnt_stk_b_net_apr_per_lev < 0.005
+							}
+						}
+					}
+				}
+				set_local_variable = { name = mnt_stk_ai_ratio value = 0.50 }
+				set_local_variable = { name = mnt_stk_ai_reason value = 6 }
+			}
+			else_if = {
 				limit = {
 					var:mnt_bank_stake_calm_months >= 12
 					OR = {
 						AND = {
 							local_var:mnt_stk_tot_cap > 10500
 							local_var:mnt_stk_b_avg_util >= 0.55
+							local_var:mnt_stk_b_net_apr_per_lev >= 0.007
 						}
-						# Hysteresis band: stay at 90% (or 80% for cautious banks) until capital drops <= 9,500g or utilization falls < 40%
-						# so staking extra credit cannot endogenously flip 75% <-> 90% every month.
+						# Hysteresis band: stay at 90% (or 80% for cautious banks) until capital drops <= 9,500g,
+						# utilization falls < 45%, or net APR/lev falls < 0.50% so staking cannot endogenously flip 75% <-> 90%.
 						AND = {
 							local_var:mnt_stk_old_ratio >= 0.80
 							local_var:mnt_stk_tot_cap > 9500
-							local_var:mnt_stk_b_avg_util >= 0.40
+							local_var:mnt_stk_b_avg_util >= 0.45
+							local_var:mnt_stk_b_net_apr_per_lev >= 0.005
 						}
 					}
 				}
@@ -4583,7 +4803,7 @@ mnt_bank_staking_monthly_update = {
 				set_local_variable = { name = mnt_stk_ai_reason value = 3 }
 			}
 			# Personality-driven risk appetite tilt on staking ratio (+/-10%, clamped to [25%, 90%]).
-			# Aggressive/Expansionist/Opportunistic tilt ONLY applies in calm months (loss_frac <= 0.005);
+			# Aggressive/Expansionist/Opportunistic tilt ONLY applies in calm, non-glutted months (loss_frac <= 0.005);
 			# Cautious/Defensive/Isolationist reduction stays active even during loss months (fixes inverted sign bug).
 			if = {
 				limit = {
@@ -4595,6 +4815,8 @@ mnt_bank_staking_monthly_update = {
 					limit = {
 						local_var:mnt_stk_loss_frac <= 0.005
 						local_var:mnt_stk_ai_reason != 2
+						local_var:mnt_stk_ai_reason != 5
+						local_var:mnt_stk_ai_reason != 6
 						has_variable = mnt_bank_stake_calm_months
 						var:mnt_bank_stake_calm_months >= 3
 						OR = {
