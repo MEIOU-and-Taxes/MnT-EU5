@@ -17,6 +17,7 @@ Source: `game/in_game/common/cabinet_actions/*.txt` (field reference in `readme.
 - `years`, `months`, `days` give a build-up time. Modifiers scale with the part of the time done.
 - `location_modifier`, `province_modifier`, `country_modifier` apply only while the action runs.
 - `forbid_for_automation = yes` stops the vanilla cabinet automation from using the action (example: `change_societal_values`).
+- To disable a vanilla action with `REPLACE`/`TRY_REPLACE`, set `potential` and `allow` to `always = no`, but keep every `select_trigger` block. The cabinet action scorer still runs for the disabled action. If the override drops the `select_trigger` blocks, the target count no longer matches and the engine logs `Important assertion failed: (Params.GetTargetSize() == Candidate._pAction->GetInteractionTargetChooser().GetSize())` once per process, on day 1. The check is in the cabinet action scorer at `0x147f47460` (1.4.9). MnT fixed this for `integrate_province` and `integrate_area` in commit a4fb6da5.
 
 ### Per action (files)
 
@@ -174,11 +175,11 @@ Related: [Estate spending (engine, 1.4.9)](#estate-spending-engine-149), [Estate
 Keywords: estate power, relative power, tax base, tax weight, estate gold, privileges, AI, complacency
 Related: [Estate spending (engine, 1.4.9)](#estate-spending-engine-149), [Estate buildings](#estate-buildings), [Estate shares in a location](#estate-shares-in-a-location), [Estates](#estates), [Unrest (exe trace, 1.4.9, 2026-11-28)](#unrest-exe-trace-149-2026-11-28), [pop_types power_per_pop Takes Only a Number](pops.md#pop_types-power_per_pop-takes-only-a-number)
 
-- `local_estate_power` uses `power_per_pop` (political weight). Tax shares use `tax_per_pop`. They are different numbers.
-- `local_relative_estate_power(estate_type:X)` is the estate's share of local power. It leaves out the crown, so the other estates sum to 1.
-- `estate_tax_base` is gold after control loss. `tax_weight` x pops is a weight before control. Neither stands in for the other.
-- A location's estates are always a subset of its country's estates.
-- `add_gold_to_estate` takes its value as written: positive credits, negative debits. (A 1.2 bug that inverted it is fixed.)
-- Estate privileges take an undocumented `ai_weight`. A negative value stops the AI from granting the privilege; it never makes the AI revoke one.
-- `every_estate` > `every_building_owned_by_estate` gives the buildings an estate owns.
-- Complacency is a 0 to 100 engine value (`add_complacency`, `set_complacency`, `complacency_percentage`).
+- `local_estate_power` uses each estate's `power_per_pop` (political weight), but tax shares use `tax_per_pop`. These are different numbers: vanilla nobles have 25 and 100, clergy 10 and 25, burghers 2 and 20, peasants 0.025 and 1. So tax shares cannot be derived from estate power.
+- `local_relative_estate_power(estate_type:X)` is the estate's share of local power. It leaves out the crown, so the other estates sum to 1. Use it directly as the share; summing and dividing by the total does nothing.
+- `estate_tax_base` is the gold an estate earns after control loss. `tax_weight` x pops is a weight before control, with no control factor. To compare the gold estates actually earn, use `estate_tax_base`. To rebuild the engine's income split before control, use `tax_weight` x pops. Neither stands in for the other.
+- A country can have estates that a location lacks, but a location never has an estate its country lacks. A location's estates are always a subset of its country's estates.
+- `add_gold_to_estate` takes its value as written: a positive value credits the estate, and a negative value debits it *(user)* (2026-07-10). A 1.2 bug inverted it, but that bug is fixed. So an old `multiply = -1` workaround now flips the flow: in one mod, wages meant for estates were taken from them.
+- Estate privileges take an undocumented `ai_weight`, a script value that vanilla `dhimmi_estate.txt` uses *(user)*. A negative value stops the AI from granting the privilege, but it never makes the AI revoke one it already has. For revocation, use the AI-only modifier `revoke_privileges_importance_modifier`.
+- `every_estate` > `every_building_owned_by_estate` gives the buildings an estate owns. The engine tracks estate ownership itself, so a mod needs no map of its own for it.
+- Complacency is a 0 to 100 engine value (`add_complacency`, `set_complacency`). `complacency_percentage` reads it as a fraction: vanilla `decline_of_empire` starts at `complacency_percentage >= 0.75`.

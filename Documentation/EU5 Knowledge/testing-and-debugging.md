@@ -176,71 +176,79 @@ Logging every location every month is fine for the engine. One line per owned lo
 Keywords: logging, debug_log, error_log, log text, data functions in logs, probes
 Related: [Local Variables](script/language.md#local-variables), [Variables and Scopes](script/language.md#variables-and-scopes), [Rules That Fail Silently](script/language.md#rules-that-fail-silently), [Texticons](script/localization.md#texticons), [Localization](script/localization.md#localization), [More Localization Facts](script/localization.md#more-localization-facts), [Script Logging](#script-logging), [Reading error.log](#reading-errorlog)
 
-- In `debug_log` and `error_log` text, only `SCOPE.*` data functions work reliably; `[This.GetName]`, `[ROOT.GetTag]` and `[scope:x.GetTag]` fail. `error_log` also accepts `THIS`, `ROOT` and `PREV` promotion; `debug_log` does not resolve saved or temporary scopes or `SCOPE.GetCountry`.
-- Read a local variable with `[SCOPE.GetLocalVariable('name').GetValue|fmt]`. `SCOPE` is a literal keyword, and it works in any scope. `GetVariable` (non-local) does not work in `error_log`.
-- For a location, promote first: `[THIS.GetLocation.GetTag]` prints the key. `GetId` and `GetKey` print the numeric id (the 1-based position in `definitions.txt`).
-- Log text goes through the loc parser. A colon splits it ("Data error in loc string").
-- `debug.log` does not rotate, writes in batches, and also gets every `error_log` line. Reread before you decide nothing printed.
-- A probe `if = { limit = { X } } debug_log = "..."` closes the `if` before the log, so it always prints. Put the log inside, and run a negative control.
+- Log text in `debug_log` and `error_log` sees `THIS`, `SCOPE` and `PREV` as plain scope objects, not as a location or a country. So a typed function called on them directly, such as `[This.GetName]`, `[This.GetTag]` or `[ROOT.GetTag]`, logs a data error or prints nothing. Saved scopes such as `[scope:winner.GetTag]` fail the same way. Use `SCOPE.*` functions such as `[SCOPE.GetLocalVariable('x').GetValue|0]`, or promote the scope with a typed getter first, such as `[THIS.GetLocation.GetNameWithNoTooltip]`. To log another object, enter its scope first and log from there.
+- `error_log` also accepts promotion from `ROOT` and `PREV`, for example `[ROOT.GetCountry.GetNameWithNoTooltip]` and `[PREV.GetGoods.GetNameWithNoTooltip]`, and `[GetCurrentYear]` works with no scope prefix. In `debug_log`, saved and temporary scopes and `SCOPE.GetCountry` do not resolve.
+- Log text cannot follow scope links or read plain variables, so a number reaches the log only through a local variable. Copy the value first with `set_local_variable = { name = log_val value = owner.var:some_var }`, then print it with `[SCOPE.GetLocalVariable('log_val').GetValue|fmt]`. Write `SCOPE` literally; it works in any scope. The non-local read `GetVariable` does not work in `error_log`.
+- For a location, promote the scope first. `[THIS.GetLocation.GetTag]` prints the script key, such as `stockholm`, so use it to identify the location. `[THIS.GetLocation.GetId]` and `[THIS.GetLocation.GetKey]` both print the numeric id instead (Stockholm = 1). The id is the 1-based position of the location in vanilla `in_game/map_data/definitions.txt`, counted through the leaf lists in file order (verified 2026-09-13). Without the `.GetLocation` step, location functions fail: `[THIS.GetNameWithNoTooltip]` failed, and terrain reads printed blank.
+- Log text goes through the localization parser, which treats `:` as a separator. So a colon in the string, as in `"FOO:BAR:[GetName]"`, splits it, and the game logs "Data error in loc string". Separate fields with `|` or spaces instead.
+- `debug.log` does not rotate, and the game copies every `error_log` line into it as well. `error.log` rotates under heavy output and loses lines, so write test data with `debug_log` and read it from `debug.log`. The game writes `debug.log` in batches, so a new line can lag; read the file again before you decide that nothing printed. On long runs, copy the data lines out every few seconds and empty `debug.log` once it passes about 256 MB.
+- A test written `if = { limit = { X } } debug_log = "..."` closes the `if` before the `debug_log`, so the line prints whether X is true or not. Write `if = { limit = { X } debug_log = "..." }` instead. Before you trust the result, run a negative control: a case that must print nothing.
 
 ## Reading error.log
 
 Keywords: error.log, errors, noise, vanilla errors, line numbers, warnings
 Related: [Script Logging](#script-logging), [Logging From Script](#logging-from-script)
 
-- A "Script system error" line points roughly at the line after the last executed effect, not at the failing trigger, which can be many lines away. The reported line is often blank.
-- Noise you can ignore: "Load Save Errors Detected ... Failed to read key reference" (every run, new games too), `levy_setup.cpp:154` ("not a valid definition to copy from"), `jomini_eventmanager.cpp:136` (event ID 0), `pdx_persistent_reader.cpp:289`, "Arena AudioArena size is too small", "Missing Icon for Modifier", and in observer games four "untyped trigger ... Country (---)" lines each time a location window opens.
-- Console effects add errors that real script does not show (extra map and "variable not set" errors).
-- To silence "set but never used" warnings for variables that only the GUI reads, put an event that never fires in the mod. In it, multiply each variable by 1 to count as a read, set it to count as a write, and compare a flag with `local_var:x = flag:y`.
+- A "Script system error" line points roughly at the line after the last effect that ran, not at the failing trigger. The failing code can be dozens of lines away, even in a later `limit`, and the reported line is often blank. Execution paths differ between runs, so one file can report different lines in different runs. To find the real site, list every place that uses the link or target in the error, such as every `province =` read. Then rule them out by their guards.
+- Reading a scope link on a scope that lacks it logs three lines together. They are "Event target link 'X' returned an unset scope", "Invalid X from scope" and "Invalid left side during comparison 'X'". A common case is `province` on a sea or wasteland neighbor inside `any_neighbor_location` or `every_neighbor_location`. Guard the read with `exists = <link>` before the comparison. Triggers in a `limit` stop at the first false one, in written order, so a guard placed earlier protects the reads after it.
+- Some error.log lines are noise that says nothing about your mod. A vanilla run with no mods (1.2.0) logs three of them. `levy_setup.cpp:154` ("'X' is not a valid definition to copy from") comes once per vanilla levy unit. `jomini_eventmanager.cpp:136` says "'0' is not a valid event ID, can't be <= 0". `pdx_persistent_reader.cpp:289` ("Failed to read key reference") comes in blocks of about 40 lines. "Arena AudioArena size is too small" also appears in runs without the mod under test, and it did not cause a crash. "Missing Icon for Modifier" only means that a modifier type has no icon entry.
+- "Load Save Errors Detected ... Failed to read key reference" (`gamestate.cpp`) is a vanilla bug. It fires on every run, new games included, whatever mod build is deployed. It sometimes names mod content in its key list; that still does not make it a mod error.
+- In observer games, error.log gets four lines of `Script system error! untyped trigger [ Scoped object of type 'country' is not valid (Country 'Country' (---)) ] Script location: <unknown>:0` each time a location window opens. Unmodded observer games log the same count, and a game played as a country logs none (tested 2026-12-03). So the vanilla GUI evaluates something on the missing player country. If the line appears in a played game, it is new and worth tracing.
+- Effects run from the console log errors that the same script does not log in normal play (1.4.0-beta, 2026-10-01). Examples are extra map errors and "variable not set" errors. To test map behavior, put the script in a hidden event and fire that event from the console, instead of running the effect inline.
+- The engine checks variable names statically. It warns "set but never used" or "used but never set" when script has no matching read or write. Reads from the GUI or the console do not count, so a variable that only the GUI reads gets the warning. To silence these warnings, keep one event in the mod that never fires. In it, multiply each variable by 1 to count as a read, and set it to count as a write. Compare a flag with `local_var:x = flag:y`, and use `save_scope_as` for scopes that the GUI saves. A name that only the GUI or the console reads needs both a set and a `has_*_variable` read in that event.
 
 ## Hot Reload
 
 Keywords: hot reload, crash, hang, deploy while running, relaunch
 Related: [Clausewitz/Jomini GUI Layout Reference](gui/layout.md#clausewitzjomini-gui-layout-reference), [GUI Layout](gui/layout.md#gui-layout), [More Layout Facts (EU5)](gui/layout.md#more-layout-facts-eu5), [More Data Binding Facts](gui/data-binding.md#more-data-binding-facts), [Headless Runs](#headless-runs), [Launching](#launching), [Console](#console)
 
-- The game hot reloads changed files in the deployed mod folder by itself. Forcing a reload (console `reload gui` or `reload loc`) is never needed and can crash the game, especially during loading.
-- Safe to hot reload: GUI, loc (existing files), effects, scripted triggers.
-- Quit, deploy and relaunch for: script values (rewriting one, even with identical bytes, hangs the game), new or removed database entries (static and auto modifiers, scripted GUIs), data binding macros, building types and ages (crash), on_actions (do not reload, and one reload crashed), resolutions, new loc files, new scripted widget entries, and setup data.
-- Reload order within one deploy is not guaranteed. A caller that reloads before a new scripted trigger it uses logs "Unknown trigger type" and drops the call, and an empty `enabled` or `is_shown` then counts as true. A map mode that reloaded before its new script value misparsed and crashed the game.
-- Deleting a file the game has loaded hangs the game, and the game never reloads a file it saw deleted. A folder wipe removes files; a hot reload replaces a changed file in place.
+- The game hot reloads a changed file in the deployed mod folder by itself. A forced reload with the console commands `reload gui` or `reload loc` is never needed, and it can crash the game. On 2026-10-15 the two commands caused an access violation. A forced reload while the game was still loading crashed it too. Edits made directly in the deployed mod folder reload most reliably *(user)*; copy them back to the source mod afterwards.
+- Every file copied into the deployed mod makes the game reload and re-validate all script. The game freezes while it reads hundreds of files. Each reload shows in error.log as a new "set but never used" pass. So copy all changed files in one batch, and wait for the reload to finish. Do not copy or send commands again in a retry loop.
+- These hot reload safely: GUI panel files, localization in existing files, scripted effects and scripted triggers.
+- Some changes hang the game during a hot reload, so quit, deploy and relaunch for them. Rewriting any `script_values` file hangs the game within seconds, even with identical bytes, and two cores stay busy for minutes (2026-11-27). New or removed database entries, such as static modifiers, auto modifiers, scripted GUIs and bureaucracy types, hang it the same way (2026-10-08). One such deploy logged 8,757 "Adding trigger after PostInitAndValidate" lines and then nothing (2026-11-25).
+- Other changes crash the game a few seconds after their reload, so quit, deploy and relaunch for them too. Data binding macros crashed it with an access violation in a worker thread, 3 to 5 s after the reload (2026-11-29). Building types and ages crashed it after 8 s (2026-12-05). An on_action file crashed it 3 s after its reload, once time ran (2026-10-15). A shared GUI type file, `gui/shared/cards.gui`, crashed it about 7 s later (2026-10-16).
+- Some changes do not take effect until a relaunch. On_action edits do not hot reload (2026-09-27). A changed resolution file keeps its old version (2026-11-01). A changed top-level window file, `international_organizations_view.gui`, left every view of that window blank (2026-10-16). New localization files, new scripted widget entries and setup data also need a relaunch.
+- During a reload, a script value cannot read a value defined later in its own file. The game logs "Cannot read [x] as a script value". Define helper values above the values that use them.
+- The game reloads the files of one deploy in no fixed order, and a caller never reloads again by itself. So when a new scripted trigger arrives together with its callers, a caller can reload first, log "Unknown trigger type", and drop the call. An empty `enabled` or `is_shown` then counts as true: in one mod every icon showed as selectable, and ineligible actions became clickable (2026-09-22). After such a deploy, check error.log for "Unknown trigger type" or "Unknown effect type" in the same second. If it is there, save each caller again so it reloads, and confirm the error does not repeat. In one case a map mode reloaded before its new script value, misparsed, and crashed the game (2026-10-03). Script values need a relaunch anyway, so relaunch for that change.
+- Deleting a file that the game has loaded hangs the game at once. Deleting a static modifier, an auto modifier, a script value and a scripted GUI did this (2026-10-08). The game also never reloads a file that it saw deleted, even after the file comes back. A copy that wipes the deployed folder deletes every file under it, and one such wipe crashed a running game (2026-09-22). A hot reload, in contrast, replaces a changed file in place. So update deployed files in place, and delete them only with the game closed.
 
 ## Console
 
 Keywords: console, commands, effect command, game speed
 Related: [Headless Runs](#headless-runs), [Launching](#launching), [Hot Reload](#hot-reload)
 
-- Give one `effect` with all statements inside. Several pasted `effect` lines run as one command and fail ("Unknown effect effect"). Other pasted blocks also run as one command and do nothing.
-- `effect <script>` needs no wrapper. Target a fixed country with `c:TAG`.
-- `tick_day N` sometimes advances about 2N hours. Check the date.
-- The fastest game speed is 5 in 1.4 (it was 7 in 1.3).
+- The console reads a paste as one command, whatever its line breaks, and it has no length limit. So several pasted `effect` lines run as one command and fail with "Unknown effect effect". Other pasted blocks, such as several console commands, also run as one command and silently do nothing. Put all statements inside one `effect`, and enter other commands one at a time.
+- `effect <script>` needs no wrapper block. To act on a fixed country, open it with `c:TAG = { ... }`.
+- `tick_day N` sometimes advances about 2N hours instead of N days (2026-09-28). Check the date after it.
+- The fastest game speed is 5 in 1.4. In 1.3 it was 7.
 
 ## Launching
 
 Keywords: launch, launch flags, load save, Steam, DLC, debug_mode
 Related: [Script Value Breakdown Rows Only See the Script Scope](script/language.md#script-value-breakdown-rows-only-see-the-script-scope), [More Data Binding Facts](gui/data-binding.md#more-data-binding-facts), [Headless Runs](#headless-runs), [Console](#console), [Hot Reload](#hot-reload), [Saves](#saves), [Setup Files](systems/map-and-setup.md#setup-files), [Multiplayer "Mismatching Mods"](#multiplayer-mismatching-mods)
 
-- `eu5.exe -debug_mode -nosounds -loadsave=<save name without .eu5>` loads a save at once. It opens on the save's last country.
-- Since 1.4.1, `-play=TAG` starts as that country, paused, with no lobby.
-- A launch outside Steam cannot verify Steam DLC and turns those DLC off in every playset in `playsets.json`. `steam.exe -applaunch 3450310 <args>` starts it through Steam.
-- A leftover `crashhelper.exe` blocks the next Steam launch.
-- The Account Linking dialog can need 3 to 5 clicks on No.
-- The "missing key" 0.00 rows in script value tooltips appear only with `-debug_mode`: one per undescribed math step inside a `desc` block.
-- Defines are not stored in saves, so a define A/B test can branch from one save.
+- `eu5.exe -debug_mode -nosounds -loadsave=<save name without .eu5>`, started from the game's `binaries` folder, loads a save at once (2026-09-29). The game opens on the save's last played country, which is France in observer saves. Run the console command `observe` and pause before a test.
+- Since 1.4.1, `-play=TAG` starts the game directly as that country, paused, with no lobby (2026-10-14). A launch script that waits for the lobby before it switches to observer mode therefore waits forever.
+- A launch outside Steam cannot initialize Steam, so the game cannot verify Steam DLC such as Sacred Sites and Fate of the Phoenix. It then sets `"isEnabled": false` for that DLC in every playset in `playsets.json`. Start the game through Steam with `steam.exe -applaunch 3450310 <args>` to keep the DLC on. Do not edit `playsets.json` by hand.
+- A leftover `crashhelper.exe` process blocks the next Steam launch. Close it first.
+- The Account Linking dialog after launch can need 3 to 5 clicks on No before it closes (2026-10-17). While it shows, script commands sent to the game wait and time out, so dismiss it first.
+- The "missing key" rows with 0.00 in script value tooltips, for example on building max level, come only from `-debug_mode`. The exe adds them only when that flag is set (1.4.9, 2026-11-23). It adds one row for each undescribed math step inside a `desc` block, when the step runs while the block total is not zero. The first step in a block makes no row. Players never see these rows, so they are not a mod bug. Check in a game without `-debug_mode` before you change any script for them.
+- Defines are not stored in saves. So a test that compares two define values can start both runs from one save.
 
 ## Saves
 
 Keywords: save files, save parsing, location ids
 Related: [Setup Files](systems/map-and-setup.md#setup-files), [Multiplayer "Mismatching Mods"](#multiplayer-mismatching-mods), [Launching](#launching)
 
-- A value of exactly 0 is saved with no `identity=` line. Other values are fixed point x100000 in `identity=`; negatives are 64-bit two's complement.
-- Location ids in a save are 1-based indexes into the metadata `locations={...}` list.
+- A variable or map value of exactly 0 is saved as `data={ type=value }` or `value={ type=value }`, with no `identity=` line. Other values are fixed point, multiplied by 100000, in `identity=`; negatives are 64-bit two's complement. So a save parser that keeps only entries with an `identity=` line drops every zero value. One such parser dropped every location with a value of 0 and reported 2523 gaps that did not exist (2026-10-07). Read a value block with no `identity=` as 0, and keep its key.
+- Location ids in a save are 1-based indexes into the metadata `locations={...}` list. The top-level section is `locations={` with a nested `\tlocations={`, and country entries sit at indent 0 inside `countries={`.
 
 ## Multiplayer "Mismatching Mods"
 
 Keywords: multiplayer, checksum, mismatching mods, join, host, lobby
 Related: [Saves](#saves), [Setup Files](systems/map-and-setup.md#setup-files), [Launching](#launching)
 
-- The mods checksum is built by a scan that starts when a game loads and takes about 10 s. Until a first game is loaded, the checksum is empty.
-- The host saves its checksum when it clicks "Open For Multiplayer". The joiner computes its own at Join. If one side has scanned and the other has not, the join fails with "mismatching mods".
-- Fix: the joiner loads any game, waits for the map plus about 10 s, returns to the menu and joins. The host opens the lobby 15 s or more after its map appears.
-- The DLC checksum ignores ownership and playset state.
+- The game builds the mods checksum with a scan that starts when a game loads and takes about 10 s. Until a first game has loaded, the checksum is empty.
+- The host saves its checksum when it clicks "Open For Multiplayer", and the joiner computes its own when it clicks Join. So if one side has finished its scan and the other has not, the checksums differ and the join fails with "mismatching mods".
+- To avoid this, the joiner loads any game, waits for the map plus about 10 s, returns to the menu and then joins. The host opens the lobby at least 15 s after its map appears.
+- The DLC checksum does not depend on which DLC a player owns or which DLC the playset enables.
