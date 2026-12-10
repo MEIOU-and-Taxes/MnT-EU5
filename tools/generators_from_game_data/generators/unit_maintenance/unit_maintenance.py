@@ -444,7 +444,11 @@ def demand_files(base, the_plan):
         others = [f"\t{key} = {value}" for key, _, value in (entry[0] if entry else [])
                   if key not in base["goods"] and isinstance(value, str)]
         if not others:
-            army = any(unit["demand"] == name and unit["army"] for unit in the_plan["units"].values())
+            used_units = [unit for unit in the_plan["units"].values() if unit["demand"] == name]
+            if used_units:
+                army = any(unit["army"] for unit in used_units)
+            else:
+                army = not any(tok in name for tok in ("ship", "galley", "transport", "canoe", "boat", "cakradonya"))
             others = [f"\tcategory = {'regiment_maintenance' if army else 'ship_maintenance'}"]
         prefix = "REPLACE:" if entry else ""
         written.append(f"{prefix}{name} = {{\n" + "".join(f"\t{good} = {value}\n" for good, value in values.items())
