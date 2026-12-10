@@ -811,14 +811,38 @@ mnt_wealth_plan_pick_estate_building = {
 	# The estate plans only a building whose required budget fits within its spendable share of
 	# (current wealth + mnt_wealth_estate_building_plan_income_months of non-negative net income), matching the
 	# start gate (drifted_wealth * mnt_wealth_estate_building_budget_share >= required_budget).
+	set_local_variable = { name = mnt_wealth_plan_saving_for_better value = 0 }
+	set_local_variable = { name = mnt_wealth_plan_estate_net_income value = mnt_wealth_get_estate_monthly_net_income }
 	set_local_variable = {
 		name = mnt_wealth_plan_affordable_budget
 		value = {
-			value = { value = mnt_wealth_get_estate_monthly_net_income min = 0 }
+			value = { value = local_var:mnt_wealth_plan_estate_net_income min = 0 }
 			multiply = mnt_wealth_estate_building_plan_income_months
 			add = local_var:mnt_wealth_drifted_wealth
 			multiply = mnt_wealth_estate_building_budget_share
 		}
+	}
+	# Upper budget cap within which a budget-rejected legal candidate can trigger a 1-year save-wait instead of
+	# falling back to weak filler buildings. Bounded by actual income saving over mnt_wealth_plan_save_wait_income_months
+	# (and capped at mnt_wealth_plan_save_wait_budget_multiple * affordable_budget) so low-income estates cannot loop.
+	if = {
+		limit = { local_var:mnt_wealth_plan_estate_net_income > 0 }
+		set_local_variable = {
+			name = mnt_wealth_plan_save_budget_cap
+			value = {
+				value = local_var:mnt_wealth_plan_estate_net_income
+				multiply = mnt_wealth_plan_save_wait_income_months
+				add = local_var:mnt_wealth_drifted_wealth
+				multiply = mnt_wealth_estate_building_budget_share
+				max = {
+					value = local_var:mnt_wealth_plan_affordable_budget
+					multiply = mnt_wealth_plan_save_wait_budget_multiple
+				}
+			}
+		}
+	}
+	else = {
+		set_local_variable = { name = mnt_wealth_plan_save_budget_cap value = local_var:mnt_wealth_plan_affordable_budget }
 	}
 	# The estate compares base prices when it picks, so it does not compute the full price for every building type.
 	# Divide by 0.67 (the construction-goods price floor) so cheap-material markets do not prune affordable buildings
@@ -827,6 +851,15 @@ mnt_wealth_plan_pick_estate_building = {
 		name = mnt_wealth_plan_affordable_base_price
 		value = {
 			value = local_var:mnt_wealth_plan_affordable_budget
+			divide = 0.67
+		}
+	}
+	# For RGOs, allow candidates up to the income-bounded save-wait cap into the weight map so an estate sitting at
+	# 50-99g budget sees its location's 100g+ RGO and can save for it instead of spending cash on 50g filler.
+	set_local_variable = {
+		name = mnt_wealth_plan_rgo_save_base_price
+		value = {
+			value = local_var:mnt_wealth_plan_save_budget_cap
 			divide = 0.67
 		}
 	}
@@ -852,7 +885,7 @@ mnt_wealth_plan_pick_estate_building = {
 					owner = { modifier:$ESTATE$_estate_allowed_to_build_rgo = yes }
 					OR = {
 						NOT = { has_global_variable = mnt_wealth_plan_all_rgo_lowest_base_price }
-						local_var:mnt_wealth_plan_affordable_base_price >= global_var:mnt_wealth_plan_all_rgo_lowest_base_price
+						local_var:mnt_wealth_plan_rgo_save_base_price >= global_var:mnt_wealth_plan_all_rgo_lowest_base_price
 					}
 				}
 			}
@@ -1133,6 +1166,7 @@ mnt_wealth_plan_cache_location_industries = {
 	# those buildings makes at a profit.
 	clear_local_variable_map = mnt_wealth_plan_industry_levels
 	clear_local_variable_map = mnt_wealth_plan_industry_profitable
+	clear_local_variable_map = mnt_wealth_plan_industry_best_profit_per_level
 	set_local_variable = { name = mnt_wealth_plan_industries_counted value = yes }
 	mnt_wealth_plan_cache_town_right_goods = yes
 	every_buildings_in_location = {
@@ -1161,19 +1195,51 @@ mnt_wealth_plan_cache_location_industries = {
 			key = local_var:mnt_wealth_plan_industry_good
 			value = local_var:mnt_wealth_plan_industry_good_levels
 		}
-		# One profitable building is enough for the good, so the profit of later buildings is not read.
+		# Track profitability and best profit per level per output good so industry pick weights scale with actual margin.
+		set_local_variable = { name = mnt_wealth_plan_industry_profit value = building_potential_profit }
 		if = {
-			limit = {
-				NAND = {
-					has_local_variable_map = mnt_wealth_plan_industry_profitable
-					is_key_in_local_variable_map = { name = mnt_wealth_plan_industry_profitable target = local_var:mnt_wealth_plan_industry_good }
+			limit = { local_var:mnt_wealth_plan_industry_profit > 0 }
+			if = {
+				limit = {
+					NAND = {
+						has_local_variable_map = mnt_wealth_plan_industry_profitable
+						is_key_in_local_variable_map = { name = mnt_wealth_plan_industry_profitable target = local_var:mnt_wealth_plan_industry_good }
+					}
 				}
-				building_potential_profit > 0
+				add_to_local_variable_map = {
+					name = mnt_wealth_plan_industry_profitable
+					key = local_var:mnt_wealth_plan_industry_good
+					value = local_var:mnt_wealth_plan_industry_good
+				}
 			}
-			add_to_local_variable_map = {
-				name = mnt_wealth_plan_industry_profitable
-				key = local_var:mnt_wealth_plan_industry_good
-				value = local_var:mnt_wealth_plan_industry_good
+			set_local_variable = {
+				name = mnt_wealth_plan_industry_ppl
+				value = { value = local_var:mnt_wealth_plan_industry_profit divide = building_level }
+			}
+			if = {
+				limit = {
+					has_local_variable_map = mnt_wealth_plan_industry_best_profit_per_level
+					is_key_in_local_variable_map = { name = mnt_wealth_plan_industry_best_profit_per_level target = local_var:mnt_wealth_plan_industry_good }
+				}
+				set_local_variable = {
+					name = mnt_wealth_plan_industry_prev_best_ppl
+					value = "local_variable_map(mnt_wealth_plan_industry_best_profit_per_level|local_var:mnt_wealth_plan_industry_good)"
+				}
+				if = {
+					limit = { local_var:mnt_wealth_plan_industry_ppl > local_var:mnt_wealth_plan_industry_prev_best_ppl }
+					add_to_local_variable_map = {
+						name = mnt_wealth_plan_industry_best_profit_per_level
+						key = local_var:mnt_wealth_plan_industry_good
+						value = local_var:mnt_wealth_plan_industry_ppl
+					}
+				}
+			}
+			else = {
+				add_to_local_variable_map = {
+					name = mnt_wealth_plan_industry_best_profit_per_level
+					key = local_var:mnt_wealth_plan_industry_good
+					value = local_var:mnt_wealth_plan_industry_ppl
+				}
 			}
 		}
 	}
@@ -1291,7 +1357,7 @@ mnt_wealth_plan_add_building_weights = {
 			every_in_list = {
 				variable = mnt_wealth_plan_rgo_building_candidates
 				limit = {
-					building_base_cost_in_gold <= local_var:mnt_wealth_plan_affordable_base_price
+					building_base_cost_in_gold <= local_var:mnt_wealth_plan_rgo_save_base_price
 					mnt_wealth_plan_has_free_workers = yes
 				}
 				mnt_wealth_plan_add_building_weight = yes
@@ -1391,8 +1457,15 @@ mnt_wealth_plan_choose_building = {
 	# building in this cache, the budget or the free workers can be too low for it. The free levels check is the most
 	# expensive one, so a building that passes it is not checked again in this cache. A building that fails leaves the
 	# weights, and the estate chooses again. Budget and free workers only fall, so it cannot pass later in this cache.
+	# If a legal, open-level high-value candidate is rejected only on budget (and fits within the save-wait cap with
+	# positive income), weaker filler candidates (< mnt_wealth_plan_save_wait_weight_ratio of its weight) are skipped
+	# so the estate saves for 1 year instead of spending its wealth on low-margin rural clutter.
 	set_local_variable = { name = mnt_wealth_plan_choose_again value = 1 }
 	set_local_variable = { name = mnt_wealth_plan_budget_rejects value = 0 }
+	set_local_variable = { name = mnt_wealth_plan_best_rejected_weight value = 0 }
+	set_local_variable = { name = mnt_wealth_plan_save_wait_min_weight value = 0 }
+	set_local_variable = { name = mnt_wealth_plan_best_rejected_req value = 0 }
+	set_local_variable = { name = mnt_wealth_plan_saving_for_better value = 0 }
 	while = {
 		limit = { local_var:mnt_wealth_plan_choose_again = 1 }
 		set_local_variable = { name = mnt_wealth_plan_choose_again value = 0 }
@@ -1400,10 +1473,13 @@ mnt_wealth_plan_choose_building = {
 			variable = mnt_wealth_plan_building_weights
 			weight = { base = 1 modifier = { factor = "local_variable_map(mnt_wealth_plan_building_weights|this)" } }
 			save_temporary_scope_as = mnt_wealth_building_candidate
+			set_local_variable = {
+				name = mnt_wealth_plan_cand_weight
+				value = "local_variable_map(mnt_wealth_plan_building_weights|this)"
+			}
 			if = {
 				limit = {
 					OR = {
-						building_base_cost_in_gold > local_var:mnt_wealth_plan_affordable_base_price
 						NOT = { mnt_wealth_plan_has_free_workers = yes }
 						# Re-verify owner legality once on the chosen winner in case tech/laws changed since caching.
 						scope:mnt_wealth_planning_location.owner = {
@@ -1427,23 +1503,56 @@ mnt_wealth_plan_choose_building = {
 				}
 				set_local_variable = { name = mnt_wealth_plan_choose_again value = 1 }
 			}
-			else_if = {
-				# Reject level-scaled / market-priced buildings out of reach here so the loop picks an affordable
-				# alternative instead of sleeping 3-7 years, capped at 8 budget retries to bound worst-case tick cost.
-				limit = {
-					scope:mnt_wealth_planning_location = {
-						mnt_wealth_estate_building_required_budget > local_var:mnt_wealth_plan_affordable_budget
+			else = {
+				# Evaluate exact required budget once after legality/cap passes (avoids false rejection on negative cost
+				# modifiers and avoids double-evaluating mnt_wealth_estate_building_required_budget).
+				scope:mnt_wealth_planning_location = {
+					set_local_variable = { name = mnt_wealth_plan_cand_req_budget value = mnt_wealth_estate_building_required_budget }
+				}
+				if = {
+					# Reject level-scaled / market-priced buildings out of reach here so the loop picks an affordable
+					# alternative instead of sleeping 3-7 years, capped at 8 budget retries to bound worst-case tick cost.
+					# Remember the highest-weight legal candidate within the income-bounded save-wait cap so weak filler cannot drain cash.
+					limit = { local_var:mnt_wealth_plan_cand_req_budget > local_var:mnt_wealth_plan_affordable_budget }
+					mnt_wealth_dbg_count = { NAME = budget_rejects VALUE = 1 }
+					if = {
+						limit = {
+							local_var:mnt_wealth_plan_estate_net_income > 0
+							local_var:mnt_wealth_plan_cand_weight > local_var:mnt_wealth_plan_best_rejected_weight
+							local_var:mnt_wealth_plan_cand_req_budget <= local_var:mnt_wealth_plan_save_budget_cap
+						}
+						set_local_variable = { name = mnt_wealth_plan_best_rejected_weight value = local_var:mnt_wealth_plan_cand_weight }
+						set_local_variable = {
+							name = mnt_wealth_plan_save_wait_min_weight
+							value = { value = local_var:mnt_wealth_plan_best_rejected_weight multiply = mnt_wealth_plan_save_wait_weight_ratio }
+						}
+						set_local_variable = { name = mnt_wealth_plan_best_rejected_req value = local_var:mnt_wealth_plan_cand_req_budget }
+						save_temporary_scope_as = mnt_wealth_plan_best_rejected_bt
+					}
+					change_local_variable = { name = mnt_wealth_plan_budget_rejects add = 1 }
+					if = {
+						limit = { local_var:mnt_wealth_plan_budget_rejects < 8 }
+						set_local_variable = { name = mnt_wealth_plan_choose_again value = 1 }
 					}
 				}
-				change_local_variable = { name = mnt_wealth_plan_budget_rejects add = 1 }
-				if = {
-					limit = { local_var:mnt_wealth_plan_budget_rejects < 8 }
-					set_local_variable = { name = mnt_wealth_plan_choose_again value = 1 }
+				else_if = {
+					# Do not blow cash on weak filler when a much stronger legal candidate is saveable within the save cap.
+					limit = {
+						local_var:mnt_wealth_plan_best_rejected_weight > 0
+						local_var:mnt_wealth_plan_cand_weight < local_var:mnt_wealth_plan_save_wait_min_weight
+					}
+					mnt_wealth_dbg_count = { NAME = filler_blocked VALUE = 1 }
+					scope:mnt_wealth_planning_location = { mnt_wealth_dbg_sample_filler_block = yes }
+					change_local_variable = { name = mnt_wealth_plan_budget_rejects add = 1 }
+					if = {
+						limit = { local_var:mnt_wealth_plan_budget_rejects < 8 }
+						set_local_variable = { name = mnt_wealth_plan_choose_again value = 1 }
+					}
 				}
-			}
-			else = {
-				add_to_local_variable_map = { name = mnt_wealth_plan_free_level_checked_buildings key = this value = yes }
-				mnt_wealth_plan_keep_chosen_building = yes
+				else = {
+					add_to_local_variable_map = { name = mnt_wealth_plan_free_level_checked_buildings key = this value = yes }
+					mnt_wealth_plan_keep_chosen_building = yes
+				}
 			}
 		}
 		# The map does not change while the random key iterates it.
@@ -1451,6 +1560,16 @@ mnt_wealth_plan_choose_building = {
 			limit = { local_var:mnt_wealth_plan_choose_again = 1 }
 			remove_from_local_variable_map = { name = mnt_wealth_plan_building_weights key = scope:mnt_wealth_building_candidate }
 		}
+	}
+	if = {
+		limit = {
+			local_var:mnt_wealth_plan_source = 0
+			local_var:mnt_wealth_plan_best_rejected_weight > 0
+			NOT = { has_local_variable = mnt_wealth_plan_started_this_cache }
+		}
+		set_local_variable = { name = mnt_wealth_plan_saving_for_better value = 1 }
+		mnt_wealth_dbg_count = { NAME = save_waits VALUE = 1 }
+		mnt_wealth_dbg_sample_save_wait = yes
 	}
 }
 
@@ -1466,13 +1585,23 @@ mnt_wealth_plan_keep_chosen_building = {
 
 mnt_wealth_plan_wait_without_plan = {
 	# An estate without a plan waits mnt_wealth_estate_building_no_plan_years before it picks again. An estate that
+	# deferred weak filler to save for a stronger candidate within 2x budget waits only 1 year. An estate that
 	# started a building in this cache does not wait: it lacks a plan only because starting the building spent its budget.
 	if = {
 		limit = {
 			local_var:mnt_wealth_plan_source = 0
 			NOT = { has_local_variable = mnt_wealth_plan_started_this_cache }
 		}
-		add_to_variable_map = { name = mnt_wealth_building_plan_wait key = local_var:mnt_wealth_estate_key value = yes years = mnt_wealth_estate_building_no_plan_years }
+		if = {
+			limit = {
+				has_local_variable = mnt_wealth_plan_saving_for_better
+				local_var:mnt_wealth_plan_saving_for_better = 1
+			}
+			add_to_variable_map = { name = mnt_wealth_building_plan_wait key = local_var:mnt_wealth_estate_key value = yes years = 1 }
+		}
+		else = {
+			add_to_variable_map = { name = mnt_wealth_building_plan_wait key = local_var:mnt_wealth_estate_key value = yes years = mnt_wealth_estate_building_no_plan_years }
+		}
 		set_local_variable = { name = mnt_wealth_cache_has_wait_map value = 1 }
 	}
 }
