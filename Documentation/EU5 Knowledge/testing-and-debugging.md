@@ -133,6 +133,12 @@ Doc claim, with a fix that is NOT applied. The mod change needs the user's appro
 - With the fix, the doc expects 0 `jomini_scriptvalue.cpp:1965` lines once the game reaches 1338.
 - Verify `trigger_event_silently` with `pdx-syntax` before use.
 
+### Linux / Proton without Steam or a display (exe 1.4.10, verified 2026-12-09)
+
+- `eu5.exe` ships a compiled-in null graphics backend (`CGfxNullMasterContext` selected in `contextowner.cpp` when `HasGraphics()` at `0x140c90c30` sees `-nographics`), a null audio engine (`HasSound()` at `0x140c90e60` on `-nosounds`), and does not import `SteamAPI_RestartAppIfNecessary`.
+- On Linux, invoke Proton's `files/bin/wine` directly with `unset DISPLAY WAYLAND_DISPLAY`, `WINEFSYNC=1`, and `WINEDEBUG=-all` to run pure simulation with 0 VRAM, no display server, and no Steam client.
+- Verified flags for parallel isolated A/B runs: `-nographics -nosounds -nopopup -skip_checksum -force_text_save -loadsavehandsoff="start_save.eu5" -timed_handsoff=1200 -handsoff_save_at_dates="1625.01.01|1650.01.01|1675.01.01|1700.01.01" -userdir="Z:/path/to/run/userdir"`, each with its own Wine prefix (`WINEPREFIX`) and `userdir` (tested 1.4.10, 2026-12-09 to 2026-12-11).
+
 ## Script Logging
 
 Keywords: logging, debug_log, error_log, debug.log, format codes
@@ -183,6 +189,7 @@ Related: [Local Variables](script/language.md#local-variables), [Variables and S
 - Log text goes through the localization parser, which treats `:` as a separator. So a colon in the string, as in `"FOO:BAR:[GetName]"`, splits it, and the game logs "Data error in loc string". Separate fields with `|` or spaces instead.
 - `debug.log` does not rotate, and the game copies every `error_log` line into it as well. `error.log` rotates under heavy output and loses lines, so write test data with `debug_log` and read it from `debug.log`. The game writes `debug.log` in batches, so a new line can lag; read the file again before you decide that nothing printed. On long runs, copy the data lines out every few seconds and empty `debug.log` once it passes about 256 MB.
 - A test written `if = { limit = { X } } debug_log = "..."` closes the `if` before the `debug_log`, so the line prints whether X is true or not. Write `if = { limit = { X } debug_log = "..." }` instead. Before you trust the result, run a negative control: a case that must print nothing.
+- Placing `debug_log` inside an event `option = { }` block leaks the log text into the option's visible UI tooltip; keep `debug_log` in `immediate`, `after`, or outside option blocks (tested 1.4.10, 2026-12-10).
 
 ## Reading error.log
 
@@ -234,6 +241,7 @@ Related: [Script Value Breakdown Rows Only See the Script Scope](script/language
 - The Account Linking dialog after launch can need 3 to 5 clicks on No before it closes (2026-10-17). While it shows, script commands sent to the game wait and time out, so dismiss it first.
 - The "missing key" rows with 0.00 in script value tooltips, for example on building max level, come only from `-debug_mode`. The exe adds them only when that flag is set (1.4.9, 2026-11-23). It adds one row for each undescribed math step inside a `desc` block, when the step runs while the block total is not zero. The first step in a block makes no row. Players never see these rows, so they are not a mod bug. Check in a game without `-debug_mode` before you change any script for them.
 - Defines are not stored in saves. So a test that compares two define values can start both runs from one save.
+- Two mod folders under `mod/` sharing the same `"id"` in `.metadata/metadata.json` collide in the in-game mod list (seen 1.4.10, 2026-12-05).
 
 ## Saves
 
@@ -242,6 +250,7 @@ Related: [Setup Files](systems/map-and-setup.md#setup-files), [Multiplayer "Mism
 
 - A variable or map value of exactly 0 is saved as `data={ type=value }` or `value={ type=value }`, with no `identity=` line. Other values are fixed point, multiplied by 100000, in `identity=`; negatives are 64-bit two's complement. So a save parser that keeps only entries with an `identity=` line drops every zero value. One such parser dropped every location with a value of 0 and reported 2523 gaps that did not exist (2026-10-07). Read a value block with no `identity=` as 0, and keep its key.
 - Location ids in a save are 1-based indexes into the metadata `locations={...}` list. The top-level section is `locations={` with a nested `\tlocations={`, and country entries sit at indent 0 inside `countries={`.
+- In `-force_text_save` text saves, top-level sections terminate at `\n}\n[a-z][a-z0-9_]*={`; inside `locations={`, `population={` is a nested block (not a scalar float); inside `building_manager={`, `missing={ demand=... }` with no `good=val` lines inside indicates zero missing inputs (verified 1.4.10, 2026-12-10).
 
 ## Multiplayer "Mismatching Mods"
 

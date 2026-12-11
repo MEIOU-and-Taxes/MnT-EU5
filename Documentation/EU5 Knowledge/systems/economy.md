@@ -158,6 +158,8 @@ Related: [Token Notes](../script/language.md#token-notes), [When Modifiers Take 
 - `construct_estate_building` makes the estate pay, but it does not make the building estate-owned. A building is an estate building only when its type is an estate building type. An estate-funded building of another type has no estate owner and no `estate_type`, so an `on_built` check for `estate_type` never fires. To know which builds an estate funded, record that in your own script when the build starts.
 - Setup placements that fail `location_potential` at bookmark start are removed with `initialize_from_bookmark.cpp:398 "invalid building"`. The building type field `allow_wrong_startup = yes` keeps them, but it does not cover rank flags.
 - A building's rank flag can be `setup_only` as well as yes or no (vanilla cathedral: `town = setup_only`). The building may exist at that rank from setup, but nobody can build a new one there. This also silences `building_manager.cpp:66 "cannot be built in X but one exists"`, which `allow_wrong_startup` does not.
+- `can_build_building = building_type:X` evaluates `country_potential` first, so pre-checking buildability before setting a country variable gated in `country_potential` always returns false (tested 1.4.10, 2026-12-11).
+- Foreign buildings (`is_foreign = yes`) gated via `allow = { owner ?= { ... } }` instead of `stronger_power_projection = yes` emit a benign startup warning at `building_type.cpp:2677`; construction still works normally (tested 1.4.10, 2026-12-10).
 
 ## Production Methods
 

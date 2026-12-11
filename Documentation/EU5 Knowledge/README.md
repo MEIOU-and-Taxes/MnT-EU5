@@ -17,6 +17,7 @@ Notes on how Europa Universalis V works for modders: the script language, the GU
 | `gui/data-binding.md` | Data functions, variable maps in the GUI, datamodels |
 | `systems/economy.md` | Markets, trade, buildings, production methods, prices, demand |
 | `systems/pops.md` | Pop caps, growth, promotion, migration, demand |
+| `systems/diseases.md` | Disease engine wiring, mortality/spread scopes, dead modifiers, retiring vanilla diseases |
 | `systems/government-and-estates.md` | Cabinet actions, control, estates, unrest |
 | `systems/countries-and-diplomacy.md` | Country formation, civil wars, hordes, international organizations |
 | `systems/military.md` | Unit stats, military strength |
