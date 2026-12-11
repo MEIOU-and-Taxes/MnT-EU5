@@ -118,6 +118,7 @@ mnt_stock_set_holding = {
 	if = {
 		limit = { has_local_variable = mnt_stock_defer_inv_refresh }
 		set_variable = { name = mnt_stock_shareholders_dirty value = 1 }
+		scope:mnt_stock_investor = { set_variable = { name = mnt_stock_inv_dirty value = 1 } }
 	}
 	else = {
 		mnt_stock_sort_shareholders_and_pie = yes
@@ -195,6 +196,7 @@ mnt_stock_set_burgher_holding = {
 	if = {
 		limit = { has_local_variable = mnt_stock_defer_inv_refresh }
 		set_variable = { name = mnt_stock_shareholders_dirty value = 1 }
+		scope:mnt_stock_investor = { set_variable = { name = mnt_stock_inv_dirty value = 1 } }
 	}
 	else = {
 		mnt_stock_sort_shareholders_and_pie = yes
@@ -368,6 +370,7 @@ mnt_stock_refresh_shareholder_pcts = {
 								}
 								add_to_variable_list = { name = mnt_stock_portfolio target = scope:mnt_stock_company }
 							}
+							set_variable = { name = mnt_stock_inv_dirty value = 1 }
 						}
 						set_variable = { name = mnt_stock_founding_overlord value = scope:mnt_stock_inh_ovl }
 						if = {
@@ -723,6 +726,7 @@ mnt_stock_sort_shareholders_and_pie = {
 								}
 								add_to_variable_list = { name = mnt_stock_portfolio target = scope:mnt_stock_pie_co }
 							}
+							set_variable = { name = mnt_stock_inv_dirty value = 1 }
 						}
 						set_variable = { name = mnt_stock_founding_overlord value = scope:mnt_sh_inh_ovl }
 						if = {
@@ -1869,12 +1873,18 @@ mnt_stock_recalculate_company_valuation = {
 		name = mnt_stock_tax_inc
 		value = { value = monthly_income_trade_and_tax subtract = local_var:mnt_stock_trade_inc min = 0 }
 	}
+	# Perf Pack 11: Compute loan interest income AND loans receivable in one merged every_lent_loan pass.
 	set_local_variable = { name = mnt_stock_loan_inc value = 0 }
+	set_local_variable = { name = mnt_stock_loans_receivable value = 0 }
 	every_lent_loan = {
-		limit = { remaining_debt > 0 loan_amount > 0 loan_interest > 0 }
-		change_local_variable = {
-			name = mnt_stock_loan_inc
-			add = { value = loan_amount multiply = loan_interest divide = 12 min = 0 }
+		limit = { remaining_debt > 0 }
+		change_local_variable = { name = mnt_stock_loans_receivable add = remaining_debt }
+		if = {
+			limit = { loan_amount > 0 loan_interest > 0 }
+			change_local_variable = {
+				name = mnt_stock_loan_inc
+				add = { value = loan_amount multiply = loan_interest divide = 12 min = 0 }
+			}
 		}
 	}
 	set_local_variable = { name = mnt_stock_loan_exp value = 0 }
@@ -2055,25 +2065,48 @@ mnt_stock_recalculate_company_valuation = {
 		}
 	}
 
-	# Count ALL owned building levels and their real construction book value (foreign branches + owned domestic buildings).
+	# Perf Pack 11: Cache foreign-building book value & count; rescan on init, quarterly repatriation/build/buyout (mnt_stock_bldg_nav_dirty), or cache miss (3x fewer world building scans/yr).
 	save_temporary_scope_as = mnt_nav_company
 	set_local_variable = { name = mnt_stock_building_count value = 0 }
 	set_local_variable = { name = mnt_stock_building_asset_value value = 0 }
-	every_owned_foreign_building = {
+	if = {
 		limit = {
-			building_level > 0
-			NOT = { building_type = building_type:mnt_company_factory_remittance }
-		}
-		change_local_variable = { name = mnt_stock_building_count add = building_level }
-		change_local_variable = {
-			name = mnt_stock_building_asset_value
-			add = {
-				value = building_type.building_base_cost_in_gold
-				min = 40
-				max = 1000
-				multiply = building_level
+			OR = {
+				has_local_variable = mnt_stock_is_init_val
+				has_variable = mnt_stock_bldg_nav_dirty
+				is_during_bankruptcy = yes
+				NOT = { has_variable = mnt_stock_fprod_bldg_val_cached }
+				NOT = { has_variable = mnt_stock_fprod_bldg_cnt_cached }
+				AND = {
+					OR = { current_month = 1 current_month = 4 current_month = 7 current_month = 10 }
+					NOT = { mnt_stock_market_is_commercial_company = yes }
+					NOT = { has_reform = government_reform:banking_country }
+				}
 			}
 		}
+		if = { limit = { has_variable = mnt_stock_bldg_nav_dirty } remove_variable = mnt_stock_bldg_nav_dirty }
+		every_owned_foreign_building = {
+			limit = {
+				building_level > 0
+				NOT = { building_type = building_type:mnt_company_factory_remittance }
+			}
+			change_local_variable = { name = mnt_stock_building_count add = building_level }
+			change_local_variable = {
+				name = mnt_stock_building_asset_value
+				add = {
+					value = building_type.building_base_cost_in_gold
+					min = 40
+					max = 1000
+					multiply = building_level
+				}
+			}
+		}
+		set_variable = { name = mnt_stock_fprod_bldg_cnt_cached value = local_var:mnt_stock_building_count }
+		set_variable = { name = mnt_stock_fprod_bldg_val_cached value = local_var:mnt_stock_building_asset_value }
+	}
+	else = {
+		set_local_variable = { name = mnt_stock_building_count value = var:mnt_stock_fprod_bldg_cnt_cached }
+		set_local_variable = { name = mnt_stock_building_asset_value value = var:mnt_stock_fprod_bldg_val_cached }
 	}
 	# O(1) Domestic/Colonial Book Value (NO monthly every_owned_location -> every_buildings_in_location loop!):
 	# Weights real economic output (country_tax_base * 30) over raw tile count (+ num_locations * 10)
@@ -2229,12 +2262,7 @@ mnt_stock_recalculate_company_valuation = {
 	set_variable = { name = mnt_stock_colonial_locs_cached value = local_var:mnt_stock_colonial_locs_tmp }
 	set_variable = { name = mnt_stock_domestic_wealth_memo_cached value = { value = local_var:mnt_stock_est_gold_memo add = local_var:mnt_stock_loc_wealth_memo min = 0 } }
 
-	# Count active sovereign loans lent out (performing loan book receivable).
-	set_local_variable = { name = mnt_stock_loans_receivable value = 0 }
-	every_lent_loan = {
-		limit = { remaining_debt > 0 }
-		change_local_variable = { name = mnt_stock_loans_receivable add = remaining_debt }
-	}
+	# Active sovereign loans receivable already summed in the merged every_lent_loan pass above.
 	set_variable = { name = mnt_stock_loans_receivable_cached value = local_var:mnt_stock_loans_receivable }
 
 	# Count locked bank treasury staking vault (Option B separate capital bucket, always part of NAV).
@@ -3013,6 +3041,25 @@ mnt_stock_init_company = {
 		}
 	}
 
+	if = {
+		limit = { NOT = { has_variable = mnt_custom_named } }
+		if = {
+			limit = { has_reform = government_reform:banking_country }
+			mnt_assign_historical_bank_name = yes
+		}
+		else_if = {
+			limit = {
+				OR = {
+					has_reform = government_reform:mnt_international_trading_company
+					has_reform = government_reform:mnt_chartered_monopoly_company
+				}
+			}
+			mnt_assign_historical_company_name = yes
+		}
+		else = {
+			set_variable = { name = mnt_custom_named value = 1 }
+		}
+	}
 	set_local_variable = { name = mnt_stock_is_init_val value = 1 }
 	mnt_stock_recalculate_company_valuation = yes
 	remove_local_variable = mnt_stock_is_init_val
@@ -3681,11 +3728,13 @@ mnt_stock_distribute_buyout_proceeds = {
 			variable = mnt_stock_shareholders
 			limit = { country_exists = this }
 			remove_list_variable = { name = mnt_stock_portfolio target = scope:mnt_stock_buyout_co }
+			set_variable = { name = mnt_stock_inv_dirty value = 1 }
 		}
 		every_in_list = {
 			variable = mnt_stock_burgher_holders
 			limit = { country_exists = this }
 			remove_list_variable = { name = mnt_stock_burgher_portfolio target = scope:mnt_stock_buyout_co }
+			set_variable = { name = mnt_stock_inv_dirty value = 1 }
 		}
 		clear_variable_list = mnt_stock_shareholders
 		clear_variable_list = mnt_stock_burgher_holders
@@ -6917,6 +6966,9 @@ mnt_stock_ai_monthly_investing = {
 							every_in_global_list = {
 								variable = mnt_stock_listed_companies
 								limit = {
+									country_exists = this
+									has_variable = mnt_stock_is_listed
+									var:mnt_stock_is_listed = 1
 									NOT = { this = scope:mnt_stock_ai_actor }
 									var:mnt_stock_share_price <= local_var:mnt_bbc_max_price
 									scope:mnt_stock_ai_actor = { within_diplomatic_range = prev }
@@ -7431,6 +7483,9 @@ mnt_stock_ai_monthly_investing = {
 							every_in_global_list = {
 								variable = mnt_stock_listed_companies
 								limit = {
+									country_exists = this
+									has_variable = mnt_stock_is_listed
+									var:mnt_stock_is_listed = 1
 									NOT = { this = scope:mnt_stock_ai_actor }
 									var:mnt_stock_share_price <= local_var:mnt_algo_a_max_price
 									scope:mnt_stock_ai_actor = { within_diplomatic_range = prev }
@@ -7613,6 +7668,9 @@ mnt_stock_ai_monthly_investing = {
 							every_in_global_list = {
 								variable = mnt_stock_listed_companies
 								limit = {
+									country_exists = this
+									has_variable = mnt_stock_is_listed
+									var:mnt_stock_is_listed = 1
 									NOT = { this = scope:mnt_stock_ai_actor }
 									var:mnt_stock_share_price <= local_var:mnt_algo_b_max_price
 									scope:mnt_stock_ai_actor = { within_diplomatic_range = prev }
@@ -8183,6 +8241,9 @@ mnt_stock_ai_monthly_investing = {
 								every_in_global_list = {
 									variable = mnt_stock_listed_companies
 									limit = {
+										country_exists = this
+										has_variable = mnt_stock_is_listed
+										var:mnt_stock_is_listed = 1
 										NOT = { this = scope:mnt_stock_ai_actor }
 										var:mnt_stock_share_price <= local_var:mnt_sw_max_price
 										scope:mnt_stock_ai_actor = { within_diplomatic_range = prev }
@@ -9028,7 +9089,14 @@ mnt_stock_yearly_split_check = {
 	}
 }
 
+# Compatibility wrapper (runs both monthly phases back-to-back if invoked manually).
 mnt_stock_world_monthly_update = {
+	mnt_stock_world_monthly_valuation_phase = yes
+	mnt_stock_world_monthly_trading_phase = yes
+}
+
+# Perf Pack 11 Phase A (Day 4): Discovery, pruning, bank staking, valuation, price history, and dividends.
+mnt_stock_world_monthly_valuation_phase = {
 	if = {
 		limit = { mnt_stock_market_debug_logging = yes }
 		debug_log = "MNT-Stock [GetCurrentYear] MONTHLY-TICK-START"
@@ -9043,37 +9111,40 @@ mnt_stock_world_monthly_update = {
 		mnt_stock_init_company = yes
 	}
 
-	# 1b. One-time historical naming & AI personality migration for existing dynamic banks / companies.
-	every_in_global_list = {
-		variable = mnt_stock_all_companies
-		limit = {
-			country_exists = this
-			country_type = building
-			NOT = { has_variable = mnt_bbc_personality_set }
-		}
-		mnt_bbc_assign_ai_personality = yes
-	}
-	every_in_global_list = {
-		variable = mnt_stock_all_companies
-		limit = {
-			country_exists = this
-			NOT = { has_variable = mnt_custom_named }
-		}
-		if = {
-			limit = { has_reform = government_reform:banking_country }
-			mnt_assign_historical_bank_name = yes
-		}
-		else_if = {
-			limit = {
-				OR = {
-					has_reform = government_reform:mnt_international_trading_company
-					has_reform = government_reform:mnt_chartered_monopoly_company
+	# 1b. One-time historical naming, AI personality & founding_overlord migration for pre-migration saves.
+	if = {
+		limit = { NOT = { has_global_variable = mnt_stock_v3_backfill_done } }
+		set_global_variable = { name = mnt_stock_v3_backfill_done value = 1 }
+		every_in_global_list = {
+			variable = mnt_stock_all_companies
+			limit = { country_exists = this }
+			if = {
+				limit = { country_type = building NOT = { has_variable = mnt_bbc_personality_set } }
+				mnt_bbc_assign_ai_personality = yes
+			}
+			if = {
+				limit = { NOT = { has_variable = mnt_custom_named } }
+				if = {
+					limit = { has_reform = government_reform:banking_country }
+					mnt_assign_historical_bank_name = yes
+				}
+				else_if = {
+					limit = {
+						OR = {
+							has_reform = government_reform:mnt_international_trading_company
+							has_reform = government_reform:mnt_chartered_monopoly_company
+						}
+					}
+					mnt_assign_historical_company_name = yes
+				}
+				else = {
+					set_variable = { name = mnt_custom_named value = 1 }
 				}
 			}
-			mnt_assign_historical_company_name = yes
-		}
-		else = {
-			set_variable = { name = mnt_custom_named value = 1 }
+			if = {
+				limit = { is_subject = yes exists = overlord NOT = { has_variable = mnt_stock_founding_overlord } }
+				set_variable = { name = mnt_stock_founding_overlord value = overlord }
+			}
 		}
 	}
 
@@ -9121,11 +9192,13 @@ mnt_stock_world_monthly_update = {
 			variable = mnt_stock_shareholders
 			limit = { country_exists = this }
 			remove_list_variable = { name = mnt_stock_portfolio target = scope:mnt_stock_dead_co }
+			set_variable = { name = mnt_stock_inv_dirty value = 1 }
 		}
 		every_in_list = {
 			variable = mnt_stock_burgher_holders
 			limit = { country_exists = this }
 			remove_list_variable = { name = mnt_stock_burgher_portfolio target = scope:mnt_stock_dead_co }
+			set_variable = { name = mnt_stock_inv_dirty value = 1 }
 		}
 		clear_variable_list = mnt_stock_shareholders
 		clear_variable_list = mnt_stock_burgher_holders
@@ -9158,29 +9231,25 @@ mnt_stock_world_monthly_update = {
 		}
 	}
 
-	# 2a-i. Backfill mnt_stock_founding_overlord for subject companies loaded from pre-migration saves.
-	every_in_global_list = {
-		variable = mnt_stock_all_companies
-		limit = {
-			country_exists = this
-			is_subject = yes
-			exists = overlord
-			NOT = { has_variable = mnt_stock_founding_overlord }
-		}
-		set_variable = { name = mnt_stock_founding_overlord value = overlord }
-	}
 
 	# 2a-ii. Handle overlord transfer on subjects (transfer former overlord's Crown stake to new overlord)
-	#        and cleanly tear down companies that lost eligibility (e.g., Colonial Nations winning independence).
+	#        and record founding_overlord if an independent company is later subjugated via diplomacy/war.
 	every_in_global_list = {
 		variable = mnt_stock_all_companies
 		limit = {
 			country_exists = this
 			is_subject = yes
 			exists = overlord
-			has_variable = mnt_stock_founding_overlord
-			NOT = { var:mnt_stock_founding_overlord = overlord }
+			OR = {
+				NOT = { has_variable = mnt_stock_founding_overlord }
+				NOT = { var:mnt_stock_founding_overlord = overlord }
+			}
 		}
+		if = {
+			limit = { NOT = { has_variable = mnt_stock_founding_overlord } }
+			set_variable = { name = mnt_stock_founding_overlord value = overlord }
+		}
+		else = {
 		save_temporary_scope_as = mnt_stock_xfer_co
 		var:mnt_stock_founding_overlord = { save_temporary_scope_as = mnt_stock_old_ovl }
 		overlord = { save_temporary_scope_as = mnt_stock_new_ovl }
@@ -9216,6 +9285,7 @@ mnt_stock_world_monthly_update = {
 			}
 		}
 		set_variable = { name = mnt_stock_founding_overlord value = scope:mnt_stock_new_ovl }
+		}
 	}
 	# Snapshot ineligible companies first before mutating mnt_stock_all_companies (immune to swap-and-pop).
 	clear_local_variable_list = mnt_stock_tmp_inelig
@@ -9379,6 +9449,7 @@ mnt_stock_world_monthly_update = {
 			variable = mnt_stock_shareholders
 			limit = { country_exists = this }
 			remove_list_variable = { name = mnt_stock_portfolio target = scope:mnt_stock_inelig_co }
+			set_variable = { name = mnt_stock_inv_dirty value = 1 }
 			if = {
 				limit = {
 					has_variable_map = mnt_stock_inv_frozen_map
@@ -9391,6 +9462,7 @@ mnt_stock_world_monthly_update = {
 			variable = mnt_stock_burgher_holders
 			limit = { country_exists = this }
 			remove_list_variable = { name = mnt_stock_burgher_portfolio target = scope:mnt_stock_inelig_co }
+			set_variable = { name = mnt_stock_inv_dirty value = 1 }
 		}
 		clear_variable_list = mnt_stock_shareholders
 		clear_variable_list = mnt_stock_burgher_holders
@@ -9594,7 +9666,15 @@ mnt_stock_world_monthly_update = {
 		limit = { has_variable = mnt_stock_prev_div_income }
 		remove_variable = mnt_stock_prev_div_income
 	}
+	# Keep human player's investor summary live immediately after Day-4 dividends & valuations.
+	every_country = {
+		limit = { is_human = yes }
+		mnt_stock_refresh_investor_summary = yes
+	}
+}
 
+# Perf Pack 11 Phase B (Day 8): AI Stock Investing, Orderbook Matching, Global List Rebuild & Dirty Summary Refresh.
+mnt_stock_world_monthly_trading_phase = {
 	# 5-6. Run AI Overlord IPOs, BBC treasury investing, and Landed Burgher Estate investing.
 	# Defer per-order book matching & investor summary refreshes to Step 7 (Perf Pack 4 + 10A #1/#9).
 	if = { limit = { has_local_variable_map = mnt_ob_burgher_goal_cache } clear_local_variable_map = mnt_ob_burgher_goal_cache }
@@ -9642,21 +9722,35 @@ mnt_stock_world_monthly_update = {
 	if = { limit = { has_local_variable_map = mnt_ob_burgher_goal_cache } clear_local_variable_map = mnt_ob_burgher_goal_cache }
 	remove_local_variable = mnt_stock_defer_inv_refresh
 	mnt_stock_rebuild_global_lists = yes
+	# Perf Pack 11: Refresh investor summaries for human players (always live), plus AI countries whose holdings
+	# actually changed this month (mnt_stock_inv_dirty) or have not been initialized yet.
 	every_country = {
 		limit = {
 			OR = {
 				is_human = yes
-				has_variable = mnt_stock_portfolio_count
-				has_variable = mnt_stock_burgher_portfolio_count
-				has_variable = mnt_stock_noble_portfolio_count
-				has_variable = mnt_stock_commoner_portfolio_count
-				has_variable_list = mnt_stock_portfolio
-				has_variable_list = mnt_stock_burgher_portfolio
-				has_variable_list = mnt_stock_noble_portfolio
-				has_variable_list = mnt_stock_commoner_portfolio
-				mnt_stock_market_is_eligible_company = yes
+				has_variable = mnt_stock_inv_dirty
+				AND = {
+					mnt_stock_market_is_eligible_company = yes
+					has_variable_list = mnt_stock_portfolio
+				}
+				AND = {
+					NOT = { has_variable = mnt_stock_inv_summary_init }
+					OR = {
+						has_variable = mnt_stock_portfolio_count
+						has_variable = mnt_stock_burgher_portfolio_count
+						has_variable = mnt_stock_noble_portfolio_count
+						has_variable = mnt_stock_commoner_portfolio_count
+						has_variable_list = mnt_stock_portfolio
+						has_variable_list = mnt_stock_burgher_portfolio
+						has_variable_list = mnt_stock_noble_portfolio
+						has_variable_list = mnt_stock_commoner_portfolio
+						mnt_stock_market_is_eligible_company = yes
+					}
+				}
 			}
 		}
+		if = { limit = { has_variable = mnt_stock_inv_dirty } remove_variable = mnt_stock_inv_dirty }
+		set_variable = { name = mnt_stock_inv_summary_init value = 1 }
 		mnt_stock_refresh_investor_summary = yes
 	}
 	if = {
