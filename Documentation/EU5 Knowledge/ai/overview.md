@@ -192,4 +192,4 @@ War is not a saving mode. War (a non-empty war list) puts army, navy and fort at
 - Gold value: AI_MAX_GOLD_UTILITY_TAX_BASE_MONTHS 12 (K), AI_PROFIT_MARGIN_TARGET 0.25, AI_GOLD_COST_UTIL_FROM_LOW_PROFIT_MARGIN 3, modifier `gold_importance_modifier`.
 - Stability value: AI_STABILITY_INHERENT_UTILITY 0.25 (x 10 at T), modifiers `ai_stability_target_modifier` (T) and `stability_importance_modifier`. What else values stability is UNVERIFIED (see the save mismatch).
 - Court 50 % check: the government's monthly_legitimacy (and the other four) modifier.
-- Not scriptable: the 5 % court step, the 20 % / 10 % scored steps, the 50 % military floor.
+- Not scriptable: the 5 % court step, the 20 % / 10 % scored steps, the 50 % military floor, and AI loan repayment reserve policy (when monthly balance >= 0, `0x147efc880` / `0x147f219d0` greedily queues `CRepayLoanCommand` whenever `payoff_cost <= available_gold` with zero reserve subtracted; only `NAI::AI_LOAN_CHECK_DAYS` spaces out checks; see [AI Loan Repayment](economy-sliders.md#ai-loan-repayment-exe-trace-149-2026-12-11)).

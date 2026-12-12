@@ -375,3 +375,17 @@ The stored or pending mode is also read outside the slider pass, in the building
 - Close (CCloseBuildingCommand via 0x147ee6230): when r > AI_BUILDING_MAINTENANCE_LEEWAY (1.2), or when mode == 2 (high saving) and c+0x45b4 >= 6 and r > 1.00001. It closes open (+0x69 = 1), owned buildings whose type makes no goods (+0xd94 = 0) and has +0xdd2 = 0, adding each one's upkeep until the excess is covered.
 - Reopen (COpenBuildingCommand via 0x147ee66d0): when r < 1 and c+0x45b4 == 0, on closed non-producing buildings.
 - So high saving (with the counter at 6+) closes modifier buildings at 100 % of the allowed budget instead of 120 %.
+
+## AI Loan Repayment (exe trace, 1.4.9, 2026-12-11)
+
+Keywords: loan repayment, debt, reserve, auto-pay, bonds, CRepayLoanCommand, AI_LOAN_CHECK_DAYS, AI_REDEEM_BONDS_UPDATE_MONTHS, float debt
+Related: [Plain answer](#plain-answer), [3. Economic sliders: when and why the AI moves them](overview.md#3-economic-sliders-when-and-why-the-ai-moves-them), [Defines read (vanilla 1.4.9 values)](#defines-read-vanilla-149-values)
+
+Traced in `eu5.exe` (`0x147efc880` AI loan tick, `0x147f219d0` credit automation / repayment pass, `0x1480aa910` treasury deduction): when monthly balance >= 0, the AI is hardcoded to greedily repay loans as soon as it can afford them, keeping zero cash reserve.
+
+- Cadence (`0x147efc968`): `0x147efc880` gates on `NAI::AI_LOAN_CHECK_DAYS` (`0x14fb8ed50`, modulo day + country offset) and requires active loans (`[country+0x45cc] > 0`).
+- Positive balance (`0x147efca2a` / `0x147f21a04`): loads raw available treasury (`[ai_ctx+0x358]`) with no reserve subtracted, iterates active loans (`[country+0x45c0]`), skips bonds (`[loan+0x30] != 0`), computes `payoff_cost = principal + (principal * interest / 12) * max(remaining_months, 0)`, and tests only `payoff_cost <= available_gold` (`0x147efcc78` / `0x147f21d16`).
+- Whenever `payoff_cost <= available_gold`, `0x1480aa910` checks `available_gold - payoff_cost >= 0`, deducts `payoff_cost`, and queues `CRepayLoanCommand` (`vtable 0x14c857b68`), repeating until no remaining loan fits and draining the treasury down to just under the smallest loan.
+- No define, gold utility curve (`AI_MAX_GOLD_UTILITY_TAX_BASE_MONTHS`), `gold_importance_modifier`, or currency bias (`AddAiCurrencyAmountBias`) is read in the positive-balance repayment loop, so you cannot teach the AI to float debt while keeping a treasury reserve.
+- Negative balance (`0x147efcf87` / `0x147f21a3d`): skips the greedy loop and checks deficit runway (`treasury / -balance`) and grace/coverage months (`LOAN_REPAY_GRACE_PERIOD_IN_MONTHS` / `CREDIT_AUTOMATION_LOAN_COVERAGE_MONTHS`) before paying.
+- Bonds (`[loan+0x30] == 1`): handled separately in `0x147f21f56` on `NAI::AI_REDEEM_BONDS_UPDATE_MONTHS`, which also redeems greedily whenever `available_gold >= bond_principal` with no reserve.

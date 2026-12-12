@@ -196,9 +196,16 @@ Script math is fixed point. A small quotient loses digits before a later step us
 ## Markets Cannot Hold Variables
 
 Keywords: market, variables, market center
-Related: [Variables and Scopes](#variables-and-scopes), [Prices, Demand and Markets](../systems/economy.md#prices-demand-and-markets)
+Related: [Variables and Scopes](#variables-and-scopes), [Geographic Scopes Cannot Hold Variables](#geographic-scopes-cannot-hold-variables), [Prices, Demand and Markets](../systems/economy.md#prices-demand-and-markets)
 
 A market scope does not support variables (tested 2026-11-01). `set_variable` and `has_variable` on a market log "Scope doesn't support variables" and do nothing. Store market data on the market center location instead: `location = { set_variable = ... }` from the market scope, and read it back as `location.var:<name>`. A new center has no value until the next write.
+
+## Geographic Scopes Cannot Hold Variables
+
+Keywords: area, region, continent, variables, global_variable_map, set_variable, scope doesn't support variables
+Related: [Variables and Scopes](#variables-and-scopes), [Markets Cannot Hold Variables](#markets-cannot-hold-variables), [Variable Maps](#variable-maps), [Variable Maps in GUI Data-Binding](../gui/data-binding.md#variable-maps-in-gui-data-binding)
+
+`area`, `region`, and `continent` scopes do not support variables (tested 1.4.9, 2026-12-11). `set_variable` and `remove_variable` on them log `This scope doesn't support variables` and do nothing. Store per-area, per-region, or per-continent data in a `global_variable_map` keyed by the geographic scope (`add_to_global_variable_map = { name = <map> key = area value = <val> }`, reset with `clear_global_variable_map = <map>`), and read it in GUI or localization via `GetVariableFromGlobalVariableMap('<map>', LocationView.GetLocation.GetArea.MakeScope)`.
 
 ## Local Variables
 
