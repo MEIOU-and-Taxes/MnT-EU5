@@ -1,0 +1,327 @@
+﻿mnt_credit_coinage_bimetal = {
+	OR = {
+		has_policy = gold_and_silver_coins
+		has_policy = hanseatic_coins_policy
+	}
+}
+
+mnt_credit_coinage_gold = {
+	OR = {
+		has_policy = gold_coins
+		has_policy = custom_union_of_the_rhine_policy
+	}
+}
+
+mnt_credit_coinage_silver = {
+	has_policy = silver_coins
+}
+
+mnt_credit_coinage_copper = {
+	has_policy = copper_coins
+}
+
+mnt_credit_coinage_bullion = {
+	has_policy = bullion_coins
+}
+
+mnt_credit_coinage_barter = {
+	has_policy = barter_exchange
+}
+
+mnt_credit_coinage_fallback = {
+	NOR = {
+		has_policy = gold_and_silver_coins
+		has_policy = hanseatic_coins_policy
+		has_policy = gold_coins
+		has_policy = custom_union_of_the_rhine_policy
+		has_policy = silver_coins
+		has_policy = copper_coins
+		has_policy = bullion_coins
+		has_policy = barter_exchange
+	}
+}
+
+# PM access is checked here so banking countries can bypass advance unlocks.
+mnt_credit_bank_pm_available = {
+	OR = {
+		has_reform = government_reform:banking_country
+		AND = {
+			has_advance = $advance$
+			mnt_credit_coinage_$coinage$ = yes
+		}
+	}
+}
+
+# Historical local houses can operate before the advance unlocks new construction.
+mnt_credit_bank_t1_pm_available = {
+	OR = {
+		has_reform = government_reform:banking_country
+		mnt_credit_coinage_$coinage$ = yes
+	}
+}
+
+# Toggle off by setting global variable mnt_bank_ai_debug_off; on by default for testing.
+# Opt-in Bank AI / Staking telemetry (matches mnt_credit_debug & mnt_stock_debug). Enable via `set_global_variable = mnt_bank_ai_debug`.
+mnt_bank_ai_debug_enabled = {
+	has_global_variable = mnt_bank_ai_debug
+	NOT = { has_global_variable = mnt_bank_ai_debug_off }
+	NOT = { has_local_variable = mnt_suppress_debug_log }
+}
+
+# Host country scope; scope:actor is the banking country checking branch access.
+# Put O(1) charter/opinion gate first so full-world country scans reject ~99% of countries immediately.
+mnt_bank_host_allows_branches = {
+	OR = {
+		giving_scripted_relation = {
+			type = relation_type:mnt_banking_charter
+			target = scope:actor
+		}
+		AND = {
+			is_subject = yes
+			exists = overlord
+			overlord = {
+				OR = {
+					giving_scripted_relation = {
+						type = relation_type:mnt_bank_patronage
+						target = scope:actor
+					}
+					scope:actor = {
+						is_subject_type = state_bank
+						overlord ?= prev
+					}
+				}
+			}
+		}
+		AND = {
+			opinion = { target = scope:actor value >= 100 }
+			scope:actor = {
+				opinion = { target = prev value >= 100 }
+			}
+		}
+	}
+	NOT = { has_country_modifier = mnt_bank_credit_blacklist }
+	NOT = {
+		giving_scripted_relation = {
+			type = relation_type:block_foreign_building
+			target = scope:actor
+		}
+	}
+	NOT = {
+		scope:actor = {
+			has_variable_list = mnt_bank_excluded_hosts
+			is_target_in_variable_list = {
+				name = mnt_bank_excluded_hosts
+				target = prev
+			}
+		}
+	}
+}
+
+# Location scope, for the bank expansion AI (MnT_credit_bank_ai.txt, Steps 2b and 2c). The bank could add a level
+# of its best tier here, before the market test and the building's own rules.
+# Requires scope:mnt_credit_ai_bank_builder and scope:mnt_credit_ai_bank_type.
+mnt_credit_ai_bank_location_open = {
+	exists = market
+	num_civil_constructions < 4
+	location_building_level = {
+		building_type = scope:mnt_credit_ai_bank_type
+		owner = scope:mnt_credit_ai_bank_builder
+		value < mnt_bank_max_level
+	}
+	NOT = {
+		any_foreign_buildings_in_location = {
+			is_building_owned_by = scope:mnt_credit_ai_bank_builder
+			building_levels_under_construction >= 1
+		}
+	}
+}
+
+# Market scope: the market is short of credit, so a branch here serves a deficit (Step 2b).
+mnt_credit_ai_bank_market_short = {
+	OR = {
+		"market_price(goods:credit)" > 10.5
+		# Each market caches its deficit on its balanced pulse (mnt_bank_staking_market_step).
+		trigger_if = {
+			limit = {
+				exists = location
+				location = { has_variable = mnt_bank_market_credit_deficit_cached }
+			}
+			location.var:mnt_bank_market_credit_deficit_cached > 0
+		}
+		trigger_else = {
+			mnt_bank_market_credit_deficit > 0
+		}
+	}
+}
+
+# Market scope: secondary branch target when a cash-flush bank has no acute deficit targets left (Step 2c).
+# Requires scope:mnt_credit_ai_bank_builder.
+mnt_credit_ai_bank_market_profitable = {
+	OR = {
+		"market_price(goods:credit)" >= 9.0
+		AND = {
+			"market_price(goods:credit)" >= 8.0
+			scope:mnt_credit_ai_bank_builder = {
+				OR = {
+					NOT = { has_variable = mnt_bank_stake_total_branches }
+					var:mnt_bank_stake_total_branches < 8
+				}
+			}
+		}
+	}
+	# Each market caches its deficit on its balanced pulse (mnt_bank_staking_market_step).
+	trigger_if = {
+		limit = {
+			exists = location
+			location = { has_variable = mnt_bank_market_credit_deficit_cached }
+		}
+		location.var:mnt_bank_market_credit_deficit_cached >= -0.25
+	}
+	trigger_else = {
+		mnt_bank_market_credit_deficit >= -0.25
+	}
+}
+
+# Location scope: eligible already-owned foreign branch location to upgrade 1 obsolete tier level in-place.
+# Deliberately omits can_build_building and value < mnt_bank_max_level because the obsolete tier already
+# occupies the branch slot until mnt_bank_remove_one_obsolete_level frees it.
+mnt_credit_ai_bank_upgrade_location = {
+	exists = owner
+	exists = market
+	OR = {
+		location_rank ?= location_rank:town
+		location_rank ?= location_rank:city
+		location_rank ?= location_rank:megalopolis
+	}
+	NOT = {
+		any_foreign_buildings_in_location = {
+			is_building_owned_by = scope:mnt_credit_ai_bank_builder
+			building_levels_under_construction >= 1
+		}
+	}
+	market = {
+		"market_price(goods:credit)" >= 5.0
+	}
+}
+
+# Location scope: eligible town/city for AI bank Trade Office construction (called on owned_non_rural_location).
+# Capped at 2 script-built levels + 5-year per-location cooldown to prevent rebuild churn against vanilla AI demolition.
+mnt_credit_ai_trade_office_location = {
+	NOT = { has_variable = mnt_bank_to_build_cd }
+	num_civil_constructions < 4
+	exists = market
+	market = { in_trade_range_of = scope:mnt_credit_ai_bank_builder }
+	location_building_level = {
+		building_type = building_type:trade_office
+		owner = scope:mnt_credit_ai_bank_builder
+		value < 2
+	}
+	location_building_level = {
+		building_type = building_type:trade_office
+		owner = scope:mnt_credit_ai_bank_builder
+		value < trade_office_max_level
+	}
+	NOT = {
+		any_foreign_buildings_in_location = {
+			is_building_owned_by = scope:mnt_credit_ai_bank_builder
+			building_levels_under_construction >= 1
+		}
+	}
+	# The building's own rules cost the most to check, so they run only on locations that pass the rest.
+	can_build_building = building_type:trade_office
+}
+
+# Location scope: checks if the bank owns any obsolete lower-tier branch here.
+mnt_credit_ai_has_obsolete_bank = {
+	OR = {
+		AND = {
+			NOT = { scope:mnt_credit_ai_bank_type = building_type:banking_office }
+			location_building_level = { building_type = building_type:banking_office owner = scope:mnt_credit_ai_bank_builder value > 0 }
+		}
+		AND = {
+			NOT = { scope:mnt_credit_ai_bank_type = building_type:banking_office }
+			NOT = { scope:mnt_credit_ai_bank_type = building_type:mnt_deposit_bank }
+			location_building_level = { building_type = building_type:mnt_deposit_bank owner = scope:mnt_credit_ai_bank_builder value > 0 }
+		}
+		AND = {
+			OR = {
+				scope:mnt_credit_ai_bank_type = building_type:mnt_joint_stock_bank
+				scope:mnt_credit_ai_bank_type = building_type:mnt_clearing_bank
+			}
+			location_building_level = { building_type = building_type:mnt_public_exchange_bank owner = scope:mnt_credit_ai_bank_builder value > 0 }
+		}
+		AND = {
+			scope:mnt_credit_ai_bank_type = building_type:mnt_clearing_bank
+			location_building_level = { building_type = building_type:mnt_joint_stock_bank owner = scope:mnt_credit_ai_bank_builder value > 0 }
+		}
+	}
+}
+
+# Market scope: Tier-1 (baseline) eligibility for spawning a dynamic regional banking house.
+mnt_market_eligible_for_bank_spawn_base = {
+	exists = location
+	location = {
+		exists = owner
+		NOT = { has_variable = mnt_bank_spawn_refused_cd }
+		location_tax_base >= 10
+		OR = {
+			location_rank ?= location_rank:city
+			location_rank ?= location_rank:megalopolis
+			AND = {
+				location_rank ?= location_rank:town
+				location_tax_base >= 12
+			}
+		}
+		owner = {
+			is_real_country = yes
+			NOT = { country_type = building }
+			NOT = { has_reform = government_reform:banking_country }
+			at_war = no
+			is_during_bankruptcy = no
+			NOT = { has_country_modifier = recently_defaulted }
+			NOT = { has_country_modifier = mnt_bank_credit_blacklist }
+			# Real-capital-only bank seed: require host Burghers or Crown to hold >= 250g spare capital (0 printed gold).
+			OR = {
+				AND = {
+					country_has_estate = estate_type:burghers_estate
+					"estate(estate_type:burghers_estate).estate_gold" >= 450
+				}
+				gold >= 350
+			}
+		}
+		OR = {
+			mnt_stock_market_debug_unrestricted = yes
+			has_institution = institution:banking
+			owner = { has_embraced_institution = institution:banking }
+		}
+	}
+	# At most one banking-country HQ per market.
+	NOT = {
+		any_country = {
+			has_reform = government_reform:banking_country
+			exists = capital
+			exists = capital.market
+			capital.market = prev
+		}
+	}
+}
+
+# Market scope: Tier-2 (acute unmet credit need) eligibility when above soft cap but below hard cap.
+mnt_market_has_acute_credit_need = {
+	mnt_market_eligible_for_bank_spawn_base = yes
+	location = {
+		location_tax_base >= 12
+		NOT = {
+			any_foreign_building_countries_in_location = {
+				has_reform = government_reform:banking_country
+			}
+		}
+	}
+	OR = {
+		mnt_bank_market_credit_deficit >= 0.15
+		"market_price(goods:credit)" >= 12.0
+		location = {
+			owner = { estate_loan_interest >= 0.13 }
+		}
+	}
+}

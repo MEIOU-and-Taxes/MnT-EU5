@@ -1,0 +1,1242 @@
+﻿# The survey counts what a location produces and who holds power there, once a year on its scheduled tick. The update
+# and the cache use these numbers until the next survey.
+
+mnt_wealth_survey_location = {
+	# Updates before raw power changes. The location's share of investment and seizure is the change in the country's
+	# running total times its raw power, so crediting it at the new raw power would create gold.
+	mnt_wealth_update_location = yes
+	mnt_wealth_survey_update_local_gross_output = yes
+	mnt_wealth_survey_estates = yes
+	# Gross output just changed, so set the wages again from it.
+	mnt_wealth_survey_set_location_wages = yes
+}
+
+# The estate part of the survey only, for land under a new owner. The owner sets which estates exist and where
+# some pops go, which moves raw power and each location's share of investment and seizure. Gross output keeps the scheduled survey.
+
+mnt_wealth_survey_location_after_transfer = {
+	mnt_wealth_update_location = yes
+	mnt_wealth_survey_estates = yes
+}
+
+# Gross output: the goods each building here produces, valued at the market's prices.
+
+mnt_wealth_survey_update_local_gross_output = {
+	clear_local_variable_map = mnt_wealth_found_goods_map
+	set_local_variable = { name = mnt_wealth_survey_has_market value = 0 }
+	if = {
+		limit = { exists = market }
+		set_local_variable = { name = mnt_wealth_survey_has_market value = 1 }
+		market = { save_temporary_scope_as = mnt_wealth_survey_market }
+		# Lazily caches building types with 0, 1, or 2 distinct produced goods globally so repeated surveys skip
+		# every_production_method_of_building on ~99.8% of buildings. Expires yearly so newly unlocked producing PMs
+		# (via advances/events) cannot stay permanently cached out. Hoisted once per location instead of per building.
+		if = {
+			limit = {
+				OR = {
+					NOT = { has_global_variable = mnt_wealth_building_goods_cache_timer }
+					NOT = { has_global_variable = mnt_wealth_building_goods_cache_v3 }
+				}
+			}
+			if = {
+				limit = { has_global_variable_map = mnt_wealth_non_producing_building_types }
+				clear_global_variable_map = mnt_wealth_non_producing_building_types
+			}
+			if = {
+				limit = { has_global_variable_map = mnt_wealth_single_output_building_goods }
+				clear_global_variable_map = mnt_wealth_single_output_building_goods
+			}
+			if = {
+				limit = { has_global_variable_map = mnt_wealth_two_output_good_1 }
+				clear_global_variable_map = mnt_wealth_two_output_good_1
+			}
+			if = {
+				limit = { has_global_variable_map = mnt_wealth_two_output_good_2 }
+				clear_global_variable_map = mnt_wealth_two_output_good_2
+			}
+			# Pre-seed all 3 global maps so they are always non-empty (dropping 594k has_*_map checks/yr)
+			# and pre-seed the 5 two-output food/hunting buildings to eliminate 18k+ cold PM iterations.
+			add_to_global_variable_map = { name = mnt_wealth_single_output_building_goods key = building_type:RGO_building_lumber value = goods:lumber }
+			add_to_global_variable_map = { name = mnt_wealth_non_producing_building_types key = building_type:mnt_wealth_rubble value = yes }
+			add_to_global_variable_map = { name = mnt_wealth_two_output_good_1 key = building_type:RGO_building_fish value = goods:fish }
+			add_to_global_variable_map = { name = mnt_wealth_two_output_good_2 key = building_type:RGO_building_fish value = goods:provisions }
+			add_to_global_variable_map = { name = mnt_wealth_two_output_good_1 key = building_type:RGO_building_legumes value = goods:legumes }
+			add_to_global_variable_map = { name = mnt_wealth_two_output_good_2 key = building_type:RGO_building_legumes value = goods:provisions }
+			add_to_global_variable_map = { name = mnt_wealth_two_output_good_1 key = building_type:RGO_building_wheat value = goods:wheat }
+			add_to_global_variable_map = { name = mnt_wealth_two_output_good_2 key = building_type:RGO_building_wheat value = goods:provisions }
+			add_to_global_variable_map = { name = mnt_wealth_two_output_good_1 key = building_type:RGO_building_wild_game value = goods:wild_game }
+			add_to_global_variable_map = { name = mnt_wealth_two_output_good_2 key = building_type:RGO_building_wild_game value = goods:provisions }
+			add_to_global_variable_map = { name = mnt_wealth_two_output_good_1 key = building_type:open_country_hunting_camps value = goods:provisions }
+			add_to_global_variable_map = { name = mnt_wealth_two_output_good_2 key = building_type:open_country_hunting_camps value = goods:wild_game }
+			set_global_variable = { name = mnt_wealth_building_goods_cache_timer value = yes years = 1 }
+			set_global_variable = { name = mnt_wealth_building_goods_cache_v3 value = yes }
+		}
+	}
+	# The same building loops count the laborer and burgher jobs that the pop caps hold but no building offers.
+	# Hoist local_var:mnt_wealth_survey_has_market = 1 outside both building loops and use O(1) local_variable_map
+	# insertion instead of O(N) list scans.
+	set_local_variable = { name = mnt_laborer_jobs_not_offered value = 0 }
+	set_local_variable = { name = mnt_burgher_jobs_not_offered value = 0 }
+	if = {
+		limit = { local_var:mnt_wealth_survey_has_market = 1 }
+		every_buildings_in_location = {
+			limit = { building_level >= 1 }
+			if = {
+				limit = { is_opened = yes }
+				if = {
+					limit = {
+						is_key_in_global_variable_map = { name = mnt_wealth_single_output_building_goods target = building_type }
+					}
+					"global_variable_map(mnt_wealth_single_output_building_goods|building_type)" = {
+						add_to_local_variable_map = { name = mnt_wealth_found_goods_map key = this value = yes }
+					}
+				}
+				else_if = {
+					limit = {
+						is_key_in_global_variable_map = { name = mnt_wealth_non_producing_building_types target = building_type }
+					}
+					# Known non-producing building type: skip PM iteration.
+				}
+				else_if = {
+					limit = {
+						is_key_in_global_variable_map = { name = mnt_wealth_two_output_good_1 target = building_type }
+					}
+					"global_variable_map(mnt_wealth_two_output_good_1|building_type)" = {
+						add_to_local_variable_map = { name = mnt_wealth_found_goods_map key = this value = yes }
+					}
+					"global_variable_map(mnt_wealth_two_output_good_2|building_type)" = {
+						add_to_local_variable_map = { name = mnt_wealth_found_goods_map key = this value = yes }
+					}
+				}
+				else = {
+					set_local_variable = { name = mnt_wealth_type_good_count value = 0 }
+					every_production_method_of_building = {
+						limit = { exists = produced_goods }
+						if = {
+							limit = { local_var:mnt_wealth_type_good_count = 0 }
+							produced_goods = { save_temporary_scope_as = mnt_wealth_type_first_good }
+							set_local_variable = { name = mnt_wealth_type_good_count value = 1 }
+						}
+						else_if = {
+							limit = { local_var:mnt_wealth_type_good_count = 1 NOT = { produced_goods = scope:mnt_wealth_type_first_good } }
+							produced_goods = { save_temporary_scope_as = mnt_wealth_type_second_good }
+							set_local_variable = { name = mnt_wealth_type_good_count value = 2 }
+						}
+						else_if = {
+							limit = {
+								local_var:mnt_wealth_type_good_count = 2
+								NOT = { produced_goods = scope:mnt_wealth_type_first_good }
+								NOT = { produced_goods = scope:mnt_wealth_type_second_good }
+							}
+							set_local_variable = { name = mnt_wealth_type_good_count value = 3 }
+						}
+						add_to_local_variable_map = { name = mnt_wealth_found_goods_map key = produced_goods value = yes }
+					}
+					# Exclude variable-output building types from static output caching.
+					if = {
+						limit = {
+							NOR = {
+								building_type = building_type:boreal_trapping_camps
+								building_type = building_type:forest_hunting_lodges
+								building_type = building_type:market_village
+								building_type = building_type:shoen
+								building_type = building_type:reedbed_hunting_camps
+								building_type = building_type:open_country_hunting_camps
+								building_type = building_type:tatara
+							}
+						}
+						if = {
+							limit = { local_var:mnt_wealth_type_good_count = 1 }
+							add_to_global_variable_map = { name = mnt_wealth_single_output_building_goods key = building_type value = scope:mnt_wealth_type_first_good }
+						}
+						else_if = {
+							limit = { local_var:mnt_wealth_type_good_count = 0 }
+							add_to_global_variable_map = { name = mnt_wealth_non_producing_building_types key = building_type value = yes }
+						}
+						else_if = {
+							limit = { local_var:mnt_wealth_type_good_count = 2 }
+							add_to_global_variable_map = { name = mnt_wealth_two_output_good_1 key = building_type value = scope:mnt_wealth_type_first_good }
+							add_to_global_variable_map = { name = mnt_wealth_two_output_good_2 key = building_type value = scope:mnt_wealth_type_second_good }
+						}
+					}
+				}
+				switch = {
+					trigger = building_pop_type
+					laborers = {
+						change_local_variable = {
+							name = mnt_laborer_jobs_not_offered
+							add = {
+								value = building_type.employment_size
+								multiply = building_level
+								subtract = building_employment_size_amount
+							}
+						}
+					}
+					burghers = {
+						change_local_variable = {
+							name = mnt_burgher_jobs_not_offered
+							add = {
+								value = building_type.employment_size
+								multiply = building_level
+								subtract = building_employment_size_amount
+							}
+						}
+					}
+				}
+			}
+			else = {
+				# A closed building still reports its full jobs as offered, so all of its size counts.
+				switch = {
+					trigger = building_pop_type
+					laborers = {
+						change_local_variable = {
+							name = mnt_laborer_jobs_not_offered
+							add = {
+								value = building_type.employment_size
+								multiply = building_level
+							}
+						}
+					}
+					burghers = {
+						change_local_variable = {
+							name = mnt_burgher_jobs_not_offered
+							add = {
+								value = building_type.employment_size
+								multiply = building_level
+							}
+						}
+					}
+				}
+			}
+		}
+		every_foreign_buildings_in_location = {
+			limit = { building_level >= 1 }
+			if = {
+				limit = { is_opened = yes }
+				if = {
+					limit = {
+						is_key_in_global_variable_map = { name = mnt_wealth_single_output_building_goods target = building_type }
+					}
+					"global_variable_map(mnt_wealth_single_output_building_goods|building_type)" = {
+						add_to_local_variable_map = { name = mnt_wealth_found_goods_map key = this value = yes }
+					}
+				}
+				else_if = {
+					limit = {
+						is_key_in_global_variable_map = { name = mnt_wealth_non_producing_building_types target = building_type }
+					}
+					# Known non-producing building type: skip PM iteration.
+				}
+				else_if = {
+					limit = {
+						is_key_in_global_variable_map = { name = mnt_wealth_two_output_good_1 target = building_type }
+					}
+					"global_variable_map(mnt_wealth_two_output_good_1|building_type)" = {
+						add_to_local_variable_map = { name = mnt_wealth_found_goods_map key = this value = yes }
+					}
+					"global_variable_map(mnt_wealth_two_output_good_2|building_type)" = {
+						add_to_local_variable_map = { name = mnt_wealth_found_goods_map key = this value = yes }
+					}
+				}
+				else = {
+					set_local_variable = { name = mnt_wealth_type_good_count value = 0 }
+					every_production_method_of_building = {
+						limit = { exists = produced_goods }
+						if = {
+							limit = { local_var:mnt_wealth_type_good_count = 0 }
+							produced_goods = { save_temporary_scope_as = mnt_wealth_type_first_good }
+							set_local_variable = { name = mnt_wealth_type_good_count value = 1 }
+						}
+						else_if = {
+							limit = { local_var:mnt_wealth_type_good_count = 1 NOT = { produced_goods = scope:mnt_wealth_type_first_good } }
+							produced_goods = { save_temporary_scope_as = mnt_wealth_type_second_good }
+							set_local_variable = { name = mnt_wealth_type_good_count value = 2 }
+						}
+						else_if = {
+							limit = {
+								local_var:mnt_wealth_type_good_count = 2
+								NOT = { produced_goods = scope:mnt_wealth_type_first_good }
+								NOT = { produced_goods = scope:mnt_wealth_type_second_good }
+							}
+							set_local_variable = { name = mnt_wealth_type_good_count value = 3 }
+						}
+						add_to_local_variable_map = { name = mnt_wealth_found_goods_map key = produced_goods value = yes }
+					}
+					# Exclude variable-output building types from static output caching.
+					if = {
+						limit = {
+							NOR = {
+								building_type = building_type:boreal_trapping_camps
+								building_type = building_type:forest_hunting_lodges
+								building_type = building_type:market_village
+								building_type = building_type:shoen
+								building_type = building_type:reedbed_hunting_camps
+								building_type = building_type:open_country_hunting_camps
+								building_type = building_type:tatara
+							}
+						}
+						if = {
+							limit = { local_var:mnt_wealth_type_good_count = 1 }
+							add_to_global_variable_map = { name = mnt_wealth_single_output_building_goods key = building_type value = scope:mnt_wealth_type_first_good }
+						}
+						else_if = {
+							limit = { local_var:mnt_wealth_type_good_count = 0 }
+							add_to_global_variable_map = { name = mnt_wealth_non_producing_building_types key = building_type value = yes }
+						}
+						else_if = {
+							limit = { local_var:mnt_wealth_type_good_count = 2 }
+							add_to_global_variable_map = { name = mnt_wealth_two_output_good_1 key = building_type value = scope:mnt_wealth_type_first_good }
+							add_to_global_variable_map = { name = mnt_wealth_two_output_good_2 key = building_type value = scope:mnt_wealth_type_second_good }
+						}
+					}
+				}
+				switch = {
+					trigger = building_pop_type
+					laborers = {
+						change_local_variable = {
+							name = mnt_laborer_jobs_not_offered
+							add = {
+								value = building_type.employment_size
+								multiply = building_level
+								subtract = building_employment_size_amount
+							}
+						}
+					}
+					burghers = {
+						change_local_variable = {
+							name = mnt_burgher_jobs_not_offered
+							add = {
+								value = building_type.employment_size
+								multiply = building_level
+								subtract = building_employment_size_amount
+							}
+						}
+					}
+				}
+			}
+			else = {
+				switch = {
+					trigger = building_pop_type
+					laborers = {
+						change_local_variable = {
+							name = mnt_laborer_jobs_not_offered
+							add = {
+								value = building_type.employment_size
+								multiply = building_level
+							}
+						}
+					}
+					burghers = {
+						change_local_variable = {
+							name = mnt_burgher_jobs_not_offered
+							add = {
+								value = building_type.employment_size
+								multiply = building_level
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	else = {
+		every_buildings_in_location = {
+			limit = { building_level >= 1 }
+			if = {
+				limit = { is_opened = yes }
+				switch = {
+					trigger = building_pop_type
+					laborers = {
+						change_local_variable = {
+							name = mnt_laborer_jobs_not_offered
+							add = {
+								value = building_type.employment_size
+								multiply = building_level
+								subtract = building_employment_size_amount
+							}
+						}
+					}
+					burghers = {
+						change_local_variable = {
+							name = mnt_burgher_jobs_not_offered
+							add = {
+								value = building_type.employment_size
+								multiply = building_level
+								subtract = building_employment_size_amount
+							}
+						}
+					}
+				}
+			}
+			else = {
+				switch = {
+					trigger = building_pop_type
+					laborers = {
+						change_local_variable = {
+							name = mnt_laborer_jobs_not_offered
+							add = {
+								value = building_type.employment_size
+								multiply = building_level
+							}
+						}
+					}
+					burghers = {
+						change_local_variable = {
+							name = mnt_burgher_jobs_not_offered
+							add = {
+								value = building_type.employment_size
+								multiply = building_level
+							}
+						}
+					}
+				}
+			}
+		}
+		every_foreign_buildings_in_location = {
+			limit = { building_level >= 1 }
+			if = {
+				limit = { is_opened = yes }
+				switch = {
+					trigger = building_pop_type
+					laborers = {
+						change_local_variable = {
+							name = mnt_laborer_jobs_not_offered
+							add = {
+								value = building_type.employment_size
+								multiply = building_level
+								subtract = building_employment_size_amount
+							}
+						}
+					}
+					burghers = {
+						change_local_variable = {
+							name = mnt_burgher_jobs_not_offered
+							add = {
+								value = building_type.employment_size
+								multiply = building_level
+								subtract = building_employment_size_amount
+							}
+						}
+					}
+				}
+			}
+			else = {
+				switch = {
+					trigger = building_pop_type
+					laborers = {
+						change_local_variable = {
+							name = mnt_laborer_jobs_not_offered
+							add = {
+								value = building_type.employment_size
+								multiply = building_level
+							}
+						}
+					}
+					burghers = {
+						change_local_variable = {
+							name = mnt_burgher_jobs_not_offered
+							add = {
+								value = building_type.employment_size
+								multiply = building_level
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	mnt_wealth_survey_apply_jobs_not_offered = { TYPE = laborer }
+	mnt_wealth_survey_apply_jobs_not_offered = { TYPE = burgher }
+
+	# Free peasants lend and borrow, so credit output rises with peasant enfranchisement. Whole percentage points let
+	# small drifts in enfranchisement skip replacing the modifier.
+	set_local_variable = {
+		name = mnt_wealth_enfranchisement_percent
+		value = { value = modifier:local_peasant_enfranchisment multiply = 100 round = yes }
+	}
+	if = {
+		limit = { local_var:mnt_wealth_enfranchisement_percent > 0 }
+		mnt_wealth_apply_sized_modifier = {
+			MODIFIER = mnt_wealth_credit_from_enfranchisement
+			SIZE = local_var:mnt_wealth_enfranchisement_percent
+		}
+	}
+	else = {
+		mnt_wealth_remove_sized_modifier = { MODIFIER = mnt_wealth_credit_from_enfranchisement }
+	}
+
+	# Buildings add output that is not goods, such as food, through this modifier. It counts as raw output.
+	set_local_variable = { name = mnt_wealth_local_raw_acc      value = modifier:mnt_wealth_local_gross_output }
+	set_local_variable = { name = mnt_wealth_local_produced_acc value = 0 }
+
+	if = {
+		limit = {
+			local_var:mnt_wealth_survey_has_market = 1
+			has_local_variable_map = mnt_wealth_found_goods_map
+		}
+		every_key_in_local_variable_map = {
+			variable = mnt_wealth_found_goods_map
+			save_temporary_scope_as = mnt_wealth_current_good
+			if = {
+				limit = { goods_category = produced }
+				change_local_variable = {
+					name = mnt_wealth_local_produced_acc
+					add = { value = "prev.goods_output(scope:mnt_wealth_current_good)" multiply = "price_in_market(scope:mnt_wealth_survey_market)" }
+				}
+			}
+			else = {
+				change_local_variable = {
+					name = mnt_wealth_local_raw_acc
+					add = { value = "prev.goods_output(scope:mnt_wealth_current_good)" multiply = "price_in_market(scope:mnt_wealth_survey_market)" }
+				}
+			}
+		}
+	}
+
+	set_variable = { name = mnt_wealth_local_raw_gross_output      value = local_var:mnt_wealth_local_raw_acc }
+	set_variable = { name = mnt_wealth_local_produced_gross_output value = local_var:mnt_wealth_local_produced_acc }
+	set_variable = {
+		name = mnt_wealth_local_gross_output
+		value = { value = local_var:mnt_wealth_local_raw_acc add = local_var:mnt_wealth_local_produced_acc }
+	}
+
+	mnt_wealth_survey_add_subsistence_output = yes
+}
+
+mnt_wealth_survey_apply_jobs_not_offered = {
+	# Call: mnt_wealth_survey_apply_jobs_not_offered = { TYPE = laborer|burgher }
+	# The modifier takes the jobs no building offers back off the cap until the next survey. Its second line holds the
+	# amount, so the building plan reads it without counting again.
+	# Uses mnt_wealth_apply_sized_modifier so unchanged counts skip replacing the location modifier.
+	if = {
+		limit = { local_var:mnt_$TYPE$_jobs_not_offered > 0 }
+		mnt_wealth_apply_sized_modifier = {
+			MODIFIER = mnt_pop_cap_$TYPE$_jobs_not_offered
+			SIZE = local_var:mnt_$TYPE$_jobs_not_offered
+		}
+	}
+	else = {
+		mnt_wealth_remove_sized_modifier = { MODIFIER = mnt_pop_cap_$TYPE$_jobs_not_offered }
+	}
+}
+
+mnt_wealth_survey_add_subsistence_output = {
+	# Unemployed peasants grow food and make base goods, and unemployed slaves make base goods. Gross output counts
+	# this as raw output. The engine can count pops that changed type under their old type until its next monthly
+	# update, so only the sum of the two counts is reliable. Slaves get at most their own population of it.
+	set_variable = { name = mnt_wealth_local_subsistence_output value = 0 }
+
+	if = {
+		limit = { exists = market }
+		market = {
+			location = {
+				if = {
+					limit = { NOT = { has_variable = mnt_wealth_subsistence_output_per_slave } }
+					prev = { mnt_wealth_survey_cache_market_subsistence_output = yes }
+				}
+				set_local_variable = { name = mnt_wealth_subsistence_output_per_peasant value = var:mnt_wealth_subsistence_output_per_peasant }
+				set_local_variable = { name = mnt_wealth_subsistence_output_per_slave   value = var:mnt_wealth_subsistence_output_per_slave }
+			}
+		}
+
+		set_local_variable = { name = mnt_wealth_raw_unemployed_slaves value = "unemployed_pops_of_pop_type_in_location(pop_type:slaves)" }
+		set_local_variable = {
+			name = mnt_wealth_survey_potential_peasants
+			value = {
+				value = "unemployed_pops_of_pop_type_in_location(pop_type:peasants)"
+				add = local_var:mnt_wealth_raw_unemployed_slaves
+			}
+		}
+		save_temporary_scope_as = mnt_wealth_survey_potential_peasants_loc
+
+		if = {
+			limit = { local_var:mnt_wealth_survey_potential_peasants > 0 }
+			if = {
+				limit = { local_var:mnt_wealth_raw_unemployed_slaves > 0 }
+				set_local_variable = {
+					name = mnt_wealth_unemployed_slaves
+					value = {
+						value = local_var:mnt_wealth_raw_unemployed_slaves
+						max = num_pop_type:slaves
+						max = local_var:mnt_wealth_survey_potential_peasants
+						min = 0
+					}
+				}
+				set_local_variable = {
+					name = mnt_wealth_subsistence_val
+					value = {
+						value = local_var:mnt_wealth_survey_potential_peasants
+						subtract = local_var:mnt_wealth_unemployed_slaves
+						multiply = local_var:mnt_wealth_subsistence_output_per_peasant
+						add = {
+							value = local_var:mnt_wealth_unemployed_slaves
+							multiply = local_var:mnt_wealth_subsistence_output_per_slave
+						}
+					}
+				}
+			}
+			else = {
+				set_local_variable = {
+					name = mnt_wealth_subsistence_val
+					value = {
+						value = local_var:mnt_wealth_survey_potential_peasants
+						multiply = local_var:mnt_wealth_subsistence_output_per_peasant
+					}
+				}
+			}
+
+			set_variable = { name = mnt_wealth_local_subsistence_output value = local_var:mnt_wealth_subsistence_val }
+			change_variable = { name = mnt_wealth_local_gross_output     add = local_var:mnt_wealth_subsistence_val }
+			change_variable = { name = mnt_wealth_local_raw_gross_output add = local_var:mnt_wealth_subsistence_val }
+		}
+	}
+}
+
+mnt_wealth_survey_cache_market_subsistence_output = {
+	# Market scope. The market's location keeps the subsistence output per 1,000 unemployed pops at this market's
+	# prices. The value expires after mnt_wealth_subsistence_output_cache_days, and the next survey here prices it again.
+	if = {
+		limit = { location = { NOT = { has_variable = mnt_wealth_subsistence_output_per_slave } } }
+		save_temporary_scope_as = mnt_wealth_subsistence_market
+		set_local_variable = { name = mnt_wealth_base_goods_value value = 0 }
+
+		goods:clay = {
+			change_local_variable = {
+				name = mnt_wealth_base_goods_value
+				add = { value = "price_in_market(scope:mnt_wealth_subsistence_market)" multiply = mnt_wealth_clay_base_production }
+			}
+		}
+		goods:sand = {
+			change_local_variable = {
+				name = mnt_wealth_base_goods_value
+				add = { value = "price_in_market(scope:mnt_wealth_subsistence_market)" multiply = mnt_wealth_sand_base_production }
+			}
+		}
+		goods:stone = {
+			change_local_variable = {
+				name = mnt_wealth_base_goods_value
+				add = { value = "price_in_market(scope:mnt_wealth_subsistence_market)" multiply = mnt_wealth_stone_base_production }
+			}
+		}
+		goods:lumber = {
+			change_local_variable = {
+				name = mnt_wealth_base_goods_value
+				add = { value = "price_in_market(scope:mnt_wealth_subsistence_market)" multiply = mnt_wealth_lumber_base_production }
+			}
+		}
+		goods:wool = {
+			change_local_variable = {
+				name = mnt_wealth_base_goods_value
+				add = { value = "price_in_market(scope:mnt_wealth_subsistence_market)" multiply = mnt_wealth_wool_base_production }
+			}
+		}
+
+		set_local_variable = {
+			name = mnt_wealth_subsistence_food_value
+			value = { value = food_price multiply = mnt_wealth_subsistence_food_per_peasant }
+		}
+
+		location = {
+			set_variable = {
+				name = mnt_wealth_subsistence_output_per_peasant
+				value = { value = local_var:mnt_wealth_base_goods_value add = local_var:mnt_wealth_subsistence_food_value }
+				days = mnt_wealth_subsistence_output_cache_days
+			}
+			set_variable = {
+				name = mnt_wealth_subsistence_output_per_slave
+				value = local_var:mnt_wealth_base_goods_value
+				days = mnt_wealth_subsistence_output_cache_days
+			}
+		}
+	}
+}
+
+# The estates: the pops of each estate here, the raw power of each estate, and the estates no longer present.
+
+# The survey writes each estate's raw power change straight into the owner's national map, in
+# mnt_wealth_survey_store_estate_pops. The game start setup skips this and builds the national map from every location
+# afterwards.
+
+mnt_wealth_survey_estates = {
+	if = {
+		limit = { has_owner = yes }
+		owner = { save_temporary_scope_as = mnt_wealth_raw_power_country }
+		set_local_variable = { name = mnt_wealth_survey_updates_national value = yes }
+	}
+
+	mnt_wealth_survey_update_estate_data = yes
+	remove_local_variable = mnt_wealth_survey_updates_national
+}
+
+mnt_wealth_survey_update_estate_data = {
+	# An estate with pops here is present. An estate that holds wealth here but has no pops left has departed.
+	# mnt_wealth_survey_store_estate_pops replaces or removes each estate's entry, so the old values stay readable until then.
+	set_variable = { name = mnt_wealth_local_raw_power_total value = 0 }
+	set_local_variable = { name = mnt_wealth_any_estate_departed value = 0 }
+	mnt_wealth_survey_estate_pops = yes
+	mnt_wealth_cache_refresh_relative_power = yes
+	# Departed estates: removes their modifiers and gives their gold to the remaining estates. They are found from this
+	# location's wealth maps, not the owner's estates, because an owner can lack an estate that still holds wealth here.
+	# This runs only when some estate remains to receive the gold and at least one estate departed (or a prior
+	# zero-population tick left unreleased estates behind).
+	set_local_variable = { name = mnt_wealth_freed_investment    value = 0 }
+	set_local_variable = { name = mnt_wealth_freed_estate_wealth value = 0 }
+
+	if = {
+		limit = { var:mnt_wealth_local_raw_power_total > 0 }
+		if = {
+			limit = {
+				OR = {
+					local_var:mnt_wealth_any_estate_departed = 1
+					has_variable = mnt_wealth_has_unreleased_departed
+				}
+			}
+			mnt_wealth_survey_collect_departed_estates = yes
+
+			every_in_local_list = {
+				variable = mnt_wealth_departed_estates
+				save_temporary_scope_as = mnt_wealth_stale_key
+				prev = { mnt_wealth_survey_release_departed_estate = yes }
+			}
+			if = { limit = { has_variable = mnt_wealth_has_unreleased_departed } remove_variable = mnt_wealth_has_unreleased_departed }
+		}
+	}
+	else_if = {
+		limit = { local_var:mnt_wealth_any_estate_departed = 1 }
+		set_variable = { name = mnt_wealth_has_unreleased_departed value = yes }
+	}
+
+	if = {
+		limit = { OR = { local_var:mnt_wealth_freed_investment != 0 local_var:mnt_wealth_freed_estate_wealth != 0 } }
+		mnt_wealth_for_each_estate_in_power_cache = { EFFECT = mnt_wealth_survey_redistribute_to_estate }
+		# The pool is the sum of the estate wealth map. Recount after redistributing departed estates.
+		mnt_wealth_survey_recount_wealth_pool = yes
+	}
+	else_if = {
+		limit = { NOT = { has_variable = mnt_wealth_pool } }
+		mnt_wealth_survey_recount_wealth_pool = yes
+	}
+}
+
+# Counts pops into estates and computes raw power: each pop counts at its pop type's power per pop.
+
+mnt_wealth_survey_estate_pops = {
+	# Dhimmi can take any pop type, and Gaelic clans (is_gaelic_clans) every type but tribesmen and slaves,
+	# so either forces the full pop iteration. The clans need one of the owner privileges below.
+	set_local_variable = { name = mnt_wealth_survey_check_dhimmi value = 0 }
+	set_local_variable = { name = mnt_wealth_survey_check_cossacks value = 0 }
+	if = {
+		limit = {
+			OR = {
+				"local_estate_power(estate_type:dhimmi_estate)" > 0
+				owner ?= {
+					OR = {
+						has_estate_privilege = estate_privilege:tribes_scotland_gaelic_heritage
+						has_estate_privilege = estate_privilege:autonomous_tribes_scotland_gaelic_heritage
+					}
+				}
+			}
+		}
+		mnt_wealth_survey_pops_full = yes
+		set_local_variable = { name = mnt_wealth_survey_check_dhimmi value = 1 }
+		set_local_variable = { name = mnt_wealth_survey_check_cossacks value = 1 }
+	}
+	else = {
+		mnt_wealth_survey_pops_by_type = yes
+		# The dhimmi estate has no power here yet, so the full pop count did not run. Slaves who are dhimmi still belong
+		# to the dhimmi estate, so move them out of the peasants.
+		if = {
+			limit = { local_var:mnt_wealth_pops_slaves > 0 owner ?= { country_has_estate = estate_type:dhimmi_estate } }
+			mnt_wealth_survey_pops_slave_split = yes
+			set_local_variable = { name = mnt_wealth_survey_check_dhimmi value = 1 }
+		}
+		if = {
+			limit = { "local_estate_power(estate_type:cossacks_estate)" > 0 }
+			mnt_wealth_survey_pops_tribesmen_split = yes
+			set_local_variable = { name = mnt_wealth_survey_check_cossacks value = 1 }
+		}
+	}
+
+	set_local_variable = { name = mnt_wealth_had_raw_power_map value = 0 }
+	if = { limit = { has_variable_map = mnt_estate_raw_power } set_local_variable = { name = mnt_wealth_had_raw_power_map value = 1 } }
+	if = {
+		limit = { has_local_variable = mnt_wealth_survey_updates_national }
+		set_local_variable = { name = mnt_wealth_nat_rp_any_delta value = 0 }
+		set_local_variable = { name = mnt_wealth_nat_rp_delta_nobles value = 0 }
+		set_local_variable = { name = mnt_wealth_nat_rp_delta_clergy value = 0 }
+		set_local_variable = { name = mnt_wealth_nat_rp_delta_burghers value = 0 }
+		set_local_variable = { name = mnt_wealth_nat_rp_delta_peasants value = 0 }
+		set_local_variable = { name = mnt_wealth_nat_rp_delta_dhimmi value = 0 }
+		set_local_variable = { name = mnt_wealth_nat_rp_delta_tribes value = 0 }
+		set_local_variable = { name = mnt_wealth_nat_rp_delta_cossacks value = 0 }
+	}
+	set_local_variable = { name = mnt_wealth_pops_raw_power_total value = 0 }
+	mnt_wealth_survey_store_estate_pops = { ESTATE = nobles }
+	mnt_wealth_survey_store_estate_pops = { ESTATE = clergy }
+	mnt_wealth_survey_store_estate_pops = { ESTATE = burghers }
+	mnt_wealth_survey_store_estate_pops = { ESTATE = peasants }
+	if = {
+		limit = {
+			OR = {
+				local_var:mnt_wealth_survey_check_dhimmi = 1
+				AND = {
+					local_var:mnt_wealth_had_raw_power_map = 1
+					is_key_in_variable_map = { name = mnt_estate_raw_power target = estate_type:dhimmi_estate }
+				}
+			}
+		}
+		mnt_wealth_survey_store_estate_pops = { ESTATE = dhimmi }
+	}
+	mnt_wealth_survey_store_estate_pops = { ESTATE = tribes }
+	if = {
+		limit = {
+			OR = {
+				local_var:mnt_wealth_survey_check_cossacks = 1
+				AND = {
+					local_var:mnt_wealth_had_raw_power_map = 1
+					is_key_in_variable_map = { name = mnt_estate_raw_power target = estate_type:cossacks_estate }
+				}
+			}
+		}
+		mnt_wealth_survey_store_estate_pops = { ESTATE = cossacks }
+	}
+	set_variable = { name = mnt_wealth_local_raw_power_total value = local_var:mnt_wealth_pops_raw_power_total }
+	# Apply all non-zero national raw-power deltas in one country scope switch per location.
+	if = {
+		limit = {
+			has_local_variable = mnt_wealth_survey_updates_national
+			local_var:mnt_wealth_nat_rp_any_delta = 1
+		}
+		scope:mnt_wealth_raw_power_country = {
+			set_local_variable = { name = mnt_wealth_country_has_nat_rp_map value = 0 }
+			if = {
+				limit = { has_variable_map = mnt_wealth_national_estate_raw_power }
+				set_local_variable = { name = mnt_wealth_country_has_nat_rp_map value = 1 }
+			}
+			if = { limit = { local_var:mnt_wealth_nat_rp_delta_nobles != 0 } mnt_wealth_survey_apply_batched_nat_rp_delta = { ESTATE = nobles } }
+			if = { limit = { local_var:mnt_wealth_nat_rp_delta_clergy != 0 } mnt_wealth_survey_apply_batched_nat_rp_delta = { ESTATE = clergy } }
+			if = { limit = { local_var:mnt_wealth_nat_rp_delta_burghers != 0 } mnt_wealth_survey_apply_batched_nat_rp_delta = { ESTATE = burghers } }
+			if = { limit = { local_var:mnt_wealth_nat_rp_delta_peasants != 0 } mnt_wealth_survey_apply_batched_nat_rp_delta = { ESTATE = peasants } }
+			if = { limit = { local_var:mnt_wealth_nat_rp_delta_tribes != 0 } mnt_wealth_survey_apply_batched_nat_rp_delta = { ESTATE = tribes } }
+			if = { limit = { local_var:mnt_wealth_nat_rp_delta_dhimmi != 0 } mnt_wealth_survey_apply_batched_nat_rp_delta = { ESTATE = dhimmi } }
+			if = { limit = { local_var:mnt_wealth_nat_rp_delta_cossacks != 0 } mnt_wealth_survey_apply_batched_nat_rp_delta = { ESTATE = cossacks } }
+		}
+	}
+}
+
+mnt_wealth_survey_clear_pop_counts = {
+	set_local_variable = { name = mnt_wealth_pops_nobles        value = 0 }
+	set_local_variable = { name = mnt_wealth_pops_clergy        value = 0 }
+	set_local_variable = { name = mnt_wealth_pops_burghers      value = 0 }
+	set_local_variable = { name = mnt_wealth_pops_peasants      value = 0 }
+	set_local_variable = { name = mnt_wealth_pops_dhimmi        value = 0 }
+	set_local_variable = { name = mnt_wealth_pops_tribes        value = 0 }
+	set_local_variable = { name = mnt_wealth_pops_cossacks      value = 0 }
+	set_local_variable = { name = mnt_wealth_raw_power_nobles   value = 0 }
+	set_local_variable = { name = mnt_wealth_raw_power_clergy   value = 0 }
+	set_local_variable = { name = mnt_wealth_raw_power_burghers value = 0 }
+	set_local_variable = { name = mnt_wealth_raw_power_peasants value = 0 }
+	set_local_variable = { name = mnt_wealth_raw_power_dhimmi   value = 0 }
+	set_local_variable = { name = mnt_wealth_raw_power_tribes   value = 0 }
+	set_local_variable = { name = mnt_wealth_raw_power_cossacks value = 0 }
+}
+
+mnt_wealth_survey_pops_by_type = {
+	set_local_variable = { name = mnt_wealth_pops_dhimmi        value = 0 }
+	set_local_variable = { name = mnt_wealth_pops_cossacks      value = 0 }
+	set_local_variable = { name = mnt_wealth_raw_power_dhimmi   value = 0 }
+	set_local_variable = { name = mnt_wealth_raw_power_cossacks value = 0 }
+
+	set_local_variable = { name = mnt_wealth_pops_nobles        value = num_pop_type:nobles }
+	set_local_variable = { name = mnt_wealth_pops_clergy        value = num_pop_type:clergy }
+	set_local_variable = { name = mnt_wealth_pops_burghers      value = num_pop_type:burghers }
+	set_local_variable = { name = mnt_wealth_pops_tribes        value = num_pop_type:tribesmen }
+	set_local_variable = { name = mnt_wealth_pops_slaves        value = num_pop_type:slaves }
+	set_local_variable = { name = mnt_wealth_pops_laborers_cnt  value = num_pop_type:laborers }
+	set_local_variable = { name = mnt_wealth_pops_soldiers_cnt  value = num_pop_type:soldiers }
+	set_local_variable = { name = mnt_wealth_pops_peasants_cnt  value = num_pop_type:peasants }
+	set_local_variable = {
+		name = mnt_wealth_pops_peasants
+		value = {
+			value = local_var:mnt_wealth_pops_laborers_cnt
+			add = local_var:mnt_wealth_pops_soldiers_cnt
+			add = local_var:mnt_wealth_pops_peasants_cnt
+			add = local_var:mnt_wealth_pops_slaves
+		}
+	}
+
+	set_local_variable = {
+		name = mnt_wealth_raw_power_nobles
+		value = { value = local_var:mnt_wealth_pops_nobles multiply = mnt_wealth_nobles_power_per_pop }
+	}
+	set_local_variable = {
+		name = mnt_wealth_raw_power_clergy
+		value = { value = local_var:mnt_wealth_pops_clergy multiply = mnt_wealth_clergy_power_per_pop }
+	}
+	set_local_variable = {
+		name = mnt_wealth_raw_power_burghers
+		value = { value = local_var:mnt_wealth_pops_burghers multiply = mnt_wealth_burghers_power_per_pop }
+	}
+	set_local_variable = {
+		name = mnt_wealth_raw_power_tribes
+		value = { value = local_var:mnt_wealth_pops_tribes multiply = mnt_wealth_tribesmen_power_per_pop }
+	}
+	set_local_variable = {
+		name = mnt_wealth_raw_power_peasants
+		value = {
+			value = { value = local_var:mnt_wealth_pops_laborers_cnt multiply = mnt_wealth_laborers_power_per_pop }
+			add   = { value = local_var:mnt_wealth_pops_soldiers_cnt multiply = mnt_wealth_soldiers_power_per_pop }
+			add   = { value = local_var:mnt_wealth_pops_peasants_cnt multiply = mnt_wealth_peasants_power_per_pop }
+		}
+	}
+}
+
+mnt_wealth_survey_pops_full = {
+	mnt_wealth_survey_clear_pop_counts = yes
+	every_pop = {
+		if = {
+			limit = { pop_type = pop_type:tribesmen }
+
+			if = { limit = { is_cossacks = yes } mnt_wealth_survey_pop_into_estate = { ESTATE = cossacks } }
+			else = { mnt_wealth_survey_pop_into_estate = { ESTATE = tribes } }
+		}
+		else_if = {
+			limit = { is_dhimmi = yes }
+			mnt_wealth_survey_pop_into_estate = { ESTATE = dhimmi }
+		}
+		else_if = {
+			# The vanilla pop types check dhimmi first, then the clans; slaves never join the tribes estate.
+			limit = { NOT = { pop_type = pop_type:slaves } is_gaelic_clans = yes }
+			mnt_wealth_survey_pop_into_estate = { ESTATE = tribes }
+		}
+		else_if = {
+			limit = { pop_type = pop_type:nobles }
+			mnt_wealth_survey_pop_into_estate = { ESTATE = nobles }
+		}
+		else_if = {
+			limit = { pop_type = pop_type:clergy }
+			mnt_wealth_survey_pop_into_estate = { ESTATE = clergy }
+		}
+		else_if = {
+			limit = { pop_type = pop_type:burghers }
+			mnt_wealth_survey_pop_into_estate = { ESTATE = burghers }
+		}
+		else = {
+			mnt_wealth_survey_pop_into_estate = { ESTATE = peasants }
+		}
+	}
+}
+
+# Call: mnt_wealth_survey_pop_into_estate = { ESTATE = nobles|clergy|burghers|peasants|... }
+mnt_wealth_survey_pop_into_estate = {
+	change_local_variable = { name = mnt_wealth_pops_$ESTATE$ add = pop_size }
+	change_local_variable = {
+		name = mnt_wealth_raw_power_$ESTATE$
+		add = { value = pop_size multiply = mnt_wealth_pop_power_per_pop }
+	}
+}
+
+mnt_wealth_survey_pops_slave_split = {
+	every_pop = {
+		limit = { pop_type = pop_type:slaves is_dhimmi = yes }
+		change_local_variable = { name = mnt_wealth_pops_dhimmi add = pop_size }
+		change_local_variable = { name = mnt_wealth_pops_peasants subtract = pop_size }
+
+		set_local_variable = {
+			name = mnt_wealth_pop_raw_power
+			value = { value = pop_size multiply = mnt_wealth_slaves_power_per_pop }
+		}
+
+		change_local_variable = { name = mnt_wealth_raw_power_dhimmi add = local_var:mnt_wealth_pop_raw_power }
+		change_local_variable = { name = mnt_wealth_raw_power_peasants subtract = local_var:mnt_wealth_pop_raw_power }
+	}
+}
+
+mnt_wealth_survey_pops_tribesmen_split = {
+	set_local_variable = { name = mnt_wealth_pops_tribes      value = 0 }
+	set_local_variable = { name = mnt_wealth_raw_power_tribes value = 0 }
+
+	every_pop = {
+		limit = { pop_type = pop_type:tribesmen }
+
+		if = { limit = { is_cossacks = yes } mnt_wealth_survey_pop_into_estate = { ESTATE = cossacks } }
+		else = { mnt_wealth_survey_pop_into_estate = { ESTATE = tribes } }
+	}
+}
+
+# Call: mnt_wealth_survey_store_estate_pops = { ESTATE = nobles|clergy|burghers|peasants|... }
+mnt_wealth_survey_store_estate_pops = {
+	if = {
+		limit = { local_var:mnt_wealth_pops_$ESTATE$ > 0 }
+		set_local_variable = { name = mnt_wealth_estate_key value = estate_type:$ESTATE$_estate }
+		if = {
+			limit = {
+				local_var:mnt_wealth_had_raw_power_map = 1
+				is_key_in_variable_map = { name = mnt_estate_raw_power target = local_var:mnt_wealth_estate_key }
+			}
+			# Existing estate: location map keys are already initialized; record non-zero delta for batched country update.
+			if = {
+				limit = { has_local_variable = mnt_wealth_survey_updates_national }
+				set_local_variable = {
+					name = mnt_wealth_nat_rp_delta_$ESTATE$
+					value = {
+						value = local_var:mnt_wealth_raw_power_$ESTATE$
+						subtract = "variable_map(mnt_estate_raw_power|local_var:mnt_wealth_estate_key)"
+					}
+				}
+				if = {
+					limit = { local_var:mnt_wealth_nat_rp_delta_$ESTATE$ != 0 }
+					set_local_variable = { name = mnt_wealth_nat_rp_any_delta value = 1 }
+					add_to_variable_map = {
+						name = mnt_estate_raw_power
+						key = local_var:mnt_wealth_estate_key
+						value = local_var:mnt_wealth_raw_power_$ESTATE$
+					}
+				}
+			}
+			else = {
+				add_to_variable_map = {
+					name = mnt_estate_raw_power
+					key = local_var:mnt_wealth_estate_key
+					value = local_var:mnt_wealth_raw_power_$ESTATE$
+				}
+			}
+		}
+		else = {
+			# Newly arrived estate: old raw power was 0.
+			if = {
+				limit = {
+					has_local_variable = mnt_wealth_survey_updates_national
+					local_var:mnt_wealth_raw_power_$ESTATE$ != 0
+				}
+				set_local_variable = { name = mnt_wealth_nat_rp_delta_$ESTATE$ value = local_var:mnt_wealth_raw_power_$ESTATE$ }
+				set_local_variable = { name = mnt_wealth_nat_rp_any_delta value = 1 }
+			}
+			add_to_variable_map = {
+				name = mnt_estate_raw_power
+				key = local_var:mnt_wealth_estate_key
+				value = local_var:mnt_wealth_raw_power_$ESTATE$
+			}
+			mnt_wealth_add_location_estate_map_keys = { KEY = local_var:mnt_wealth_estate_key }
+		}
+		change_local_variable = { name = mnt_wealth_pops_raw_power_total add = local_var:mnt_wealth_raw_power_$ESTATE$ }
+	}
+	else_if = {
+		# Estate has no pops left but still had raw power here: departed.
+		limit = {
+			local_var:mnt_wealth_had_raw_power_map = 1
+			is_key_in_variable_map = { name = mnt_estate_raw_power target = estate_type:$ESTATE$_estate }
+		}
+		set_local_variable = { name = mnt_wealth_estate_key value = estate_type:$ESTATE$_estate }
+		if = {
+			limit = { has_local_variable = mnt_wealth_survey_updates_national }
+			set_local_variable = {
+				name = mnt_wealth_nat_rp_delta_$ESTATE$
+				value = { value = "variable_map(mnt_estate_raw_power|local_var:mnt_wealth_estate_key)" multiply = -1 }
+			}
+			if = {
+				limit = { local_var:mnt_wealth_nat_rp_delta_$ESTATE$ != 0 }
+				set_local_variable = { name = mnt_wealth_nat_rp_any_delta value = 1 }
+			}
+		}
+		remove_from_variable_map = { name = mnt_estate_raw_power key = local_var:mnt_wealth_estate_key }
+		if = { limit = { NOT = { has_variable_map = mnt_estate_raw_power } } set_local_variable = { name = mnt_wealth_had_raw_power_map value = 0 } }
+		set_local_variable = { name = mnt_wealth_any_estate_departed value = 1 }
+	}
+}
+
+# Country scope. Applies non-zero local_var:mnt_wealth_nat_rp_delta_$ESTATE$ to mnt_wealth_national_estate_raw_power.
+mnt_wealth_survey_apply_batched_nat_rp_delta = {
+	set_local_variable = { name = mnt_wealth_estate_key value = estate_type:$ESTATE$_estate }
+	if = {
+		limit = {
+			local_var:mnt_wealth_country_has_nat_rp_map = 1
+			is_key_in_variable_map = { name = mnt_wealth_national_estate_raw_power target = local_var:mnt_wealth_estate_key }
+		}
+		set_local_variable = {
+			name = mnt_wealth_raw_power_running
+			value = {
+				value = "variable_map(mnt_wealth_national_estate_raw_power|local_var:mnt_wealth_estate_key)"
+				add = local_var:mnt_wealth_nat_rp_delta_$ESTATE$
+			}
+		}
+		add_to_variable_map = {
+			name = mnt_wealth_national_estate_raw_power
+			key = local_var:mnt_wealth_estate_key
+			value = local_var:mnt_wealth_raw_power_running
+		}
+	}
+	else = {
+		mnt_wealth_add_country_estate_map_keys = { KEY = local_var:mnt_wealth_estate_key }
+		add_to_variable_map = {
+			name = mnt_wealth_national_estate_raw_power
+			key = local_var:mnt_wealth_estate_key
+			value = local_var:mnt_wealth_nat_rp_delta_$ESTATE$
+		}
+		set_local_variable = { name = mnt_wealth_country_has_nat_rp_map value = 1 }
+	}
+}
+
+# Estates holding wealth or investment here with no pops left, collected before anything is removed from the maps.
+
+mnt_wealth_survey_collect_departed_estates = {
+	clear_local_variable_list = mnt_wealth_departed_estates
+	save_temporary_scope_as = mnt_wealth_departed_scan_location
+
+	every_key_in_variable_map = {
+		variable = mnt_wealth_estate_wealth
+		save_temporary_scope_as = mnt_wealth_departed_key
+		scope:mnt_wealth_departed_scan_location = { mnt_wealth_survey_note_departed_estate = yes }
+	}
+	every_key_in_variable_map = {
+		variable = mnt_wealth_invested_wealth
+		save_temporary_scope_as = mnt_wealth_departed_key
+		scope:mnt_wealth_departed_scan_location = { mnt_wealth_survey_note_departed_estate = yes }
+	}
+}
+
+mnt_wealth_survey_note_departed_estate = {
+	if = {
+		limit = {
+			NOT = { is_key_in_variable_map = { name = mnt_estate_raw_power target = scope:mnt_wealth_departed_key } }
+			NOT = {
+				is_target_in_local_variable_list = { name = mnt_wealth_departed_estates target = scope:mnt_wealth_departed_key }
+			}
+		}
+		add_to_local_variable_list = { name = mnt_wealth_departed_estates target = scope:mnt_wealth_departed_key }
+	}
+}
+
+# Strips a departed estate's modifiers and adds its wealth (including neglect debt) to the freed totals. Nothing is
+# written off. Once every departed estate is released, the remaining estates share the freed totals.
+
+mnt_wealth_survey_release_departed_estate = {
+	set_local_variable = { name = mnt_wealth_estate_key value = scope:mnt_wealth_stale_key }
+	mnt_wealth_run_effect_with_estate_name = { EFFECT = mnt_wealth_survey_release_departed_estate_by_name }
+
+	if = {
+		limit = {
+			has_variable_map = mnt_wealth_invested_wealth
+			is_key_in_variable_map = { name = mnt_wealth_invested_wealth target = local_var:mnt_wealth_estate_key }
+		}
+
+		change_local_variable = { name = mnt_wealth_freed_investment add = mnt_wealth_get_invested_wealth }
+		remove_from_variable_map = { name = mnt_wealth_invested_wealth key = local_var:mnt_wealth_estate_key }
+	}
+
+	if = {
+		limit = {
+			has_variable_map = mnt_wealth_estate_wealth
+			is_key_in_variable_map = { name = mnt_wealth_estate_wealth target = local_var:mnt_wealth_estate_key }
+		}
+
+		change_local_variable = { name = mnt_wealth_freed_estate_wealth add = mnt_wealth_get_estate_wealth }
+		remove_from_variable_map = { name = mnt_wealth_estate_wealth key = local_var:mnt_wealth_estate_key }
+	}
+}
+
+# Call: mnt_wealth_survey_release_departed_estate_by_name = { ESTATE = nobles|clergy|burghers|peasants|... }
+mnt_wealth_survey_release_departed_estate_by_name = {
+	mnt_wealth_cache_remove_estate_investment_modifiers = { ESTATE = $ESTATE$ }
+	if = { limit = { has_variable = mnt_wealth_building_cap_$ESTATE$ }  remove_variable = mnt_wealth_building_cap_$ESTATE$ }
+	if = { limit = { has_variable = mnt_wealth_applied_level_$ESTATE$ } remove_variable = mnt_wealth_applied_level_$ESTATE$ }
+}
+
+# Gives each remaining estate a share of what the departed estates freed, debt included, by its share of the pops
+# here. It uses this survey's raw power, which always sums to one. The engine's relative power can read zero for every
+# estate on the tick a location changes owner.
+
+mnt_wealth_survey_redistribute_to_estate = {
+	set_local_variable = {
+		name = mnt_wealth_relative_power
+		value = { value = mnt_wealth_get_estate_raw_power divide = var:mnt_wealth_local_raw_power_total }
+	}
+
+	if = {
+		limit = { local_var:mnt_wealth_freed_investment != 0 }
+		set_local_variable = {
+			name = mnt_wealth_new_invested_wealth
+			value = {
+				value = mnt_wealth_get_invested_wealth
+				add = { value = local_var:mnt_wealth_freed_investment multiply = local_var:mnt_wealth_relative_power }
+			}
+		}
+
+		add_to_variable_map = {
+			name = mnt_wealth_invested_wealth
+			key = local_var:mnt_wealth_estate_key
+			value = local_var:mnt_wealth_new_invested_wealth
+		}
+	}
+
+	if = {
+		limit = { local_var:mnt_wealth_freed_estate_wealth != 0 }
+		set_local_variable = {
+			name = mnt_wealth_new_estate_wealth
+			value = {
+				value = mnt_wealth_get_estate_wealth
+				add = { value = local_var:mnt_wealth_freed_estate_wealth multiply = local_var:mnt_wealth_relative_power }
+			}
+		}
+
+		add_to_variable_map = {
+			name = mnt_wealth_estate_wealth
+			key = local_var:mnt_wealth_estate_key
+			value = local_var:mnt_wealth_new_estate_wealth
+		}
+	}
+	mnt_wealth_repay_estate_debt_from_wealth = yes
+}
+
+mnt_wealth_survey_recount_wealth_pool = {
+	set_local_variable = { name = mnt_wealth_pool_recount value = 0 }
+	save_temporary_scope_as = mnt_wealth_pool_recount_location
+
+	every_key_in_variable_map = {
+		variable = mnt_wealth_estate_wealth
+		save_temporary_scope_as = mnt_wealth_pool_recount_key
+
+		scope:mnt_wealth_pool_recount_location = {
+			change_local_variable = {
+				name = mnt_wealth_pool_recount
+				add = "variable_map(mnt_wealth_estate_wealth|scope:mnt_wealth_pool_recount_key)"
+			}
+		}
+	}
+
+	set_variable = { name = mnt_wealth_pool value = local_var:mnt_wealth_pool_recount }
+}
+
+# Wages. The survey and the cache (MnT_wealth_estate_update.txt) set them, and nothing else does.
+
+mnt_wealth_survey_set_location_wages = {
+	set_local_variable = { name = mnt_wealth_live_wage_rate_val value = mnt_wealth_live_wage_rate }
+	set_variable = { name = mnt_wealth_current_wage_rate value = local_var:mnt_wealth_live_wage_rate_val }
+	set_variable = {
+		name = mnt_wealth_local_wages
+		value = { value = local_var:mnt_wealth_live_wage_rate_val multiply = var:mnt_wealth_local_gross_output }
+	}
+
+	set_local_variable = {
+		name = mnt_wealth_wage_burden_size
+		# Rounded to steps of mnt_wealth_wage_rounding_factor, so small drifts do not replace the modifier.
+		value = {
+			value = local_var:mnt_wealth_live_wage_rate_val
+			multiply = 100
+			divide = mnt_wealth_wage_rounding_factor
+			round = yes
+			multiply = mnt_wealth_wage_rounding_factor
+		}
+	}
+
+	if = {
+		limit = { local_var:mnt_wealth_wage_burden_size > 0 }
+		mnt_wealth_apply_sized_modifier = {
+			MODIFIER = mnt_wealth_wage_burden
+			SIZE = local_var:mnt_wealth_wage_burden_size
+		}
+	}
+	else = {
+		mnt_wealth_remove_sized_modifier = { MODIFIER = mnt_wealth_wage_burden }
+	}
+}

@@ -1,0 +1,175 @@
+# Pops
+
+## Pop caps, promotion and demotion (exe 1.4.9 and game, 2026-12-04)
+
+Keywords: pop cap, promotion, demotion, desired pop, employment, exe trace
+Related: [Pop growth (exe 1.4.9, static, 2026-12-06)](#pop-growth-exe-149-static-2026-12-06), [Pop promotion (exe 1.4.9, static, 2026-12-06)](#pop-promotion-exe-149-static-2026-12-06), [Pop migration (exe 1.4.9, static, 2026-12-06)](#pop-migration-exe-149-static-2026-12-06), [Modifiers That Scale for Free](../script/modifiers.md#modifiers-that-scale-for-free)
+
+Decoded in the monthly location pass `0x143395e70`. Checked on Florence in the v0.3.0 fix run, April 1595.
+
+**The cap**
+- Each pop type with `has_cap = yes` (nobles, clergy, burghers, laborers in MnT) has a cap per location. `[Location.GetPopCap(GetPopTypeByName('burghers'))]` reads it in script text; `GetPopCapTooltip` lists the sources.
+- Every level of a building whose `pop_type` is the capped type adds its full `employment_size` to the cap. This holds while the building hires nobody, whether it is unprofitable or closed: Florence's open, unprofitable 13-level Tailors' Guild hired 0 burghers and still added 1,300. Riga's cap of 11,130 equals the sum of full job sizes only when its closed 1-level Gunsmith adds 100, and partly hiring buildings (Winery 280 of 400) add their full size (game).
+- Other sources: `local_burghers_desired_pop` (city rank 1.0 = 1,000), the scaled modifiers per population, societal values, advances.
+
+**Promotion** (`0x143395e70`, promotion block)
+- For each pop of at least `MIN_SIZE_TO_BLOCK_PROMOTION` (peasants always), the amount is promotion speed times a factor. The factor (`0x143135cd0`) is 1 for every pop type except tribesmen.
+- Each `promote_to` target gets that amount times its weight. A capped target receives at most its headroom under the cap, and nothing at or over the cap.
+- Jobs and unemployment are not read.
+
+**Demotion** (`0x143395e70`, demotion block)
+- Speed = `local_pop_demotion_speed` and modifiers, global included, floored at 0. MnT's `MnT_pop_demote_fix.txt` sets it to twice the promotion speed.
+- For each pop type over its cap: demote min(amount over the cap, speed, size of the largest pop of that type). The pops go to the first pop already in the location whose type is in the demoting type's target list (history reason "became peasants having lost social status").
+- A pop type at or under its cap never demotes. Jobs and unemployment are not read.
+
+**Hiring** (game and exe 1.4.9)
+- Decoded (exe 1.4.9, save-checked on 1338-05): each month the market pass computes a building's possible profit at full employment: level x access x fill x (output x (1 + production efficiency) x price - input cost), at the prices of its own market. Wages, upkeep and owner cuts are not in it. A line with input fill 0 adds 0, so a building with every line empty counts as profitable.
+- If the possible profit is below 0 and the building is not subsidized, its hiring target (`employment_requirement`, percent of level x `employment_size`) drops by `UNPROFITABLE_BUILDING_WORKERS_LAID_OFF_PERCENTAGE` (10) points, status `LayingOff`. Otherwise a target under 100 rises by `PROFITABLE_BUILDING_WORKERS_REHIRED_PERCENTAGE` (10) points, status `Rehiring`. So a losing building reaches 0 jobs after at most 10 months.
+- Hiring runs once a month, after the market pass (task 980). Where a location has more pops of a type than full jobs, every building gets level x size x target. Otherwise buildings fill in the owner's employment system priority order, capped by the unemployed of that type. MnT keeps vanilla `first_come_first_serve`, so older buildings fill first. There is no daily hiring step.
+- The market pass of month M uses the employment and the unemployed peasants set in month M-1. So laid-off peasants raise base production one month later.
+- A building whose possible profit is below 0 shows employment size 0 and hires nobody, while it stays open. Every Florence burgher building with negative possible profit hired 0.
+- `building_employment_size_amount` (building scope) is the jobs the building offers now: `employment_size` × level for an open building, 0 for an open building with input access 0 or potential profit below 0. A closed building (`is_opened = no`) still reads its full jobs while it hires nobody (Florence 1837: closed Mason offer 4.5, hired 0). So jobs the cap counts but no building offers = full size − (offered if open, else 0) (game, 1.4.9, 2026-12-05).
+- `local_<type>_desired_pop = -1` sized N takes N × 1,000 pops off the cap, the same unit as `employment_size`: size 2.48 showed -2,480 in Florence's burgher cap tooltip (game, 2026-12-05).
+- `unemployed_pops_of_pop_type_in_location` and the census "Unemployed <type>" columns go negative when the location has unfilled jobs of that type. A negative value is the number of open jobs (user, 2026-12-05).
+
+**Result:** buildings that do not hire still hold the cap up, so their pops stay as unemployed pops at the cap. Florence had 21,828 burghers at a cap of 21,821, 9,530 burgher jobs and 12,298 unemployed burghers. 94 burgher building levels hired nobody and held 9,400 of the cap.
+
+**Building `modifier` and `raw_modifier` scaling (game, 1.4.9, 2026-12-04):** a building's `modifier` block scales by level × input goods access (`Building.GetInputGoodsAccess`) × the share of its jobs it offers. Sivas Potters' Guild offering 40 of 100 jobs at access 0.94 gave +37 `local_burghers_desired_pop` from 0.1. `raw_modifier` scales by level × input goods access: Larnaca Winery at access 0.50 gave -50 from -0.1. A building that hires nobody reads input access 0.00, so both blocks give nothing; buildings without input goods (rubble) always read 1. Checked in Florence 1597: removing one level of a Tannery that hired 0 at access 0 lowered the burgher cap by its full 100 job slots, so its -0.1 raw line had applied nothing. The building tooltip (`GetLocationModifiers`) shows the raw value per level unscaled, which hides this.
+
+**Cap formula (exe 1.4.9, `0x1433b3d80`, 2026-12-04).** One function computes the cap and builds `GetPopCapTooltip`, so the tooltip matches the real cap. `0x143197c40` stores it per location; the monthly pop pass refreshes it first each month.
+- Flat part = `global_X_desired_pop` + `local_X_desired_pop` + the country city or rural variant + the building term.
+- Building term = employment_size × level for every building whose type's `pop_type` matches. It reads nothing else: not open or closed, hired workers, profit or input access.
+- For pop types with a flag (likely `upper = yes`: nobles, clergy, burghers), the flat part, building term included, is multiplied by 1 + `local_upper_class_capacity_modifier` + `global_upper_class_capacity_modifier`. `province_starving` sets the local one to -0.5.
+- Scaled part = population × (`local_X_desired_pop_scaled` + `global_X_desired_pop_scaled` + city or rural variant). The upper-class factor does not apply to it.
+- Cap = max(0, flat + scaled - levies of that pop type raised).
+- No define enters the cap. `POP_JOB_SURPLUS_SCALE_CAP`, `MIN_SIZE_TO_BLOCK_PROMOTION`, `LONG_TIME_TO_FILL_EMPLOYEES_FROM_PROMOTES` and the `NEconomy` layoff and rehire defines are not read by it. Not confirmed: the flag is `upper`, and which branch is city.
+
+## Pop growth (exe 1.4.9, static, 2026-12-06)
+
+Keywords: pop growth, population growth, food, exe trace
+Related: [Pop caps, promotion and demotion (exe 1.4.9 and game, 2026-12-04)](#pop-caps-promotion-and-demotion-exe-149-and-game-2026-12-04), [Pop promotion (exe 1.4.9, static, 2026-12-06)](#pop-promotion-exe-149-static-2026-12-06), [Pop migration (exe 1.4.9, static, 2026-12-06)](#pop-migration-exe-149-static-2026-12-06), [Modifiers That Scale for Free](../script/modifiers.md#modifiers-that-scale-for-free)
+
+Decoded from Ghidra only; not yet checked on a live game.
+
+**Growth rate** (`0x14273f5c0`, also builds the `GetPopGrowthInfo` tooltip). The rate is yearly.
+- rate = food bonus + `local_population_growth` + `global_population_growth`. No multiplier modifier applies.
+- If the location has `cap_maximum_population_growth_at_zero` above 0, the rate is min(rate, 0).
+- Food bonus = `FOOD_SURPLUS_POP_GROWTH` × surplus factor + `FOOD_STORAGE_POP_GROWTH` × storage factor. It applies only while the province has food capacity, has stored food, and is not about to run out this month.
+- Surplus factor (`0x14335bf80`) = clamp(monthly food balance / monthly consumption / (`GROWTH_FROM_FOOD_SURPLUS_THRESHOLD` − 1), 0, 1). With the vanilla 1.25, a surplus of 25% of consumption gives the full bonus.
+- Storage factor = min(stored food / yearly consumption, `GROWTH_FROM_FOOD_MULTIPLIER_MAX`) / that max. With the vanilla 2, two years of stored food gives the full bonus.
+- The province food update `0x14335a790` stores both factors at province +0x5f8 and +0x600. Ghidra drops the food bonus from the call to the modifier sum `0x14319a2f0`; the disassembly passes it as the base (stack argument 13, `rdi`).
+
+**Monthly births** (`0x143395e70`, growth block)
+- births = location population × rate / 12.
+- Rate at or below 0: every pop shrinks by births × its share of the location population. Pop type modifiers and `growth_is_primary_culture` do not apply.
+- Rate above 0: eligible pops are all pops, or with `growth_is_primary_culture` only pops whose culture status (pop +0x13c) is below 3. Status values, from the country culture lists in `0x143ccbd50`: 0 primary, 1 accepted, 2 tolerated, 3 no policy, 4 discriminated.
+- Each eligible pop grows by births × (pop size / eligible total) × (1 + `local_<type>_pop_growth` + `global_<type>_pop_growth`), floored at 0.
+- The pop type factor is not normalized. A +100% type modifier doubles that type's births and raises the location total. A factor at or below 0 stops that type's growth but never shrinks it.
+- If no eligible pop exists, or no eligible pop of the default type (world database +0x1008, peasants per the tooltip text) exists, the engine queues a new pop of that type with max(births, 0.001). The type factor does not apply to it.
+
+**Engine-applied static modifiers** (`0x1431b07c0`, location update)
+- Population at or below capacity: `approaching_capacity` at scale clamp((population / capacity − `GROWTH_DAMPING_START`) / (1 − `GROWTH_DAMPING_START`), 0, 1). Vanilla 0.6 starts it at 60% of capacity.
+- Population above capacity: `overpopulation` at scale (population − capacity) / capacity, and `overpopulation_growth` at scale 1 + that excess.
+- `abundant_free_land` (full scale) applies when free capacity is at least 90% and population is below 10 (10,000 people), if `free_capacity_attracts_pops` is set. `cheap_food_in_location` and `expensive_food_in_location` scale with the food price; that scale is not decoded.
+- Registry slots (`0x1449e0250`): overpopulation +0x430, overpopulation_growth +0x440, looted +0x510, expensive food +0x540, cheap food +0x550, abundant_free_land +0x6a0, approaching_capacity +0x6b0.
+
+## Pop promotion (exe 1.4.9, static, 2026-12-06)
+
+Keywords: promotion, pop type change, exe trace
+Related: [Pop caps, promotion and demotion (exe 1.4.9 and game, 2026-12-04)](#pop-caps-promotion-and-demotion-exe-149-and-game-2026-12-04), [Pop growth (exe 1.4.9, static, 2026-12-06)](#pop-growth-exe-149-static-2026-12-06), [Pop migration (exe 1.4.9, static, 2026-12-06)](#pop-migration-exe-149-static-2026-12-06), [Modifiers That Scale for Free](../script/modifiers.md#modifiers-that-scale-for-free)
+
+Decoded in the monthly pop pass `0x143395e70` (tick task `968_PopsMonthlyUpdate`). Extends the promotion notes under "Pop caps, promotion and demotion".
+
+- Speed = (`local_pop_promotion_speed` + `local_pop_promotion_speed_scaled` × location population + `global_pop_promotion_speed`) × max(0, 1 + `local_pop_promotion_speed_modifier` + `global_pop_promotion_speed_modifier`). The modifier sum `0x14319a2f0` uses this form for every local/global pair.
+- Only one pop per pop type promotes each month: the largest pop of each type with `grow = yes` (pop type +0x149).
+- A pop smaller than `MIN_SIZE_TO_BLOCK_PROMOTION` (0.5 = 500 people) does not promote, except pops of the default type (peasants).
+- Source amount = speed × source factor. The source factor (`0x143135cd0`) is 1, except for `tribal_rules = yes` types (tribesmen):
+  - Owner has `block_tribal_promotion`: 0.
+  - Otherwise 1 + `local_tribal_promotion` + `global_tribal_promotion`; 1 when both are 0.
+  - No owner: 1 if `local_tribal_promotion` is not 0, else 0.
+- For each `promote_to` target: amount = source amount × the target type's `promotion_factor`, capped at the source pop's size. The factor of the target, not the source, applies. Default `promotion_factor` is 1.0 (constructor `0x144d02430`).
+- A target with `has_cap = yes` (+0x14a) receives at most its headroom under the cap, and nothing at or over the cap.
+- The promoted pops join a target pop of the same culture and religion (history reason 6), or the engine queues a new pop.
+- The promotion speed is not multiplied by the source pop's size. A pop of 0.6 and a pop of 60 promote the same amount per target.
+
+## Pop migration (exe 1.4.9, static, 2026-12-06)
+
+Keywords: migration, attraction, exe trace
+Related: [Pop caps, promotion and demotion (exe 1.4.9 and game, 2026-12-04)](#pop-caps-promotion-and-demotion-exe-149-and-game-2026-12-04), [Pop growth (exe 1.4.9, static, 2026-12-06)](#pop-growth-exe-149-static-2026-12-06), [Pop promotion (exe 1.4.9, static, 2026-12-06)](#pop-promotion-exe-149-static-2026-12-06), [Modifiers That Scale for Free](../script/modifiers.md#modifiers-that-scale-for-free)
+
+Tick task `969_UpdateLocationsForMigration` runs `0x143392220` for every location, right after `968_PopsMonthlyUpdate`. `978_FinalisePopMigration` applies the queued moves later. Cadence is not decoded; game text calls the amounts monthly.
+
+**Attraction** (`0x142dfbd10`): `local_migration_attraction` + the owner's `global_migration_attraction` + the owner's `rural_migration_attraction` (rural location) or `non_rural_migration_attraction` (town or city). The settler pull line in its tooltip is display only; the pull applies in the destination score.
+
+**Market average** (monthly location pass `0x1425d8750`): each market (location +0xd80, `CMarket`) stores the average attraction of its land locations (+0x58), and lists every location above the average as a destination (+0xa1c0).
+
+**Source gates.** A location sends migrants only if:
+- its attraction is below its market's average, and its population is at least 1.0 (1,000 people);
+- when its own attraction is above 0, it has at least 1.0 peasants;
+- speed > 0, where speed = (`local_migration_speed` + `global_migration_speed`) × max(0, 1 + `local_migration_speed_modifier` + `global_migration_speed_modifier`).
+
+**Destination choice.** One destination per source location per run, from the market's above-average list:
+- score = (destination attraction − source attraction).
+- × 10 if both locations have the same owner. A different owner is skipped when either owner has `disallow_migration_beyond_borders`.
+- × settler pull: 1 + `SETTLER_PULL_BASE` × (1 − years since the destination changed owner / `SETTLER_PULL_RAMP_YEARS`), only when the new and old owners have different primary cultures and within the ramp years.
+- × distance factor 1 − clamp(map distance, 1, 300) / 600, so 0.5 to 0.998.
+- × a random factor 0.5 to 1.5 from a table keyed on the location.
+- The highest score wins if it is above 0.009.
+
+**Amount per pop.** For each pop type allowed to migrate (owner `global_<type>_migration_allowed` or location `local_<type>_migration_allowed` above 0):
+- A `has_cap` type is skipped when the destination is at or over its cap for that type.
+- amount = pop size × speed × the type's `migration_factor` (default 1.0; nobles and clergy set none).
+- × `DISCRIMINATION_PUSH_FACTOR` when the pop's culture is discriminated (status 4), or its religion (pop +0x20) is neither the owner's state religion (country +0x43b4) nor the location's dominant religion (+0xcd8).
+- A move into another owner's land happens only if the pop's religion is that owner's state religion or the destination's dominant religion.
+- At least 0.001 per pop. Queued through `0x143393530`.
+- Vanilla and MnT allow nobles, burghers and clergy by default; peasants, laborers, soldiers, tribesmen and slaves need a privilege, `expel_people` or (MnT) `province_starving`.
+
+**Side mechanics (partly decoded)**
+- Discriminated emigration (`0x143ccbd50`): for every country, each discriminated culture loses `DISCRIMINATED_EMIGRATION_MONTHLY_RATE` (0.2%) of its size per owned location each month. Emigrants are grouped by market and sent to a location with positive attraction; the destination rules are not fully decoded.
+- Post-conquest emigration (`0x142771470`): `POST_CONQUEST_EMIGRATION_FRACTION` over `POST_CONQUEST_EMIGRATION_MONTHS`, blocked by `disallow_migration_beyond_borders`. Read only to the define and modifier level.
+
+## Moving Pops Between Countries: add_pop Merges, Destroy Before Copy
+
+Keywords: move pops, add_pop, destroy_pop, merge, transfer pops
+Related: [Token Notes](../script/language.md#token-notes), [When Modifiers Take Effect](../script/modifiers.md#when-modifiers-take-effect), [Buildings](economy.md#buildings), [Proximity and Roads](map-and-setup.md#proximity-and-roads), [Country Pop Counts Lag on Day One; change_pop_owner Can Double a Pointer](#country-pop-counts-lag-on-day-one-change_pop_owner-can-double-a-pointer), [More Pop Facts](#more-pop-facts)
+
+`add_pop` merges into any pop in the location with the same culture, religion and type; it does not create a second object. `destroy_pop` removes the object it is pointed at. So "copy then destroy" loses the pop: the copy merges into the original and dies with it. `add_pop` also makes nothing from the game-start pass, and takes the type only as a literal `pop_type:x`, never through a scope. Working pattern (`fum_move_one_sop_pop`): inside `random_pop` save culture and religion as scopes, size, literacy and a type number as locals, `destroy_pop = this`; then back at location scope `add_pop` with a literal type per branch. Nothing can run in the pop's scope after it is destroyed, `prev` included.
+
+## Country Pop Counts Lag on Day One; change_pop_owner Can Double a Pointer
+
+Keywords: pop counts, cached, lag, change_pop_owner, game start
+Related: [Moving Pops Between Countries: add_pop Merges, Destroy Before Copy](#moving-pops-between-countries-add_pop-merges-destroy-before-copy), [More Pop Facts](#more-pop-facts)
+
+`num_pop_type_in_country` is a cached aggregate. In the game-start effect it read 0 for countries whose locations held 49,000 tribesmen, so an event gated on it never fired there. Fire such events with `days = 1` instead of gating on locations, which iterates twice. Do not "repair" the count with `change_pop_owner = location.owner` on pops the landowner already holds: the location kept the right pops but the country's pop list and the tribes estate showed each pop twice. Only move a pop's owner when it really belongs to someone else.
+
+## pop_types power_per_pop Takes Only a Number
+
+Keywords: pop types, power_per_pop, political power
+Related: [Estate spending (engine, 1.4.9)](government-and-estates.md#estate-spending-engine-149), [Estate buildings](government-and-estates.md#estate-buildings), [Estate shares in a location](government-and-estates.md#estate-shares-in-a-location), [Estates](government-and-estates.md#estates), [More Estate Facts](government-and-estates.md#more-estate-facts), [Unrest (exe trace, 1.4.9, 2026-11-28)](government-and-estates.md#unrest-exe-trace-149-2026-11-28)
+
+`power_per_pop = mnt_wealth_nobles_power_per_pop` logs `Malformed token` at load, and the pop type gets 0 power (tested 1.4.9, 2026-12-03). Script cannot read the value back either: `PopType.GetPoliticalPower` exists only in data binding. A script copy of the values must be kept in sync by hand.
+
+## More Pop Facts
+
+Keywords: pop demand, needs, goods demand, satisfaction, destroy_pop, disease, outbreak
+Related: [Prices, Demand and Markets](economy.md#prices-demand-and-markets), [Moving Pops Between Countries: add_pop Merges, Destroy Before Copy](#moving-pops-between-countries-add_pop-merges-destroy-before-copy), [Country Pop Counts Lag on Day One; change_pop_owner Can Double a Pointer](#country-pop-counts-lag-on-day-one-change_pop_owner-can-double-a-pointer)
+
+- Pop demand per pop = `demand_add` x `demand_multiply` x factors (verified in game and in the exe, 1.3.11, 2026-09-29). Development multiplies it by (1 + `DEVELOPMENT_SCALE_ON_DEMAND` x development), with no cap. Price multiplies it by clamp(1 - `DEMAND_ELASTICITY_COEFFICIENT` x (price / default price - 1), `DEMAND_ELASTICITY_FLOOR`, 1). An estate deficit multiplies it by (1 - `POP_DEMAND_DEFICIT_SCALE` x (1 - wealth impact)) when the wealth impact is below 1. `PRODUCED_IN_MARKET_DEMAND` adds to it. The starving and negative-food factors apply only to goods with a food value above 0. All these factors are global defines, and no good can opt out.
+- Pop demand in 1.4.9 (decoded 0x1433701b0) adds to the formula above: culture and religion maps (clergy also culture group maps), `literacy_demand_factor` x literacy / 100, `market_unavailability_demand_modifier` when the market does not produce the good, and a location goods factor that carries the winter, region and subcontinent tables. A good is skipped below its `development_threshold` or `wealth_impact_threshold`, or when it is not produced in the market and has `no_demand_if_no_market_availability`.
+- Each pop caches its demand factors. The game recomputes about 1/365 of all pops each day (task PopsInitDemand), so a factor reflects prices and wealth from up to a year ago. The monthly take multiplies the cached factor by the current pop size (decoded).
+- Pop demand applies only to goods listed in the hardcoded `pop_demand` basket (`goods_demand/pop_demands.txt`). A good's `demand_add` table only scales its weight in that basket, so it does nothing for a good outside it. In one mod, a good with a full `demand_add` table had zero pop consumption for this reason. To give a new good pop demand, INJECT it into `pop_demand`.
+- Per-good controls are `wealth_impact_threshold`, the region, climate, winter and topography keys, and `global_<good>_pop_demand` (country scope only). There is no per-good location modifier; `local_pop_demand` changes the demand for every good. For smooth per-market demand ramps on a single good, `add_temporary_demand` on `market` scope supports `scale_with_pop` and `scale`, but registers as market demand (moving price and supply) rather than individual pop needs (no effect on pop satisfaction) (verified 1.4.9, 2026-12-11).
+- `add_pop_satisfaction` adds a satisfaction source that slowly decays; it does not set satisfaction to a value. New pops read 1.0.
+- Triggers that read cached pop sums (`num_pop_type_in_country`, population totals) update a day late. On the day of a change they still show the old count. Iterating pops is never stale.
+- Never run anything in a pop's scope after `destroy_pop`.
+- `destroy_building_country` alone does not hand the country's pops to the landowner. The pops stay owned by the building country, so the landowner does not count them. Move the pops before that: `destroy_pop` each one, then `add_pop` it at location scope (see "Moving Pops Between Countries").
+- `environmental_infection` works only for endemic diseases of the malaria type, where native pops have full resistance (1.0) and only outsiders get sick. It cannot turn an outbreak disease such as measles, flu or smallpox into an endemic one, because the engine classes the two kinds apart.
+- `add_disease_outbreaks` (plural) only seeds endemic zones for environmental diseases; it creates no outbreak for diseases that spread by the outbreak model. `add_disease_outbreak` (singular) creates a real outbreak, with infected and origin parameters. To make an outbreak disease come back, use `monthly_resistance_reduction`: resistance then decays, and the disease spawns again on its own.
+
+## Movements (exe trace, 1.4.9, 2026-12-11)
+
+Keywords: movements, movement_definition, movement_presence, religion, culture, spread, pop demand, pop flags
+Related: [More Pop Facts](#more-pop-facts), [Disease Engine Behavior](diseases.md#disease-engine-behavior-exe-1410-2026-12-10)
+
+- Movements (`in_game/common/movements/`, `movement.cpp`, `movement_definition.cpp`) share the disease spread engine (`r0`, `environmental_infection`, `TransferInfectionPercentages`) and expose `movement_presence(<movement>)` on `location` and `sub_unit`.
+- `movement_definition.cpp` enforces `"No religion or culture specified for movement {}"`: movements are hardcoded to convert pops to a target `religion` or `culture` and have no custom per-pop effect, pop flag, or goods-demand hook. They cannot be repurposed to flag a fraction of pops with custom goods demand.

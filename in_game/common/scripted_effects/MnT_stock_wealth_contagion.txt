@@ -1,0 +1,1466 @@
+﻿# ==============================================================================
+# MnT Stock Market <-> Location Wealth & Wages Integration
+# - Phase 3 (#4): Financial Contagion, Bubbles, Crashes, Sovereign Defaults & Local Neglect
+# - Phase 4A (#5A): Proportional Company Vault Looting (hooked in MnT_wealth_looting.txt)
+# - Phase 4B (#5B): Host-City Economic Fundamentals (Gross Output, Charters, Rubble, Neglect)
+# All debug logs use prefix `MNT-StockWealth` gated by `mnt_stock_market_debug_logging = yes`.
+# All local variables use `mnt_sw_*` prefix to prevent clobbering `mnt_wealth_*` locals.
+# ==============================================================================
+
+# Company scope.
+# Expects:
+#   local_var:mnt_sw_loss_per_share (positive gold drop per share)
+#   local_var:mnt_sw_is_collapse    (1 = permanent collapse/delist wipeout, 0 = burst/default/loot)
+#   local_var:mnt_sw_source_code    (1=bubble_sent, 2=bubble_val, 3=sov_default, 4=collapse, 5=hq_loot)
+#   local_var:mnt_sw_pre_price      (share price before shock)
+#   local_var:mnt_sw_post_price     (share price after shock)
+#   local_var:mnt_sw_credit_price   (local Credit price; pass 10 for dead companies)
+mnt_stock_apply_crash_contagion = {
+	save_temporary_scope_as = mnt_sw_crash_co
+
+	if = {
+		limit = {
+			OR = {
+				NOT = { has_local_variable = mnt_sw_loss_per_share }
+				local_var:mnt_sw_loss_per_share <= 0
+			}
+		}
+		if = {
+			limit = { mnt_stock_market_debug_logging = yes }
+			debug_log = "MNT-StockWealth [GetCurrentYear] CRASH-GUARD-WARN company=[THIS.GetCountry.GetTag] src=[SCOPE.GetLocalVariable('mnt_sw_source_code').GetValue|0] reason=zero_loss"
+		}
+	}
+	else = {
+		# 1. Margin / Leverage multiplier:
+		#    - Permanent collapse (is_collapse=1): 0.65 (equity + deposits wiped out)
+		#    - Otherwise: base 0.30, rising up to 0.50 when Credit is cheap (<10), easing to 0.25 when tight.
+		if = {
+			limit = { local_var:mnt_sw_is_collapse = 1 }
+			set_local_variable = { name = mnt_sw_lev_mult value = 0.65 }
+		}
+		else = {
+			set_local_variable = { name = mnt_sw_credit_ref value = 14 }
+			if = {
+				limit = {
+					has_variable = mnt_stock_credit_price_ema
+					var:mnt_stock_credit_price_ema > 1
+				}
+				set_local_variable = { name = mnt_sw_credit_ref value = var:mnt_stock_credit_price_ema }
+			}
+			set_local_variable = {
+				name = mnt_sw_lev_mult
+				value = {
+					value = 0.30
+					add = {
+						value = 1
+						subtract = {
+							value = local_var:mnt_sw_credit_price
+							divide = { value = local_var:mnt_sw_credit_ref min = 1 }
+						}
+						multiply = 1.2
+					}
+					min = 0.25
+					max = 0.50
+				}
+			}
+		}
+
+		set_local_variable = { name = mnt_sw_total_shares_safe value = 100 }
+		if = {
+			limit = { has_variable = mnt_stock_total_shares var:mnt_stock_total_shares > 0 }
+			set_local_variable = { name = mnt_sw_total_shares_safe value = var:mnt_stock_total_shares }
+		}
+		set_local_variable = { name = mnt_sw_pub_float_safe value = 0 }
+		if = {
+			limit = { has_variable = mnt_stock_public_float var:mnt_stock_public_float > 0 }
+			set_local_variable = { name = mnt_sw_pub_float_safe value = var:mnt_stock_public_float }
+		}
+
+		if = {
+			limit = { mnt_stock_market_debug_logging = yes }
+			debug_log = "MNT-StockWealth [GetCurrentYear] CRASH-TRIGGER company=[THIS.GetCountry.GetTag] src=[SCOPE.GetLocalVariable('mnt_sw_source_code').GetValue|0] collapse=[SCOPE.GetLocalVariable('mnt_sw_is_collapse').GetValue|0] pre=[SCOPE.GetLocalVariable('mnt_sw_pre_price').GetValue|2] post=[SCOPE.GetLocalVariable('mnt_sw_post_price').GetValue|2] loss_ps=[SCOPE.GetLocalVariable('mnt_sw_loss_per_share').GetValue|2] credit=[SCOPE.GetLocalVariable('mnt_sw_credit_price').GetValue|2] lev=[SCOPE.GetLocalVariable('mnt_sw_lev_mult').GetValue|2] float=[SCOPE.GetLocalVariable('mnt_sw_pub_float_safe').GetValue|0]"
+		}
+
+		# 2. Burgher Shareholder Shock -> top 3 commercial locations via mnt_wealth_change_estate_wealth.
+		#    Overflow past liquid estate wealth automatically becomes Local Neglect (negative invested wealth).
+		set_local_variable = { name = mnt_sw_burgher_holders_hit value = 0 }
+		set_local_variable = { name = mnt_sw_burgher_grand_total value = 0 }
+		if = {
+			limit = { has_variable_map = mnt_stock_burgher_shares_map }
+			every_in_list = {
+				variable = mnt_stock_burgher_holders
+				save_temporary_scope_as = mnt_sw_holder
+				if = {
+					limit = {
+						country_exists = this
+						NOT = { country_type = building }
+						country_has_estate = estate_type:burghers_estate
+					}
+					set_local_variable = { name = mnt_sw_h_shares value = 0 }
+					scope:mnt_sw_crash_co = {
+						if = {
+							limit = { is_key_in_variable_map = { name = mnt_stock_burgher_shares_map target = scope:mnt_sw_holder } }
+							set_local_variable = { name = mnt_sw_h_shares value = "variable_map(mnt_stock_burgher_shares_map|scope:mnt_sw_holder)" }
+						}
+					}
+					if = {
+						limit = { local_var:mnt_sw_h_shares > 0 }
+						# Multiply shrinking lev_mult first to avoid fixed-point overflow on high-cap crashes.
+						set_local_variable = {
+							name = mnt_sw_raw_shock
+							value = {
+								value = local_var:mnt_sw_loss_per_share
+								multiply = local_var:mnt_sw_lev_mult
+								multiply = local_var:mnt_sw_h_shares
+								min = 0
+								max = 100000000
+							}
+						}
+						if = {
+							limit = { local_var:mnt_sw_raw_shock >= 1 }
+							# Pick up to 3 richest commercial locations with an initialized wealth pool.
+							clear_local_variable_list = mnt_sw_target_cities
+							set_local_variable = { name = mnt_sw_cities_cnt value = 0 }
+							set_local_variable = { name = mnt_sw_top3_wealth value = 0 }
+							set_local_variable = { name = mnt_sw_wt_sum value = 0 }
+							set_local_variable = { name = mnt_wealth_estate_key value = estate_type:burghers_estate }
+
+							ordered_owned_location = {
+								limit = {
+									has_variable = mnt_wealth_pool
+									has_variable_map = mnt_estate_raw_power
+									is_key_in_variable_map = { name = mnt_estate_raw_power target = estate_type:burghers_estate }
+								}
+								order_by = {
+									value = mnt_wealth_get_estate_wealth
+									if = {
+										limit = { is_capital = yes }
+										add = 100
+									}
+									if = {
+										limit = { location_rank ?= location_rank:megalopolis }
+										add = 60
+									}
+									else_if = {
+										limit = { location_rank ?= location_rank:city }
+										add = 30
+									}
+									else_if = {
+										limit = { location_rank ?= location_rank:town }
+										add = 10
+									}
+								}
+								max = 3
+								check_range_bounds = no
+								add_to_local_variable_list = { name = mnt_sw_target_cities target = this }
+								change_local_variable = { name = mnt_sw_cities_cnt add = 1 }
+								# Refresh location wealth BEFORE summing top-3 wealth & weights so pre/post weights stay strictly consistent.
+								mnt_wealth_update_location = yes
+								set_local_variable = { name = mnt_wealth_estate_key value = estate_type:burghers_estate }
+								change_local_variable = { name = mnt_sw_top3_wealth add = mnt_wealth_get_estate_wealth }
+								change_local_variable = {
+									name = mnt_sw_wt_sum
+									add = {
+										value = mnt_wealth_get_estate_wealth
+										add = 50
+									}
+								}
+							}
+
+							if = {
+								limit = { local_var:mnt_sw_cities_cnt <= 0 }
+								if = {
+									limit = { mnt_stock_market_debug_logging = yes }
+									scope:mnt_sw_crash_co = {
+										debug_log = "MNT-StockWealth [GetCurrentYear] CRASH-GUARD-WARN company=[THIS.GetCountry.GetTag] holder=[PREV.GetCountry.GetTag] reason=no_wealth_pool_cities"
+									}
+								}
+							}
+							else = {
+								# Cap shock so an extreme outlier never permanently breaks a tiny tag,
+								# while easily pushing over-exposed cities into real Local Neglect.
+								set_local_variable = {
+									name = mnt_sw_shock_cap
+									value = {
+										value = local_var:mnt_sw_top3_wealth
+										multiply = 0.55
+										add = 400
+									}
+								}
+								set_local_variable = {
+									name = mnt_sw_holder_shock
+									value = {
+										value = local_var:mnt_sw_raw_shock
+										max = local_var:mnt_sw_shock_cap
+									}
+								}
+								set_local_variable = { name = mnt_sw_neglect_hits value = 0 }
+
+								every_in_local_list = {
+									variable = mnt_sw_target_cities
+									set_local_variable = { name = mnt_wealth_estate_key value = estate_type:burghers_estate }
+									set_local_variable = { name = mnt_sw_w_before value = mnt_wealth_get_estate_wealth }
+									set_local_variable = { name = mnt_sw_inv_before value = mnt_wealth_get_invested_wealth }
+
+									set_local_variable = {
+										name = mnt_sw_city_wt
+										value = {
+											value = local_var:mnt_sw_w_before
+											add = 50
+											min = 1
+										}
+									}
+									# Divide city_wt / wt_sum (bounded in [0, 1]) FIRST before multiplying by holder_shock to prevent fixed-point overflow.
+									set_local_variable = {
+										name = mnt_sw_city_shock
+										value = {
+											value = local_var:mnt_sw_city_wt
+											divide = { value = local_var:mnt_sw_wt_sum min = 1 }
+											multiply = local_var:mnt_sw_holder_shock
+											min = 0
+											max = local_var:mnt_sw_holder_shock
+										}
+									}
+									set_local_variable = {
+										name = mnt_sw_city_delta
+										value = {
+											value = local_var:mnt_sw_city_shock
+											multiply = -1
+										}
+									}
+									mnt_wealth_change_estate_wealth = {
+										ESTATE = estate_type:burghers_estate
+										AMOUNT = local_var:mnt_sw_city_delta
+									}
+									set_local_variable = { name = mnt_wealth_estate_key value = estate_type:burghers_estate }
+									set_local_variable = { name = mnt_sw_w_after value = mnt_wealth_get_estate_wealth }
+									set_local_variable = { name = mnt_sw_inv_after value = mnt_wealth_get_invested_wealth }
+									if = {
+										limit = {
+											local_var:mnt_sw_inv_after < 0
+											local_var:mnt_sw_inv_after < local_var:mnt_sw_inv_before
+										}
+										change_local_variable = { name = mnt_sw_neglect_hits add = 1 }
+									}
+									if = {
+										limit = { mnt_stock_market_debug_logging = yes }
+										scope:mnt_sw_crash_co = {
+											debug_log = "MNT-StockWealth [GetCurrentYear] CRASH-CITY-HIT loc=[PREV.GetLocation.GetNameWithNoTooltip] holder=[PREV.GetLocation.GetOwner.GetTag] company=[THIS.GetCountry.GetTag] shock=[SCOPE.GetLocalVariable('mnt_sw_city_shock').GetValue|2] w_before=[SCOPE.GetLocalVariable('mnt_sw_w_before').GetValue|1] w_after=[SCOPE.GetLocalVariable('mnt_sw_w_after').GetValue|1] inv_before=[SCOPE.GetLocalVariable('mnt_sw_inv_before').GetValue|1] inv_after=[SCOPE.GetLocalVariable('mnt_sw_inv_after').GetValue|1]"
+										}
+									}
+								}
+
+								# Trigger 6 months of post-crash liquidity stress selling (Step 3a).
+								if = {
+									limit = {
+										OR = {
+											NOT = { has_variable = mnt_stock_liquidity_stress_months }
+											var:mnt_stock_liquidity_stress_months < 6
+										}
+									}
+									set_variable = { name = mnt_stock_liquidity_stress_months value = 6 }
+								}
+								set_local_variable = { name = mnt_sw_new_stress value = var:mnt_stock_liquidity_stress_months }
+								change_local_variable = { name = mnt_sw_burgher_holders_hit add = 1 }
+								change_local_variable = { name = mnt_sw_burgher_grand_total add = local_var:mnt_sw_holder_shock }
+
+								if = {
+									limit = { mnt_stock_market_debug_logging = yes }
+									scope:mnt_sw_crash_co = {
+										debug_log = "MNT-StockWealth [GetCurrentYear] CRASH-BURGHER-HIT company=[THIS.GetCountry.GetTag] holder=[PREV.GetCountry.GetTag] shares=[SCOPE.GetLocalVariable('mnt_sw_h_shares').GetValue|0] raw=[SCOPE.GetLocalVariable('mnt_sw_raw_shock').GetValue|1] applied=[SCOPE.GetLocalVariable('mnt_sw_holder_shock').GetValue|1] cities=[SCOPE.GetLocalVariable('mnt_sw_cities_cnt').GetValue|0] neglect_hits=[SCOPE.GetLocalVariable('mnt_sw_neglect_hits').GetValue|0] stress_mo=[SCOPE.GetLocalVariable('mnt_sw_new_stress').GetValue|0]"
+									}
+								}
+							}
+							clear_local_variable_list = mnt_sw_target_cities
+						}
+					}
+				}
+			}
+		}
+		else = {
+			if = {
+				limit = { mnt_stock_market_debug_logging = yes }
+				debug_log = "MNT-StockWealth [GetCurrentYear] CRASH-GUARD-WARN company=[THIS.GetCountry.GetTag] reason=no_burgher_map"
+			}
+		}
+
+		# 2b. Noble & Commoner Estate Shareholder Liquidity Stress Shock (Age 5/6 crash contagion).
+		if = {
+			limit = { has_variable_map = mnt_stock_noble_shares_map has_variable_list = mnt_stock_noble_holders }
+			every_in_list = {
+				variable = mnt_stock_noble_holders
+				limit = { country_exists = this NOT = { country_type = building } country_has_estate = estate_type:nobles_estate }
+				save_temporary_scope_as = mnt_sw_eholder
+				scope:mnt_sw_crash_co = {
+					if = {
+						limit = { is_key_in_variable_map = { name = mnt_stock_noble_shares_map target = scope:mnt_sw_eholder } }
+						set_local_variable = { name = mnt_sw_eh_sh value = "variable_map(mnt_stock_noble_shares_map|scope:mnt_sw_eholder)" }
+						if = {
+							limit = { local_var:mnt_sw_eh_sh > 0 }
+							set_local_variable = {
+								name = mnt_sw_eh_shock
+								value = { value = local_var:mnt_sw_loss_per_share multiply = local_var:mnt_sw_lev_mult multiply = local_var:mnt_sw_eh_sh multiply = 0.25 min = 0 max = 5000 }
+							}
+							if = {
+								limit = { local_var:mnt_sw_eh_shock >= 1 }
+								scope:mnt_sw_eholder = {
+									if = {
+										limit = {
+											OR = {
+												NOT = { has_variable = mnt_stock_liquidity_stress_months }
+												var:mnt_stock_liquidity_stress_months < 6
+											}
+										}
+										set_variable = { name = mnt_stock_liquidity_stress_months value = 6 }
+									}
+									"estate(estate_type:nobles_estate)" = {
+										set_local_variable = { name = mnt_sw_ecap value = { value = estate_gold multiply = 0.25 min = 0 } }
+									}
+									set_local_variable = { name = mnt_sw_edrain value = { value = local_var:mnt_sw_eh_shock max = local_var:mnt_sw_ecap min = 0 } }
+									if = {
+										limit = { local_var:mnt_sw_edrain >= 1 }
+										add_gold_to_estate = { estate_type = estate_type:nobles_estate value = { value = local_var:mnt_sw_edrain multiply = -1 } }
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		if = {
+			limit = { has_variable_map = mnt_stock_commoner_shares_map has_variable_list = mnt_stock_commoner_holders }
+			every_in_list = {
+				variable = mnt_stock_commoner_holders
+				limit = { country_exists = this NOT = { country_type = building } country_has_estate = estate_type:peasants_estate }
+				save_temporary_scope_as = mnt_sw_eholder
+				scope:mnt_sw_crash_co = {
+					if = {
+						limit = { is_key_in_variable_map = { name = mnt_stock_commoner_shares_map target = scope:mnt_sw_eholder } }
+						set_local_variable = { name = mnt_sw_eh_sh value = "variable_map(mnt_stock_commoner_shares_map|scope:mnt_sw_eholder)" }
+						if = {
+							limit = { local_var:mnt_sw_eh_sh > 0 }
+							set_local_variable = {
+								name = mnt_sw_eh_shock
+								value = { value = local_var:mnt_sw_loss_per_share multiply = local_var:mnt_sw_lev_mult multiply = local_var:mnt_sw_eh_sh multiply = 0.25 min = 0 max = 5000 }
+							}
+							if = {
+								limit = { local_var:mnt_sw_eh_shock >= 1 }
+								scope:mnt_sw_eholder = {
+									if = {
+										limit = {
+											OR = {
+												NOT = { has_variable = mnt_stock_liquidity_stress_months }
+												var:mnt_stock_liquidity_stress_months < 6
+											}
+										}
+										set_variable = { name = mnt_stock_liquidity_stress_months value = 6 }
+									}
+									"estate(estate_type:peasants_estate)" = {
+										set_local_variable = { name = mnt_sw_ecap value = { value = estate_gold multiply = 0.25 min = 0 } }
+									}
+									set_local_variable = { name = mnt_sw_edrain value = { value = local_var:mnt_sw_eh_shock max = local_var:mnt_sw_ecap min = 0 } }
+									if = {
+										limit = { local_var:mnt_sw_edrain >= 1 }
+										add_gold_to_estate = { estate_type = estate_type:peasants_estate value = { value = local_var:mnt_sw_edrain multiply = -1 } }
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+
+		# 3. Exchange Clearing Hub Counterparty Shock (4% of externally held equity wipeout, capped at 300g).
+		#    Applies across all external investors (not just unplaced public float) so absorbed floats still transmit clearing risk.
+		set_local_variable = { name = mnt_sw_self_shares value = 0 }
+		if = {
+			limit = {
+				has_variable_map = mnt_stock_shares_map
+				is_key_in_variable_map = { name = mnt_stock_shares_map target = this }
+			}
+			set_local_variable = { name = mnt_sw_self_shares value = "variable_map(mnt_stock_shares_map|this)" }
+		}
+		set_local_variable = {
+			name = mnt_sw_ext_shares
+			value = {
+				value = local_var:mnt_sw_total_shares_safe
+				subtract = local_var:mnt_sw_self_shares
+				min = 0
+			}
+		}
+		set_local_variable = {
+			name = mnt_sw_hub_shock
+			value = {
+				value = local_var:mnt_sw_ext_shares
+				multiply = 0.04
+				multiply = local_var:mnt_sw_loss_per_share
+				min = 0
+				max = 300
+			}
+		}
+		set_local_variable = { name = mnt_sw_has_hub value = 0 }
+		if = {
+			limit = {
+				country_exists = this
+				exists = capital.market.location
+			}
+			capital.market.location = { save_temporary_scope_as = mnt_sw_hub_loc }
+			set_local_variable = { name = mnt_sw_has_hub value = 1 }
+		}
+		else_if = {
+			limit = {
+				has_variable = mnt_stock_hub_location
+				exists = var:mnt_stock_hub_location
+			}
+			var:mnt_stock_hub_location = { save_temporary_scope_as = mnt_sw_hub_loc }
+			set_local_variable = { name = mnt_sw_has_hub value = 1 }
+		}
+		if = {
+			limit = {
+				local_var:mnt_sw_has_hub = 1
+				exists = scope:mnt_sw_hub_loc
+				scope:mnt_sw_hub_loc = {
+					has_owner = yes
+					has_variable = mnt_wealth_pool
+					has_variable_map = mnt_estate_raw_power
+					is_key_in_variable_map = { name = mnt_estate_raw_power target = estate_type:burghers_estate }
+					owner = { country_has_estate = estate_type:burghers_estate }
+				}
+				local_var:mnt_sw_hub_shock >= 1
+			}
+			scope:mnt_sw_hub_loc = {
+				mnt_wealth_update_location = yes
+				set_local_variable = { name = mnt_wealth_estate_key value = estate_type:burghers_estate }
+				set_local_variable = { name = mnt_sw_hw_before value = mnt_wealth_get_estate_wealth }
+				set_local_variable = { name = mnt_sw_hinv_before value = mnt_wealth_get_invested_wealth }
+				set_local_variable = {
+					name = mnt_sw_hub_delta
+					value = { value = local_var:mnt_sw_hub_shock multiply = -1 }
+				}
+				mnt_wealth_change_estate_wealth = {
+					ESTATE = estate_type:burghers_estate
+					AMOUNT = local_var:mnt_sw_hub_delta
+				}
+				set_local_variable = { name = mnt_wealth_estate_key value = estate_type:burghers_estate }
+				set_local_variable = { name = mnt_sw_hw_after value = mnt_wealth_get_estate_wealth }
+				set_local_variable = { name = mnt_sw_hinv_after value = mnt_wealth_get_invested_wealth }
+				if = {
+					limit = { mnt_stock_market_debug_logging = yes }
+					scope:mnt_sw_crash_co = {
+						debug_log = "MNT-StockWealth [GetCurrentYear] CRASH-HUB-HIT company=[THIS.GetCountry.GetTag] hub=[PREV.GetLocation.GetNameWithNoTooltip] shock=[SCOPE.GetLocalVariable('mnt_sw_hub_shock').GetValue|2] w_before=[SCOPE.GetLocalVariable('mnt_sw_hw_before').GetValue|1] w_after=[SCOPE.GetLocalVariable('mnt_sw_hw_after').GetValue|1] inv_before=[SCOPE.GetLocalVariable('mnt_sw_hinv_before').GetValue|1] inv_after=[SCOPE.GetLocalVariable('mnt_sw_hinv_after').GetValue|1]"
+					}
+				}
+			}
+		}
+		else = {
+			if = {
+				limit = { mnt_stock_market_debug_logging = yes }
+				debug_log = "MNT-StockWealth [GetCurrentYear] CRASH-GUARD-WARN company=[THIS.GetCountry.GetTag] reason=no_hub_or_small hub_shock=[SCOPE.GetLocalVariable('mnt_sw_hub_shock').GetValue|2]"
+			}
+		}
+
+		# 4. Bank-to-Bank Domino Contagion (non-recursive to avoid mutual-holding cycles).
+		set_local_variable = { name = mnt_sw_domino_cnt value = 0 }
+		if = {
+			limit = { has_variable_map = mnt_stock_shares_map }
+			every_in_list = {
+				variable = mnt_stock_shareholders
+				save_temporary_scope_as = mnt_sw_domino_bank
+				if = {
+					limit = {
+						country_exists = this
+						NOT = { this = scope:mnt_sw_crash_co }
+						has_variable = mnt_stock_is_listed
+						var:mnt_stock_is_listed = 1
+					}
+					set_local_variable = { name = mnt_sw_b_shares value = 0 }
+					scope:mnt_sw_crash_co = {
+						if = {
+							limit = { is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_sw_domino_bank } }
+							set_local_variable = { name = mnt_sw_b_shares value = "variable_map(mnt_stock_shares_map|scope:mnt_sw_domino_bank)" }
+						}
+					}
+					if = {
+						limit = { local_var:mnt_sw_b_shares > 0 }
+						set_local_variable = {
+							name = mnt_sw_b_pct
+							value = {
+								value = local_var:mnt_sw_b_shares
+								divide = local_var:mnt_sw_total_shares_safe
+							}
+						}
+						set_local_variable = { name = mnt_sw_b_nav value = 50 }
+						if = {
+							limit = { has_variable = mnt_stock_nav_cached var:mnt_stock_nav_cached > 50 }
+							set_local_variable = { name = mnt_sw_b_nav value = var:mnt_stock_nav_cached }
+						}
+						# Divide loss_per_share / b_nav BEFORE multiplying by b_shares to prevent fixed-point overflow.
+						set_local_variable = {
+							name = mnt_sw_b_loss_ratio
+							value = {
+								value = local_var:mnt_sw_loss_per_share
+								divide = local_var:mnt_sw_b_nav
+								multiply = local_var:mnt_sw_b_shares
+								min = 0
+							}
+						}
+						if = {
+							limit = {
+								OR = {
+									local_var:mnt_sw_b_pct >= 0.05
+									local_var:mnt_sw_b_loss_ratio >= 0.10
+								}
+							}
+							set_local_variable = { name = mnt_sw_b_prev_sent value = 1.0 }
+							if = {
+								limit = { has_variable = mnt_stock_sentiment }
+								set_local_variable = { name = mnt_sw_b_prev_sent value = var:mnt_stock_sentiment }
+							}
+							set_local_variable = {
+								name = mnt_sw_b_sent_drop
+								value = {
+									value = local_var:mnt_sw_b_loss_ratio
+									multiply = 0.60
+									min = 0.08
+									max = 0.25
+								}
+							}
+							set_variable = {
+								name = mnt_stock_sentiment
+								value = {
+									value = local_var:mnt_sw_b_prev_sent
+									subtract = local_var:mnt_sw_b_sent_drop
+									min = 0.50
+								}
+							}
+							set_local_variable = { name = mnt_sw_b_new_sent value = var:mnt_stock_sentiment }
+							change_local_variable = { name = mnt_sw_domino_cnt add = 1 }
+							if = {
+								limit = { mnt_stock_market_debug_logging = yes }
+								scope:mnt_sw_crash_co = {
+									debug_log = "MNT-StockWealth [GetCurrentYear] CRASH-BANK-DOMINO src_co=[THIS.GetCountry.GetTag] bank=[PREV.GetCountry.GetTag] shares=[SCOPE.GetLocalVariable('mnt_sw_b_shares').GetValue|0] pct=[SCOPE.GetLocalVariable('mnt_sw_b_pct').GetValue|2] loss_ratio=[SCOPE.GetLocalVariable('mnt_sw_b_loss_ratio').GetValue|2] prev_sent=[SCOPE.GetLocalVariable('mnt_sw_b_prev_sent').GetValue|2] new_sent=[SCOPE.GetLocalVariable('mnt_sw_b_new_sent').GetValue|2]"
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+
+		if = {
+			limit = { mnt_stock_market_debug_logging = yes }
+			debug_log = "MNT-StockWealth [GetCurrentYear] CRASH-SUMMARY company=[THIS.GetCountry.GetTag] src=[SCOPE.GetLocalVariable('mnt_sw_source_code').GetValue|0] holders_hit=[SCOPE.GetLocalVariable('mnt_sw_burgher_holders_hit').GetValue|0] burgher_total=[SCOPE.GetLocalVariable('mnt_sw_burgher_grand_total').GetValue|1] hub_shock=[SCOPE.GetLocalVariable('mnt_sw_hub_shock').GetValue|1] bank_dominoes=[SCOPE.GetLocalVariable('mnt_sw_domino_cnt').GetValue|0]"
+		}
+	}
+}
+
+# Bank scope. Called from mnt_bank_apply_default_consequences on sovereign bankruptcy.
+# Expects local_var:mnt_exposed_debt and local_var:mnt_sw_default_severe (1=bank_run_crisis, 0=liquidity_crunch).
+mnt_stock_on_sovereign_default_crash = {
+	if = {
+		limit = {
+			country_exists = this
+			has_variable = mnt_stock_is_listed
+			var:mnt_stock_is_listed = 1
+		}
+		set_local_variable = { name = mnt_sw_sd_prev_sent value = 1.0 }
+		if = {
+			limit = { has_variable = mnt_stock_sentiment }
+			set_local_variable = { name = mnt_sw_sd_prev_sent value = var:mnt_stock_sentiment }
+		}
+		if = {
+			limit = { local_var:mnt_sw_default_severe = 1 }
+			set_local_variable = { name = mnt_sw_sd_drop value = 0.30 }
+		}
+		else = {
+			set_local_variable = { name = mnt_sw_sd_drop value = 0.12 }
+		}
+		set_variable = {
+			name = mnt_stock_sentiment
+			value = {
+				value = local_var:mnt_sw_sd_prev_sent
+				subtract = local_var:mnt_sw_sd_drop
+				min = 0.50
+			}
+		}
+		set_local_variable = { name = mnt_sw_sd_new_sent value = var:mnt_stock_sentiment }
+		if = {
+			limit = { mnt_stock_market_debug_logging = yes }
+			scope:mnt_defaulter = {
+				debug_log = "MNT-StockWealth [GetCurrentYear] SOV-DEFAULT-HIT bank=[PREV.GetCountry.GetTag] defaulter=[THIS.GetCountry.GetTag] severe=[SCOPE.GetLocalVariable('mnt_sw_default_severe').GetValue|0] exposed_debt=[SCOPE.GetLocalVariable('mnt_exposed_debt').GetValue|1] prev_sent=[SCOPE.GetLocalVariable('mnt_sw_sd_prev_sent').GetValue|2] new_sent=[SCOPE.GetLocalVariable('mnt_sw_sd_new_sent').GetValue|2]"
+			}
+		}
+		if = {
+			limit = { local_var:mnt_sw_default_severe = 1 }
+			set_local_variable = { name = mnt_sw_pre_price value = mnt_stock_current_share_price }
+			set_local_variable = { name = mnt_sw_sd_shares value = 100 }
+			if = {
+				limit = { has_variable = mnt_stock_total_shares var:mnt_stock_total_shares > 0 }
+				set_local_variable = { name = mnt_sw_sd_shares value = var:mnt_stock_total_shares }
+			}
+			set_local_variable = {
+				name = mnt_sw_loss_per_share
+				value = {
+					value = local_var:mnt_exposed_debt
+					divide = local_var:mnt_sw_sd_shares
+					max = { value = local_var:mnt_sw_pre_price multiply = 0.50 }
+				}
+			}
+			set_local_variable = {
+				name = mnt_sw_post_price
+				value = {
+					value = local_var:mnt_sw_pre_price
+					subtract = local_var:mnt_sw_loss_per_share
+					min = 0.5
+				}
+			}
+			set_local_variable = { name = mnt_sw_is_collapse value = 0 }
+			set_local_variable = { name = mnt_sw_source_code value = 3 }
+			set_local_variable = { name = mnt_sw_credit_price value = mnt_stock_company_credit_price }
+			mnt_stock_apply_crash_contagion = yes
+			set_variable = { name = mnt_stock_share_price value = local_var:mnt_sw_post_price }
+			if = {
+				limit = {
+					has_variable = mnt_stock_last_trade_price
+					var:mnt_stock_last_trade_price > 0
+				}
+				set_variable = { name = mnt_stock_last_trade_price value = local_var:mnt_sw_post_price }
+			}
+		}
+	}
+}
+
+# Location scope (root = scope:mnt_wealth_loot_location).
+# Hooked directly inside mnt_wealth_loot_for_looter in MnT_wealth_looting.txt.
+# IMPORTANT: Never modifies any `local_var:mnt_wealth_*` except adding captured bullion to
+# `local_var:mnt_wealth_total_loot_captured` so payout & War Loot Report integrate automatically.
+mnt_stock_loot_company_vaults = {
+	clear_local_variable_list = mnt_sw_loot_companies
+	set_local_variable = { name = mnt_sw_loot_exposed_cnt value = 0 }
+
+	# 1. Collect foreign branch owners present in this sacked location.
+	every_foreign_buildings_in_location = {
+		limit = {
+			building_level > 0
+			exists = owner
+			owner = {
+				country_exists = this
+				OR = {
+					has_reform = government_reform:banking_country
+					has_variable = mnt_stock_initialized
+				}
+			}
+		}
+		owner = {
+			if = {
+				limit = {
+					NOT = { is_target_in_local_variable_list = { name = mnt_sw_loot_companies target = this } }
+				}
+				add_to_local_variable_list = { name = mnt_sw_loot_companies target = this }
+				change_local_variable = { name = mnt_sw_loot_exposed_cnt add = 1 }
+			}
+		}
+	}
+
+	# 2. Collect any initialized building-based company whose HQ (capital) sits in this sacked location.
+	# Landed Colonial Nations already lose local wealth directly in MnT_wealth_looting.txt (avoid double-looting).
+	every_in_global_list = {
+		variable = mnt_stock_all_companies
+		limit = {
+			country_exists = this
+			country_type = building
+			capital ?= scope:mnt_wealth_loot_location
+		}
+		if = {
+			limit = {
+				NOT = { is_target_in_local_variable_list = { name = mnt_sw_loot_companies target = this } }
+			}
+			add_to_local_variable_list = { name = mnt_sw_loot_companies target = this }
+			change_local_variable = { name = mnt_sw_loot_exposed_cnt add = 1 }
+		}
+	}
+
+	if = {
+		limit = { local_var:mnt_sw_loot_exposed_cnt > 0 }
+		if = {
+			limit = { mnt_stock_market_debug_logging = yes }
+			scope:mnt_wealth_loot_current_looter = {
+				debug_log = "MNT-StockWealth [GetCurrentYear] VAULT-LOOT-START loc=[PREV.GetLocation.GetNameWithNoTooltip] looter=[THIS.GetCountry.GetTag] reach=[SCOPE.GetLocalVariable('mnt_wealth_loot_effective_reach').GetValue|3] cap_share=[SCOPE.GetLocalVariable('mnt_wealth_local_wealth_captured_share').GetValue|2] exposed=[SCOPE.GetLocalVariable('mnt_sw_loot_exposed_cnt').GetValue|0]"
+			}
+		}
+
+		every_in_local_list = {
+			variable = mnt_sw_loot_companies
+			save_temporary_scope_as = mnt_sw_loot_co
+
+			# Self / Ally / Subject guard (skip looting friendly bank vaults).
+			if = {
+				limit = { this = scope:mnt_wealth_loot_current_looter }
+				if = {
+					limit = { mnt_stock_market_debug_logging = yes }
+					scope:mnt_wealth_loot_location = {
+						debug_log = "MNT-StockWealth [GetCurrentYear] VAULT-LOOT-SKIP loc=[THIS.GetLocation.GetNameWithNoTooltip] company=[PREV.GetCountry.GetTag] reason=self"
+					}
+				}
+			}
+			else_if = {
+				limit = { is_allied_with = { target = scope:mnt_wealth_loot_current_looter } }
+				if = {
+					limit = { mnt_stock_market_debug_logging = yes }
+					scope:mnt_wealth_loot_location = {
+						debug_log = "MNT-StockWealth [GetCurrentYear] VAULT-LOOT-SKIP loc=[THIS.GetLocation.GetNameWithNoTooltip] company=[PREV.GetCountry.GetTag] reason=ally"
+					}
+				}
+			}
+			else_if = {
+				limit = { is_subject_of = scope:mnt_wealth_loot_current_looter }
+				if = {
+					limit = { mnt_stock_market_debug_logging = yes }
+					scope:mnt_wealth_loot_location = {
+						debug_log = "MNT-StockWealth [GetCurrentYear] VAULT-LOOT-SKIP loc=[THIS.GetLocation.GetNameWithNoTooltip] company=[PREV.GetCountry.GetTag] reason=subject"
+					}
+				}
+			}
+			else = {
+				# Compute proportional footprint weight: local levels (+4 if HQ) vs total levels (+4 HQ anchor).
+				set_local_variable = { name = mnt_sw_local_wt value = 0 }
+				set_local_variable = { name = mnt_sw_is_hq value = 0 }
+				if = {
+					limit = { capital ?= scope:mnt_wealth_loot_location }
+					change_local_variable = { name = mnt_sw_local_wt add = 4 }
+					set_local_variable = { name = mnt_sw_is_hq value = 1 }
+				}
+				scope:mnt_wealth_loot_location = {
+					every_foreign_buildings_in_location = {
+						limit = {
+							building_level > 0
+							is_building_owned_by = scope:mnt_sw_loot_co
+							NOT = { building_type = building_type:mnt_company_factory_remittance }
+						}
+						change_local_variable = { name = mnt_sw_local_wt add = building_level }
+					}
+					every_buildings_in_location = {
+						limit = {
+							building_level > 0
+							is_building_owned_by = scope:mnt_sw_loot_co
+						}
+						change_local_variable = { name = mnt_sw_local_wt add = building_level }
+					}
+				}
+
+				set_local_variable = { name = mnt_sw_total_wt value = 4 }
+				every_owned_foreign_building = {
+					limit = {
+						building_level > 0
+						NOT = { building_type = building_type:mnt_company_factory_remittance }
+					}
+					change_local_variable = { name = mnt_sw_total_wt add = building_level }
+				}
+				every_owned_location = {
+					every_buildings_in_location = {
+						limit = {
+							building_level > 0
+							is_building_owned_by = scope:mnt_sw_loot_co
+						}
+						change_local_variable = { name = mnt_sw_total_wt add = building_level }
+					}
+				}
+
+				if = {
+					limit = {
+						OR = {
+							local_var:mnt_sw_local_wt <= 0
+							local_var:mnt_sw_total_wt <= 0
+						}
+					}
+					if = {
+						limit = { mnt_stock_market_debug_logging = yes }
+						scope:mnt_wealth_loot_location = {
+							debug_log = "MNT-StockWealth [GetCurrentYear] VAULT-LOOT-SKIP loc=[THIS.GetLocation.GetNameWithNoTooltip] company=[PREV.GetCountry.GetTag] reason=zero_weight local_wt=[SCOPE.GetLocalVariable('mnt_sw_local_wt').GetValue|1] total_wt=[SCOPE.GetLocalVariable('mnt_sw_total_wt').GetValue|1]"
+						}
+					}
+				}
+				else = {
+					set_local_variable = {
+						name = mnt_sw_exposure
+						value = {
+							value = local_var:mnt_sw_local_wt
+							divide = local_var:mnt_sw_total_wt
+							min = 0
+							max = 1
+						}
+					}
+					# Include both liquid treasury gold and locked staked capital vault (mirrors Phase 3 bank-war seizure).
+					set_local_variable = { name = mnt_sw_liq_before value = { value = gold min = 0 } }
+					set_local_variable = { name = mnt_sw_stk_before value = 0 }
+					if = {
+						limit = { has_variable = mnt_bank_staked_capital var:mnt_bank_staked_capital > 0 }
+						set_local_variable = { name = mnt_sw_stk_before value = var:mnt_bank_staked_capital }
+					}
+					set_local_variable = {
+						name = mnt_sw_gold_before
+						value = { value = local_var:mnt_sw_liq_before add = local_var:mnt_sw_stk_before min = 0 }
+					}
+					set_local_variable = {
+						name = mnt_sw_vault_rate
+						value = {
+							value = local_var:mnt_wealth_loot_effective_reach
+							multiply = 0.50
+							min = 0
+							max = 0.80
+						}
+					}
+					set_local_variable = { name = mnt_sw_vault_looted value = 0 }
+					set_local_variable = { name = mnt_sw_vault_captured value = 0 }
+
+					if = {
+						limit = { local_var:mnt_sw_gold_before > 0 }
+						set_local_variable = {
+							name = mnt_sw_vault_looted
+							value = {
+								value = local_var:mnt_sw_gold_before
+								multiply = local_var:mnt_sw_exposure
+								multiply = local_var:mnt_sw_vault_rate
+							}
+						}
+					}
+
+					# Always apply proportional sentiment hit to listed companies even if the vault was empty.
+					set_local_variable = { name = mnt_sw_vl_prev_sent value = 1.0 }
+					set_local_variable = { name = mnt_sw_vl_new_sent value = 1.0 }
+					if = {
+						limit = {
+							has_variable = mnt_stock_is_listed
+							var:mnt_stock_is_listed = 1
+						}
+						if = {
+							limit = { has_variable = mnt_stock_sentiment }
+							set_local_variable = { name = mnt_sw_vl_prev_sent value = var:mnt_stock_sentiment }
+						}
+						set_local_variable = {
+							name = mnt_sw_vl_sent_drop
+							value = {
+								value = local_var:mnt_sw_exposure
+								multiply = local_var:mnt_wealth_loot_effective_reach
+								multiply = 0.45
+								min = 0.02
+								max = 0.45
+							}
+						}
+						set_variable = {
+							name = mnt_stock_sentiment
+							value = {
+								value = local_var:mnt_sw_vl_prev_sent
+								subtract = local_var:mnt_sw_vl_sent_drop
+								min = 0.50
+							}
+						}
+						set_local_variable = { name = mnt_sw_vl_new_sent value = var:mnt_stock_sentiment }
+					}
+
+					if = {
+						limit = { local_var:mnt_sw_gold_before <= 0 }
+						if = {
+							limit = { mnt_stock_market_debug_logging = yes }
+							scope:mnt_wealth_loot_location = {
+								debug_log = "MNT-StockWealth [GetCurrentYear] VAULT-LOOT-SKIP loc=[THIS.GetLocation.GetNameWithNoTooltip] company=[PREV.GetCountry.GetTag] reason=no_gold exposure=[SCOPE.GetLocalVariable('mnt_sw_exposure').GetValue|2] prev_sent=[SCOPE.GetLocalVariable('mnt_sw_vl_prev_sent').GetValue|2] new_sent=[SCOPE.GetLocalVariable('mnt_sw_vl_new_sent').GetValue|2]"
+							}
+						}
+					}
+					else_if = {
+						limit = { local_var:mnt_sw_vault_looted < 1 }
+						if = {
+							limit = { mnt_stock_market_debug_logging = yes }
+							scope:mnt_wealth_loot_location = {
+								debug_log = "MNT-StockWealth [GetCurrentYear] VAULT-LOOT-SKIP loc=[THIS.GetLocation.GetNameWithNoTooltip] company=[PREV.GetCountry.GetTag] reason=tiny_loot calc=[SCOPE.GetLocalVariable('mnt_sw_vault_looted').GetValue|2] exposure=[SCOPE.GetLocalVariable('mnt_sw_exposure').GetValue|2] prev_sent=[SCOPE.GetLocalVariable('mnt_sw_vl_prev_sent').GetValue|2] new_sent=[SCOPE.GetLocalVariable('mnt_sw_vl_new_sent').GetValue|2]"
+							}
+						}
+					}
+					else = {
+						# Siphon bullion from company vault (liquid gold first, remainder from staked vault; never drives gold negative)
+						# and pipe captured share into wealth war-loot total!
+						set_local_variable = {
+							name = mnt_sw_take_liq
+							value = { value = local_var:mnt_sw_vault_looted max = local_var:mnt_sw_liq_before min = 0 }
+						}
+						if = {
+							limit = { local_var:mnt_sw_take_liq > 0 }
+							add_gold = { value = local_var:mnt_sw_take_liq multiply = -1 }
+						}
+						set_local_variable = {
+							name = mnt_sw_take_stk
+							value = { value = local_var:mnt_sw_vault_looted subtract = local_var:mnt_sw_take_liq max = local_var:mnt_sw_stk_before min = 0 }
+						}
+						if = {
+							limit = { local_var:mnt_sw_take_stk > 0 has_variable = mnt_bank_staked_capital }
+							set_variable = {
+								name = mnt_bank_staked_capital
+								value = { value = var:mnt_bank_staked_capital subtract = local_var:mnt_sw_take_stk min = 0 }
+							}
+							if = {
+								limit = {
+									has_variable = mnt_bank_stake_total_gold
+									var:mnt_bank_stake_total_gold > var:mnt_bank_staked_capital
+								}
+								set_variable = { name = mnt_bank_stake_total_gold value = var:mnt_bank_staked_capital }
+							}
+						}
+						set_local_variable = {
+							name = mnt_sw_vault_looted
+							value = { value = local_var:mnt_sw_take_liq add = local_var:mnt_sw_take_stk min = 0 }
+						}
+						set_local_variable = {
+							name = mnt_sw_vault_captured
+							value = {
+								value = local_var:mnt_sw_vault_looted
+								multiply = local_var:mnt_wealth_local_wealth_captured_share
+							}
+						}
+						set_local_variable = { name = mnt_sw_loot_tot_before value = local_var:mnt_wealth_total_loot_captured }
+						change_local_variable = { name = mnt_wealth_total_loot_captured add = local_var:mnt_sw_vault_captured }
+						set_local_variable = { name = mnt_sw_loot_tot_after value = local_var:mnt_wealth_total_loot_captured }
+
+						# Queue major HQ / core-hub sack contagion to flush cleanly in mnt_stock_world_monthly_update
+						# (avoids calling mnt_wealth_update_location while mnt_wealth_loot_for_looter locals are active).
+						if = {
+							limit = {
+								has_variable = mnt_stock_is_listed
+								var:mnt_stock_is_listed = 1
+								local_var:mnt_sw_exposure >= 0.35
+								local_var:mnt_sw_vault_looted >= 50
+							}
+							set_local_variable = { name = mnt_sw_vl_shares value = 100 }
+							if = {
+								limit = { has_variable = mnt_stock_total_shares var:mnt_stock_total_shares > 0 }
+								set_local_variable = { name = mnt_sw_vl_shares value = var:mnt_stock_total_shares }
+							}
+							set_local_variable = {
+								name = mnt_sw_queued_loss
+								value = {
+									value = local_var:mnt_sw_vault_looted
+									divide = local_var:mnt_sw_vl_shares
+								}
+							}
+							if = {
+								limit = { NOT = { has_variable = mnt_stock_pending_loot_crash_loss } }
+								set_variable = { name = mnt_stock_pending_loot_crash_loss value = 0 }
+							}
+							change_variable = { name = mnt_stock_pending_loot_crash_loss add = local_var:mnt_sw_queued_loss }
+						}
+
+						if = {
+							limit = { mnt_stock_market_debug_logging = yes }
+							scope:mnt_wealth_loot_location = {
+								debug_log = "MNT-StockWealth [GetCurrentYear] VAULT-LOOT-DONE loc=[THIS.GetLocation.GetNameWithNoTooltip] company=[PREV.GetCountry.GetTag] is_hq=[SCOPE.GetLocalVariable('mnt_sw_is_hq').GetValue|0] local_wt=[SCOPE.GetLocalVariable('mnt_sw_local_wt').GetValue|0] total_wt=[SCOPE.GetLocalVariable('mnt_sw_total_wt').GetValue|0] exposure=[SCOPE.GetLocalVariable('mnt_sw_exposure').GetValue|2] gold_before=[SCOPE.GetLocalVariable('mnt_sw_gold_before').GetValue|1] looted=[SCOPE.GetLocalVariable('mnt_sw_vault_looted').GetValue|2] captured=[SCOPE.GetLocalVariable('mnt_sw_vault_captured').GetValue|2] loot_tot=[SCOPE.GetLocalVariable('mnt_sw_loot_tot_before').GetValue|1]->[SCOPE.GetLocalVariable('mnt_sw_loot_tot_after').GetValue|1] sent=[SCOPE.GetLocalVariable('mnt_sw_vl_prev_sent').GetValue|2]->[SCOPE.GetLocalVariable('mnt_sw_vl_new_sent').GetValue|2]"
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	clear_local_variable_list = mnt_sw_loot_companies
+}
+
+# Company scope. Called during mnt_stock_world_monthly_update before valuations to flush
+# any pending major HQ vault-looting contagion queued by mnt_stock_loot_company_vaults.
+mnt_stock_flush_pending_loot_crash = {
+	if = {
+		limit = {
+			has_variable = mnt_stock_pending_loot_crash_loss
+			var:mnt_stock_pending_loot_crash_loss > 0
+		}
+		set_local_variable = { name = mnt_sw_pre_price value = mnt_stock_current_share_price }
+		set_local_variable = {
+			name = mnt_sw_loss_per_share
+			value = {
+				value = var:mnt_stock_pending_loot_crash_loss
+				max = { value = local_var:mnt_sw_pre_price multiply = 0.50 }
+			}
+		}
+		set_local_variable = {
+			name = mnt_sw_post_price
+			value = {
+				value = local_var:mnt_sw_pre_price
+				subtract = local_var:mnt_sw_loss_per_share
+				min = 0.5
+			}
+		}
+		set_variable = { name = mnt_stock_pending_loot_crash_loss value = 0 }
+		set_local_variable = { name = mnt_sw_is_collapse value = 0 }
+		set_local_variable = { name = mnt_sw_source_code value = 5 }
+		set_local_variable = { name = mnt_sw_credit_price value = mnt_stock_company_credit_price }
+		mnt_stock_apply_crash_contagion = yes
+		set_variable = { name = mnt_stock_share_price value = local_var:mnt_sw_post_price }
+		if = {
+			limit = {
+				has_variable = mnt_stock_last_trade_price
+				var:mnt_stock_last_trade_price > 0
+			}
+			set_variable = { name = mnt_stock_last_trade_price value = local_var:mnt_sw_post_price }
+		}
+	}
+}
+
+# Location scope helper for mnt_stock_compute_host_city_growth_adj.
+# Accumulates gross output, specialization charter, rubble, and burgher neglect for THIS location,
+# caching per-location fundamentals in 4 bare tick-local maps (Perf Pack 10A #2: 3.2x faster than bit-packing).
+mnt_stock_sample_one_host_city = {
+	change_local_variable = { name = mnt_sw_locs_cnt add = 1 }
+	if = {
+		limit = {
+			local_var:mnt_sw_has_loc_cache = 1
+			is_key_in_local_variable_map = { name = mnt_sw_loc_go_cache target = this }
+		}
+		change_local_variable = { name = mnt_sw_go_sum add = "local_variable_map(mnt_sw_loc_go_cache|this)" }
+		change_local_variable = { name = mnt_sw_rubble_sum add = "local_variable_map(mnt_sw_loc_rubble_cache|this)" }
+		change_local_variable = { name = mnt_sw_charter_cnt add = "local_variable_map(mnt_sw_loc_charter_cache|this)" }
+		change_local_variable = { name = mnt_sw_neglect_cnt add = "local_variable_map(mnt_sw_loc_neglect_cache|this)" }
+		if = {
+			limit = {
+				local_var:mnt_sw_dbg_on = 1
+				NOT = { has_variable = mnt_wealth_local_gross_output }
+			}
+			change_local_variable = { name = mnt_sw_missing_go add = 1 }
+		}
+	}
+	else = {
+		set_local_variable = { name = mnt_sw_c_go value = 0 }
+		if = {
+			limit = { has_variable = mnt_wealth_local_gross_output }
+			set_local_variable = {
+				name = mnt_sw_c_go
+				value = { value = var:mnt_wealth_local_gross_output min = 0 }
+			}
+			change_local_variable = { name = mnt_sw_go_sum add = local_var:mnt_sw_c_go }
+		}
+		else_if = {
+			limit = { local_var:mnt_sw_dbg_on = 1 }
+			change_local_variable = { name = mnt_sw_missing_go add = 1 }
+		}
+		set_local_variable = { name = mnt_sw_c_charter value = 0 }
+		if = {
+			limit = {
+				any_town_rights_in_location = { count >= 1 }
+				OR = {
+					has_town_rights = town_rights_type:manufacturing_goods_specialization_charter
+					has_town_rights = town_rights_type:manufacturing_goods_specialization
+					has_town_rights = town_rights_type:consumer_goods_specialization_charter
+					has_town_rights = town_rights_type:consumer_goods_specialization
+					has_town_rights = town_rights_type:luxury_goods_specialization_charter
+					has_town_rights = town_rights_type:luxury_goods_specialization
+					has_town_rights = town_rights_type:naval_supplies_specialization_charter
+					has_town_rights = town_rights_type:naval_supplies_specialization
+					has_town_rights = town_rights_type:textile_specialization_charter
+					has_town_rights = town_rights_type:textile_specialization
+					has_town_rights = town_rights_type:weaponry_specialization_charter
+					has_town_rights = town_rights_type:weaponry_specialization
+					has_town_rights = town_rights_type:books_specialization_charter
+					has_town_rights = town_rights_type:books_specialization
+					has_town_rights = town_rights_type:brewing_specialization_charter
+					has_town_rights = town_rights_type:brewing_specialization
+					has_town_rights = town_rights_type:flemish_cloth_industries_right
+					has_town_rights = town_rights_type:scandinavian_tar_privileges
+				}
+			}
+			set_local_variable = { name = mnt_sw_c_charter value = 1 }
+			change_local_variable = { name = mnt_sw_charter_cnt add = 1 }
+		}
+		set_local_variable = { name = mnt_sw_c_rubble value = 0 }
+		if = {
+			limit = { has_building = building_type:mnt_wealth_rubble }
+			set_local_variable = { name = mnt_sw_c_rubble value = "location_building_level(building_type:mnt_wealth_rubble)" }
+			change_local_variable = { name = mnt_sw_rubble_sum add = local_var:mnt_sw_c_rubble }
+		}
+		set_local_variable = { name = mnt_sw_c_neglect value = 0 }
+		if = {
+			limit = {
+				has_variable_map = mnt_wealth_invested_wealth
+				is_key_in_variable_map = { name = mnt_wealth_invested_wealth target = local_var:mnt_sw_burgher_key }
+				"variable_map(mnt_wealth_invested_wealth|local_var:mnt_sw_burgher_key)" < 0
+			}
+			set_local_variable = { name = mnt_sw_c_neglect value = 1 }
+			change_local_variable = { name = mnt_sw_neglect_cnt add = 1 }
+		}
+		add_to_local_variable_map = { name = mnt_sw_loc_go_cache key = this value = local_var:mnt_sw_c_go }
+		add_to_local_variable_map = { name = mnt_sw_loc_rubble_cache key = this value = local_var:mnt_sw_c_rubble }
+		add_to_local_variable_map = { name = mnt_sw_loc_charter_cache key = this value = local_var:mnt_sw_c_charter }
+		add_to_local_variable_map = { name = mnt_sw_loc_neglect_cache key = this value = local_var:mnt_sw_c_neglect }
+		set_local_variable = { name = mnt_sw_has_loc_cache value = 1 }
+	}
+}
+
+# Company scope. Called inside mnt_stock_recalculate_company_valuation right after Step 3 (`mnt_stock_g`).
+# Samples host-city economic health (Gross Output, Specialization Charters, Rubble, Burgher Local Neglect),
+# counts mnt_stock_foreign_loc_count in-place, and adjusts local_var:mnt_stock_g by [-0.025, +0.020].
+mnt_stock_compute_host_city_growth_adj = {
+	set_local_variable = { name = mnt_sw_locs_cnt value = 0 }
+	set_local_variable = { name = mnt_sw_floc_cnt value = 0 }
+	set_local_variable = { name = mnt_sw_go_sum value = 0 }
+	set_local_variable = { name = mnt_sw_missing_go value = 0 }
+	set_local_variable = { name = mnt_sw_charter_cnt value = 0 }
+	set_local_variable = { name = mnt_sw_rubble_sum value = 0 }
+	set_local_variable = { name = mnt_sw_neglect_cnt value = 0 }
+	set_local_variable = { name = mnt_sw_burgher_key value = estate_type:burghers_estate }
+	set_local_variable = { name = mnt_sw_dbg_on value = 0 }
+	if = {
+		limit = { mnt_stock_market_debug_logging = yes }
+		set_local_variable = { name = mnt_sw_dbg_on value = 1 }
+	}
+	set_local_variable = { name = mnt_sw_has_loc_cache value = 0 }
+	if = {
+		limit = { has_local_variable_map = mnt_sw_loc_go_cache }
+		set_local_variable = { name = mnt_sw_has_loc_cache value = 1 }
+	}
+
+	# Landed Colonial Ventures deduplicate capital + foreign buildings + top 6 owned colonial locations via mnt_sw_sampled_locs;
+	# non-colonial companies sample capital + foreign building locations directly with inlined bare-map sampling.
+	if = {
+		limit = { is_subject_type = colonial_nation }
+		clear_local_variable_list = mnt_sw_sampled_locs
+		if = {
+			limit = { exists = capital }
+			capital = {
+				save_temporary_scope_as = mnt_sw_cap
+				add_to_local_variable_list = { name = mnt_sw_sampled_locs target = this }
+			}
+			every_owned_foreign_building_location = {
+				change_local_variable = { name = mnt_sw_floc_cnt add = 1 }
+				if = {
+					limit = { NOT = { this = scope:mnt_sw_cap } }
+					add_to_local_variable_list = { name = mnt_sw_sampled_locs target = this }
+				}
+			}
+		}
+		else = {
+			every_owned_foreign_building_location = {
+				change_local_variable = { name = mnt_sw_floc_cnt add = 1 }
+				add_to_local_variable_list = { name = mnt_sw_sampled_locs target = this }
+			}
+		}
+		ordered_owned_location = {
+			order_by = development
+			max = 6
+			check_range_bounds = no
+			if = {
+				limit = {
+					NOT = { is_target_in_local_variable_list = { name = mnt_sw_sampled_locs target = this } }
+				}
+				add_to_local_variable_list = { name = mnt_sw_sampled_locs target = this }
+			}
+		}
+		every_in_local_list = {
+			variable = mnt_sw_sampled_locs
+			mnt_stock_sample_one_host_city = yes
+		}
+		clear_local_variable_list = mnt_sw_sampled_locs
+	}
+	else = {
+		# Perf Pack 10A #2: hoist exists = capital outside the loop so the 99.9% branch tests only NOT = { this = scope:mnt_sw_cap },
+		# use 4 bare maps on cache hits, and derive mnt_sw_locs_cnt from mnt_sw_floc_cnt after the loop.
+		if = {
+			limit = { exists = capital }
+			capital = {
+				save_temporary_scope_as = mnt_sw_cap
+				mnt_stock_sample_one_host_city = yes
+			}
+			set_local_variable = { name = mnt_sw_cap_in_floc value = 0 }
+			every_owned_foreign_building_location = {
+				change_local_variable = { name = mnt_sw_floc_cnt add = 1 }
+				if = {
+					limit = { NOT = { this = scope:mnt_sw_cap } }
+					if = {
+						limit = {
+							local_var:mnt_sw_has_loc_cache = 1
+							is_key_in_local_variable_map = { name = mnt_sw_loc_go_cache target = this }
+						}
+						change_local_variable = { name = mnt_sw_go_sum add = "local_variable_map(mnt_sw_loc_go_cache|this)" }
+						change_local_variable = { name = mnt_sw_rubble_sum add = "local_variable_map(mnt_sw_loc_rubble_cache|this)" }
+						change_local_variable = { name = mnt_sw_charter_cnt add = "local_variable_map(mnt_sw_loc_charter_cache|this)" }
+						change_local_variable = { name = mnt_sw_neglect_cnt add = "local_variable_map(mnt_sw_loc_neglect_cache|this)" }
+						if = {
+							limit = {
+								local_var:mnt_sw_dbg_on = 1
+								NOT = { has_variable = mnt_wealth_local_gross_output }
+							}
+							change_local_variable = { name = mnt_sw_missing_go add = 1 }
+						}
+					}
+					else = {
+						set_local_variable = { name = mnt_sw_c_go value = 0 }
+						if = {
+							limit = { has_variable = mnt_wealth_local_gross_output }
+							set_local_variable = {
+								name = mnt_sw_c_go
+								value = { value = var:mnt_wealth_local_gross_output min = 0 }
+							}
+							change_local_variable = { name = mnt_sw_go_sum add = local_var:mnt_sw_c_go }
+						}
+						else_if = {
+							limit = { local_var:mnt_sw_dbg_on = 1 }
+							change_local_variable = { name = mnt_sw_missing_go add = 1 }
+						}
+						set_local_variable = { name = mnt_sw_c_charter value = 0 }
+						if = {
+							limit = {
+								any_town_rights_in_location = { count >= 1 }
+								OR = {
+									has_town_rights = town_rights_type:manufacturing_goods_specialization_charter
+									has_town_rights = town_rights_type:manufacturing_goods_specialization
+									has_town_rights = town_rights_type:consumer_goods_specialization_charter
+									has_town_rights = town_rights_type:consumer_goods_specialization
+									has_town_rights = town_rights_type:luxury_goods_specialization_charter
+									has_town_rights = town_rights_type:luxury_goods_specialization
+									has_town_rights = town_rights_type:naval_supplies_specialization_charter
+									has_town_rights = town_rights_type:naval_supplies_specialization
+									has_town_rights = town_rights_type:textile_specialization_charter
+									has_town_rights = town_rights_type:textile_specialization
+									has_town_rights = town_rights_type:weaponry_specialization_charter
+									has_town_rights = town_rights_type:weaponry_specialization
+									has_town_rights = town_rights_type:books_specialization_charter
+									has_town_rights = town_rights_type:books_specialization
+									has_town_rights = town_rights_type:brewing_specialization_charter
+									has_town_rights = town_rights_type:brewing_specialization
+									has_town_rights = town_rights_type:flemish_cloth_industries_right
+									has_town_rights = town_rights_type:scandinavian_tar_privileges
+								}
+							}
+							set_local_variable = { name = mnt_sw_c_charter value = 1 }
+							change_local_variable = { name = mnt_sw_charter_cnt add = 1 }
+						}
+						set_local_variable = { name = mnt_sw_c_rubble value = 0 }
+						if = {
+							limit = { has_building = building_type:mnt_wealth_rubble }
+							set_local_variable = { name = mnt_sw_c_rubble value = "location_building_level(building_type:mnt_wealth_rubble)" }
+							change_local_variable = { name = mnt_sw_rubble_sum add = local_var:mnt_sw_c_rubble }
+						}
+						set_local_variable = { name = mnt_sw_c_neglect value = 0 }
+						if = {
+							limit = {
+								has_variable_map = mnt_wealth_invested_wealth
+								is_key_in_variable_map = { name = mnt_wealth_invested_wealth target = local_var:mnt_sw_burgher_key }
+								"variable_map(mnt_wealth_invested_wealth|local_var:mnt_sw_burgher_key)" < 0
+							}
+							set_local_variable = { name = mnt_sw_c_neglect value = 1 }
+							change_local_variable = { name = mnt_sw_neglect_cnt add = 1 }
+						}
+						add_to_local_variable_map = { name = mnt_sw_loc_go_cache key = this value = local_var:mnt_sw_c_go }
+						add_to_local_variable_map = { name = mnt_sw_loc_rubble_cache key = this value = local_var:mnt_sw_c_rubble }
+						add_to_local_variable_map = { name = mnt_sw_loc_charter_cache key = this value = local_var:mnt_sw_c_charter }
+						add_to_local_variable_map = { name = mnt_sw_loc_neglect_cache key = this value = local_var:mnt_sw_c_neglect }
+						set_local_variable = { name = mnt_sw_has_loc_cache value = 1 }
+					}
+				}
+				else = {
+					set_local_variable = { name = mnt_sw_cap_in_floc value = 1 }
+				}
+			}
+			# Capital already contributed 1 to mnt_sw_locs_cnt; add unique non-capital foreign locations.
+			set_local_variable = {
+				name = mnt_sw_locs_cnt
+				value = {
+					value = 1
+					add = local_var:mnt_sw_floc_cnt
+					subtract = local_var:mnt_sw_cap_in_floc
+				}
+			}
+		}
+		else = {
+			every_owned_foreign_building_location = {
+				change_local_variable = { name = mnt_sw_floc_cnt add = 1 }
+				if = {
+					limit = {
+						local_var:mnt_sw_has_loc_cache = 1
+						is_key_in_local_variable_map = { name = mnt_sw_loc_go_cache target = this }
+					}
+					change_local_variable = { name = mnt_sw_go_sum add = "local_variable_map(mnt_sw_loc_go_cache|this)" }
+					change_local_variable = { name = mnt_sw_rubble_sum add = "local_variable_map(mnt_sw_loc_rubble_cache|this)" }
+					change_local_variable = { name = mnt_sw_charter_cnt add = "local_variable_map(mnt_sw_loc_charter_cache|this)" }
+					change_local_variable = { name = mnt_sw_neglect_cnt add = "local_variable_map(mnt_sw_loc_neglect_cache|this)" }
+					if = {
+						limit = {
+							local_var:mnt_sw_dbg_on = 1
+							NOT = { has_variable = mnt_wealth_local_gross_output }
+						}
+						change_local_variable = { name = mnt_sw_missing_go add = 1 }
+					}
+				}
+				else = {
+					set_local_variable = { name = mnt_sw_c_go value = 0 }
+					if = {
+						limit = { has_variable = mnt_wealth_local_gross_output }
+						set_local_variable = {
+							name = mnt_sw_c_go
+							value = { value = var:mnt_wealth_local_gross_output min = 0 }
+						}
+						change_local_variable = { name = mnt_sw_go_sum add = local_var:mnt_sw_c_go }
+					}
+					else_if = {
+						limit = { local_var:mnt_sw_dbg_on = 1 }
+						change_local_variable = { name = mnt_sw_missing_go add = 1 }
+					}
+					set_local_variable = { name = mnt_sw_c_charter value = 0 }
+					if = {
+						limit = {
+							any_town_rights_in_location = { count >= 1 }
+							OR = {
+								has_town_rights = town_rights_type:manufacturing_goods_specialization_charter
+								has_town_rights = town_rights_type:manufacturing_goods_specialization
+								has_town_rights = town_rights_type:consumer_goods_specialization_charter
+								has_town_rights = town_rights_type:consumer_goods_specialization
+								has_town_rights = town_rights_type:luxury_goods_specialization_charter
+								has_town_rights = town_rights_type:luxury_goods_specialization
+								has_town_rights = town_rights_type:naval_supplies_specialization_charter
+								has_town_rights = town_rights_type:naval_supplies_specialization
+								has_town_rights = town_rights_type:textile_specialization_charter
+								has_town_rights = town_rights_type:textile_specialization
+								has_town_rights = town_rights_type:weaponry_specialization_charter
+								has_town_rights = town_rights_type:weaponry_specialization
+								has_town_rights = town_rights_type:books_specialization_charter
+								has_town_rights = town_rights_type:books_specialization
+								has_town_rights = town_rights_type:brewing_specialization_charter
+								has_town_rights = town_rights_type:brewing_specialization
+								has_town_rights = town_rights_type:flemish_cloth_industries_right
+								has_town_rights = town_rights_type:scandinavian_tar_privileges
+							}
+						}
+						set_local_variable = { name = mnt_sw_c_charter value = 1 }
+						change_local_variable = { name = mnt_sw_charter_cnt add = 1 }
+					}
+					set_local_variable = { name = mnt_sw_c_rubble value = 0 }
+					if = {
+						limit = { has_building = building_type:mnt_wealth_rubble }
+						set_local_variable = { name = mnt_sw_c_rubble value = "location_building_level(building_type:mnt_wealth_rubble)" }
+						change_local_variable = { name = mnt_sw_rubble_sum add = local_var:mnt_sw_c_rubble }
+					}
+					set_local_variable = { name = mnt_sw_c_neglect value = 0 }
+					if = {
+						limit = {
+							has_variable_map = mnt_wealth_invested_wealth
+							is_key_in_variable_map = { name = mnt_wealth_invested_wealth target = local_var:mnt_sw_burgher_key }
+							"variable_map(mnt_wealth_invested_wealth|local_var:mnt_sw_burgher_key)" < 0
+						}
+						set_local_variable = { name = mnt_sw_c_neglect value = 1 }
+						change_local_variable = { name = mnt_sw_neglect_cnt add = 1 }
+					}
+					add_to_local_variable_map = { name = mnt_sw_loc_go_cache key = this value = local_var:mnt_sw_c_go }
+					add_to_local_variable_map = { name = mnt_sw_loc_rubble_cache key = this value = local_var:mnt_sw_c_rubble }
+					add_to_local_variable_map = { name = mnt_sw_loc_charter_cache key = this value = local_var:mnt_sw_c_charter }
+					add_to_local_variable_map = { name = mnt_sw_loc_neglect_cache key = this value = local_var:mnt_sw_c_neglect }
+					set_local_variable = { name = mnt_sw_has_loc_cache value = 1 }
+				}
+			}
+			set_local_variable = { name = mnt_sw_locs_cnt value = local_var:mnt_sw_floc_cnt }
+		}
+	}
+	set_variable = { name = mnt_stock_foreign_loc_count value = local_var:mnt_sw_floc_cnt }
+
+	set_local_variable = { name = mnt_sw_g_adj value = 0 }
+	set_local_variable = { name = mnt_sw_avg_go value = 0 }
+	set_local_variable = { name = mnt_sw_go_norm value = 25 }
+	if = {
+		limit = {
+			has_global_variable = mnt_wealth_map_mode_max_gross_output_total
+			global_var:mnt_wealth_map_mode_max_gross_output_total > 50
+		}
+		set_local_variable = {
+			name = mnt_sw_go_norm
+			value = { value = global_var:mnt_wealth_map_mode_max_gross_output_total multiply = 0.50 }
+		}
+	}
+
+	if = {
+		limit = { local_var:mnt_sw_locs_cnt > 0 }
+		set_local_variable = {
+			name = mnt_sw_avg_go
+			value = {
+				value = local_var:mnt_sw_go_sum
+				divide = local_var:mnt_sw_locs_cnt
+			}
+		}
+		# Gross Output bonus: up to +1.2% growth for companies operating in top commercial cities.
+		set_local_variable = {
+			name = mnt_sw_go_bonus
+			value = {
+				value = local_var:mnt_sw_avg_go
+				divide = { value = local_var:mnt_sw_go_norm min = 1 }
+				min = 0
+				max = 1
+				multiply = 0.012
+			}
+		}
+		# Specialization Charter bonus: up to +0.8% growth.
+		set_local_variable = {
+			name = mnt_sw_charter_bonus
+			value = {
+				value = local_var:mnt_sw_charter_cnt
+				divide = local_var:mnt_sw_locs_cnt
+				multiply = 0.008
+			}
+		}
+		# Rubble drag: up to -1.5% growth.
+		set_local_variable = {
+			name = mnt_sw_rubble_pen
+			value = {
+				value = local_var:mnt_sw_rubble_sum
+				divide = local_var:mnt_sw_locs_cnt
+				multiply = 0.006
+				max = 0.015
+			}
+		}
+		# Burgher Local Neglect drag: up to -1.2% growth.
+		set_local_variable = {
+			name = mnt_sw_neglect_pen
+			value = {
+				value = local_var:mnt_sw_neglect_cnt
+				divide = local_var:mnt_sw_locs_cnt
+				multiply = 0.012
+			}
+		}
+		set_local_variable = {
+			name = mnt_sw_g_adj
+			value = {
+				value = local_var:mnt_sw_go_bonus
+				add = local_var:mnt_sw_charter_bonus
+				subtract = local_var:mnt_sw_rubble_pen
+				subtract = local_var:mnt_sw_neglect_pen
+				min = -0.025
+				max = 0.020
+			}
+		}
+
+		set_local_variable = {
+			name = mnt_stock_g
+			value = {
+				value = local_var:mnt_stock_g
+				add = local_var:mnt_sw_g_adj
+				min = -0.06
+				max = 0.07
+			}
+		}
+
+		# Silent-failure guard if gross output variables are completely absent across all host cities after initial survey.
+		if = {
+			limit = {
+				mnt_stock_market_debug_logging = yes
+				has_global_variable = mnt_schedule_months_elapsed
+				global_var:mnt_schedule_months_elapsed >= 1
+				local_var:mnt_sw_missing_go >= local_var:mnt_sw_locs_cnt
+			}
+			debug_log = "MNT-StockWealth [GetCurrentYear] FUNDAMENTALS-WARN company=[THIS.GetCountry.GetTag] locs=[SCOPE.GetLocalVariable('mnt_sw_locs_cnt').GetValue|0] missing_go=[SCOPE.GetLocalVariable('mnt_sw_missing_go').GetValue|0]"
+		}
+	}
+
+	set_variable = { name = mnt_stock_host_g_adj_cached value = { value = local_var:mnt_sw_g_adj multiply = 100 } }
+
+	if = {
+		limit = {
+			mnt_stock_market_debug_logging = yes
+			has_variable = mnt_stock_is_listed
+			var:mnt_stock_is_listed = 1
+		}
+		debug_log = "MNT-StockWealth [GetCurrentYear] FUNDAMENTALS-SAMPLE company=[THIS.GetCountry.GetTag] locs=[SCOPE.GetLocalVariable('mnt_sw_locs_cnt').GetValue|0] avg_go=[SCOPE.GetLocalVariable('mnt_sw_avg_go').GetValue|1] go_norm=[SCOPE.GetLocalVariable('mnt_sw_go_norm').GetValue|1] charters=[SCOPE.GetLocalVariable('mnt_sw_charter_cnt').GetValue|0] rubble=[SCOPE.GetLocalVariable('mnt_sw_rubble_sum').GetValue|1] neglect=[SCOPE.GetLocalVariable('mnt_sw_neglect_cnt').GetValue|0] g_adj=[SCOPE.GetLocalVariable('mnt_sw_g_adj').GetValue|4] g_final=[SCOPE.GetLocalVariable('mnt_stock_g').GetValue|4]"
+	}
+}
