@@ -2,7 +2,7 @@
 
 ## AI building choice
 
-Keywords: AI building score, utility, ai_construct_weight, production method choice, profit check, worker filter, margin, parallel production lines, financing slot, exe trace
+Keywords: AI building score, utility, ai_construct_weight, production method choice, profit check, worker filter, urbanization gate, rural_settlement, margin, parallel production lines, financing slot, exe trace
 Related: [Building Prices, Prices, and Goods Demands](../systems/economy.md#building-prices-prices-and-goods-demands), [Prices, Demand and Markets](../systems/economy.md#prices-demand-and-markets), [Markets and trade](../systems/economy.md#markets-and-trade), [Buildings](../systems/economy.md#buildings), [Production Methods](../systems/economy.md#production-methods), [Building obsolete](../systems/economy.md#building-obsolete), [Estate buildings](../systems/government-and-estates.md#estate-buildings), [2. When a modifier building gets built](overview.md#2-when-a-modifier-building-gets-built), [Plain answer for mod authors](build-gates.md#plain-answer-for-mod-authors), [More AI Building Facts](#more-ai-building-facts)
 
 ### How the AI scores a building (Ghidra 1.4.0 and 1.4.9, 2026-11-20)
@@ -44,7 +44,7 @@ Multipliers:
 - Too low profit/profit margin: x0 (see The profit checks).
 - Peasants in city: x `PEASANT_BUILDING_IN_CITY_UTILITY_MULT` for a peasant or laborer building that a rural rank allows, built in a city.
 - Per capita factor: in a city with few available peasants per pop (`AI_UTILITY_PER_CAPITA_THRESHOLD`), x `AI_UTILITY_PER_CAPITA_BASE_EMPLOYMENT` / employment. It applies to every building type in that city, new buildings and new levels alike. With `employment_size` under 0.3 the factor is above 1.
-- Forbidden due to urbanization: x0.
+- Rural building forbidden due to urbanization: x0, in rural locations only (see Urbanization gate).
 
 ### Worker filter (Ghidra 1.4.9, `0x147ec59a0`, 2026-12-05)
 
@@ -75,6 +75,20 @@ Queue and starts:
 Not scored by this scorer:
 - Governors: `HandleProximityBuildings` places them, only when the country rebuilds its queue, its tax base is at least `AI_LOCAL_GOVERNOR_TAX_BASE_THRESHOLD`, and the `AI_PROXIMITY_CANDIDATE_UPDATE_CHANCE` roll passes.
 - Roads: "Estimated Utility from taxbase/pop" is a monthly gold income valued like profit: proximity gain / 100 x tax base x 0.75 x 0.3 x `AI_ROAD_TAX_ESTIMATE_MULTIPLIER`.
+
+### Urbanization gate (Ghidra 1.4.9, `0x147ebf320`, 2026-12-12)
+
+The scorer gives x0 with the text "Rural building forbidden due to urbanization" (site `0x147ec6fbf`, again at `0x147ec7d70`). Read statically, not checked live.
+- The gate runs only in a location whose rank is not an established city (rank +0x308, GUI `LocationRank.IsCity`, set by `is_established_city = yes`). In vanilla ranks that is `rural_settlement` only. Towns, cities and megalopolises never apply it.
+- It blocks a building type that is on the country's forbidden list. `0x147ebf320` builds that list once per AI and keeps it (flag at AI +0x4fb0, list at AI +0x4f98).
+- The list builder iterates the building types at country +0x138 and keeps only types with a method that produces a good (building type +0xd94).
+- A "rural" type has `rural_settlement = yes` among its rank flags (building type +0x548 marks that rank flags exist, +0x510 holds them; the database keeps the `rural_settlement` rank at +0xf70). Every other producing type is "urban-only", including a type with no rank flags.
+- A rural type goes on the list when an urban-only type has a method that produces the same good. Only methods count whose inputs are all in stock (market amount > 0) in every market where the country already owns or builds that type. A type the country does not own anywhere counts with all its methods.
+- So a rural type that can stand in a rural location is never built by the AI when an urban-only type makes its good. A rural type that can stand only in towns and cities (for example `location_potential = { is_city = yes }`) is not affected.
+- The fix for a mod: give the urban-only type `rural_settlement = yes` and keep it urban with `location_potential = { is_city = yes }`. It is then rural for this check but cannot be built in a rural location.
+- `setup_only` rank flags live in a second map (building type +0x550, marked by +0x588), not in the +0x510 map that this check reads. So `rural_settlement = setup_only` (vanilla `cathedral`) counts as urban-only. A location pass (`0x1426a1a00`) keeps an existing building only if one of the two maps allows the location's rank.
+- Game start adds estate buildings that setup does not name, and it checks only the rank flags, not `allow` (tested 2026-12-12). `cathedral` with `rural_settlement = yes` and `allow = { is_city = yes }` went from 79 to 920 rural cathedrals on day one, in places such as Delhi and Yuan. `location_potential = { is_city = yes }` does stop it: the same `cathedral` with the limit there kept 79 rural, 76 town and 62 city cathedrals at game start and after a year, as vanilla.
+- Open: what country +0x138 holds (all building types, the unlocked ones, or the ones the country can build). It decides whether foreign or unique building types count as urban-only.
 
 ### Production methods in the AI score (Ghidra, 1.4.0 and 1.4.9, 2026-11-19)
 
