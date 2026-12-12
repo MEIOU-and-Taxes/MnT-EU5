@@ -1256,6 +1256,91 @@ mnt_bank_roll_war_loan_terms = {
 	}
 }
 
+# Lender country scope; splits large bank loans into 1..4 equal 60-month tranches (same interest rate)
+# so both players and AI can amortize war/diplomatic/buyout loans smoothly in peace instead of waiting on
+# a single giant lump sum. Respects borrower loan-count headroom so tranching never crowds loan limits.
+# Expects: scope:mnt_tl_borrower, local_var:mnt_tl_total_amt, local_var:mnt_tl_rate
+# Outputs: local_var:mnt_tl_given (1 if >=1 tranche issued, else 0)
+mnt_bank_give_tranched_loan = {
+	set_local_variable = { name = mnt_tl_given value = 0 }
+	if = {
+		limit = {
+			exists = scope:mnt_tl_borrower
+			local_var:mnt_tl_total_amt >= 1
+			gold >= local_var:mnt_tl_total_amt
+		}
+		set_local_variable = {
+			name = mnt_tl_inc
+			value = { value = scope:mnt_tl_borrower.monthly_income_total min = 25 }
+		}
+		set_local_variable = { name = mnt_tl_tranches value = 1 }
+		if = {
+			limit = {
+				local_var:mnt_tl_total_amt >= 400
+				local_var:mnt_tl_total_amt >= { value = local_var:mnt_tl_inc multiply = 7 }
+			}
+			set_local_variable = { name = mnt_tl_tranches value = 4 }
+		}
+		else_if = {
+			limit = {
+				local_var:mnt_tl_total_amt >= 250
+				local_var:mnt_tl_total_amt >= { value = local_var:mnt_tl_inc multiply = 4 }
+			}
+			set_local_variable = { name = mnt_tl_tranches value = 3 }
+		}
+		else_if = {
+			limit = {
+				local_var:mnt_tl_total_amt >= 120
+				local_var:mnt_tl_total_amt >= { value = local_var:mnt_tl_inc multiply = 2 }
+			}
+			set_local_variable = { name = mnt_tl_tranches value = 2 }
+		}
+		# Cap tranches by borrower's remaining loan headroom so tranching never crowds loan limits.
+		if = {
+			limit = { scope:mnt_tl_borrower = { num_loans >= 12 } }
+			set_local_variable = { name = mnt_tl_tranches value = 1 }
+		}
+		else_if = {
+			limit = {
+				scope:mnt_tl_borrower = { num_loans >= 11 }
+				local_var:mnt_tl_tranches > 2
+			}
+			set_local_variable = { name = mnt_tl_tranches value = 2 }
+		}
+		else_if = {
+			limit = {
+				scope:mnt_tl_borrower = { num_loans >= 10 }
+				local_var:mnt_tl_tranches > 3
+			}
+			set_local_variable = { name = mnt_tl_tranches value = 3 }
+		}
+
+		set_local_variable = {
+			name = mnt_tl_tranche_amt
+			value = {
+				value = local_var:mnt_tl_total_amt
+				divide = local_var:mnt_tl_tranches
+				min = 1
+			}
+		}
+		set_local_variable = { name = mnt_tl_rem value = local_var:mnt_tl_tranches }
+		while = {
+			limit = {
+				local_var:mnt_tl_rem > 0
+				gold >= local_var:mnt_tl_tranche_amt
+			}
+			give_loan = {
+				target = scope:mnt_tl_borrower
+				amount = local_var:mnt_tl_tranche_amt
+				interest = local_var:mnt_tl_rate
+				months = 60
+			}
+			set_local_variable = { name = mnt_tl_given value = 1 }
+			change_local_variable = { name = mnt_tl_rem subtract = 1 }
+		}
+	}
+}
+
 # Disburses a player-accepted war-financing offer from scope:mnt_selected_lender.
 # Country scope = borrower (root); expects scope:mnt_selected_lender, local_var:mnt_selected_amt, local_var:mnt_selected_rate.
 mnt_bank_accept_war_loan_offer = {
@@ -1300,17 +1385,18 @@ mnt_bank_accept_war_loan_offer = {
 			}
 			if = {
 				limit = { gold >= local_var:mnt_selected_amt }
-				give_loan = {
-					target = scope:mnt_war_borrower
-					amount = local_var:mnt_selected_amt
-					interest = local_var:mnt_selected_rate
-					months = 60
+				scope:mnt_war_borrower = { save_temporary_scope_as = mnt_tl_borrower }
+				set_local_variable = { name = mnt_tl_total_amt value = local_var:mnt_selected_amt }
+				set_local_variable = { name = mnt_tl_rate value = local_var:mnt_selected_rate }
+				mnt_bank_give_tranched_loan = yes
+				if = {
+					limit = { local_var:mnt_tl_given = 1 }
+					mnt_bank_ai_init_telemetry = yes
+					change_variable = { name = mnt_bank_ytd_loans add = 1 }
+					add_opinion = { target = scope:mnt_war_borrower modifier = opinion_mnt_bank_war_funding }
+					save_temporary_scope_as = mnt_creditor_bank
+					set_local_variable = { name = mnt_war_loan_given value = 1 }
 				}
-				mnt_bank_ai_init_telemetry = yes
-				change_variable = { name = mnt_bank_ytd_loans add = 1 }
-				add_opinion = { target = scope:mnt_war_borrower modifier = opinion_mnt_bank_war_funding }
-				save_temporary_scope_as = mnt_creditor_bank
-				set_local_variable = { name = mnt_war_loan_given value = 1 }
 			}
 		}
 		if = {
@@ -1342,7 +1428,7 @@ mnt_bank_try_offer_war_chest_to_this = {
 			country_tax_base >= 8
 			estate_loan_interest > 0.02
 			# Underwriting solvency guards: do not throw bank capital into doomed / overleveraged defaulters.
-			num_loans < 14
+			num_loans < 16
 			total_debt < { value = country_loan_capacity multiply = 0.80 }
 			lowest_war_score > -40
 		}
@@ -1613,17 +1699,18 @@ mnt_bank_try_offer_war_chest_to_this = {
 					}
 					if = {
 						limit = { gold >= local_var:mnt_war_best_amt }
-						give_loan = {
-							target = scope:mnt_war_borrower
-							amount = local_var:mnt_war_best_amt
-							interest = local_var:mnt_war_best_rate
-							months = 60
+						scope:mnt_war_borrower = { save_temporary_scope_as = mnt_tl_borrower }
+						set_local_variable = { name = mnt_tl_total_amt value = local_var:mnt_war_best_amt }
+						set_local_variable = { name = mnt_tl_rate value = local_var:mnt_war_best_rate }
+						mnt_bank_give_tranched_loan = yes
+						if = {
+							limit = { local_var:mnt_tl_given = 1 }
+							mnt_bank_ai_init_telemetry = yes
+							change_variable = { name = mnt_bank_ytd_loans add = 1 }
+							add_opinion = { target = scope:mnt_war_borrower modifier = opinion_mnt_bank_war_funding }
+							save_temporary_scope_as = mnt_creditor_bank
+							set_local_variable = { name = mnt_war_loan_given value = 1 }
 						}
-						mnt_bank_ai_init_telemetry = yes
-						change_variable = { name = mnt_bank_ytd_loans add = 1 }
-						add_opinion = { target = scope:mnt_war_borrower modifier = opinion_mnt_bank_war_funding }
-						save_temporary_scope_as = mnt_creditor_bank
-						set_local_variable = { name = mnt_war_loan_given value = 1 }
 					}
 				}
 				if = {
