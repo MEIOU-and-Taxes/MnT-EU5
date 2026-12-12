@@ -916,8 +916,9 @@ mnt_bank_midwar_financing_check = {
 				}
 			}
 			save_temporary_scope_as = mnt_war_borrower
+			if = { limit = { exists = scope:mnt_war_opponent } clear_saved_scope = mnt_war_opponent }
 			ordered_country_at_war_with = {
-				order_by = country_tax_base
+				order_by = military_strength
 				max = 1
 				check_range_bounds = no
 				save_temporary_scope_as = mnt_war_opponent
@@ -1004,6 +1005,24 @@ mnt_bank_roll_war_loan_terms = {
 		limit = { scope:mnt_war_lender = { ai_personality = ai_personality:ai_isolationist } }
 		change_local_variable = { name = mnt_war_months_mult multiply = 0.75 }
 		set_local_variable = { name = mnt_war_cap_frac value = 0.15 }
+	}
+	# Scale war-chest bid up by 20% when borrower is genuinely losing (or non-subject AI outnumbered in a non-winning war).
+	if = {
+		limit = {
+			scope:mnt_war_borrower = {
+				OR = {
+					lowest_war_score < -5
+					AND = {
+						is_ai = yes
+						is_subject = no
+						lowest_war_score < 10
+						exists = scope:mnt_war_opponent
+						relative_military_strength = { target = scope:mnt_war_opponent value < 0.48 }
+					}
+				}
+			}
+		}
+		change_local_variable = { name = mnt_war_months_mult multiply = 1.20 }
 	}
 
 	set_local_variable = { name = mnt_war_inc_base value = scope:mnt_war_borrower.monthly_income_trade_and_tax }
@@ -1216,12 +1235,13 @@ mnt_bank_roll_war_loan_terms = {
 		}
 	}
 
-	# Clamp total discount to [0.5%, 7.0%] and enforce strict 2.0% minimum interest rate.
+	# Clamp total discount to [-5.0%, +7.0%] (allowing risk surcharges to exceed estate rate and be filtered out)
+	# and enforce strict 2.0% minimum interest rate.
 	set_local_variable = {
 		name = mnt_war_disc
 		value = {
 			value = local_var:mnt_war_disc
-			min = 0.005
+			min = -0.050
 			max = 0.070
 		}
 	}
@@ -1243,10 +1263,21 @@ mnt_bank_accept_war_loan_offer = {
 	save_temporary_scope_as = mnt_war_borrower
 	if = {
 		limit = {
+			is_during_bankruptcy = no
+			NOT = { has_country_modifier = mnt_bank_credit_blacklist }
 			exists = scope:mnt_selected_lender
 			scope:mnt_selected_lender = {
 				country_exists = this
+				has_reform = government_reform:banking_country
 				is_during_bankruptcy = no
+				NOT = { is_at_war_with = scope:mnt_war_borrower }
+				NOT = { is_rival_of = scope:mnt_war_borrower }
+				NOT = {
+					is_target_in_variable_list = {
+						name = mnt_bank_burned_by
+						target = scope:mnt_war_borrower
+					}
+				}
 				OR = {
 					gold >= local_var:mnt_selected_amt
 					AND = {
@@ -1307,19 +1338,28 @@ mnt_bank_try_offer_war_chest_to_this = {
 			NOT = { has_country_modifier = recently_defaulted }
 			NOT = { has_country_modifier = mnt_bank_credit_blacklist }
 			NOT = { has_variable = mnt_bank_war_offer_cooldown }
+			NOT = { has_variable = mnt_pending_war_loan_est_rate }
 			country_tax_base >= 8
 			estate_loan_interest > 0.02
+			# Underwriting solvency guards: do not throw bank capital into doomed / overleveraged defaulters.
+			num_loans < 14
+			total_debt < { value = country_loan_capacity multiply = 0.80 }
+			lowest_war_score > -40
 		}
 		save_temporary_scope_as = mnt_war_borrower
 		if = { limit = { exists = scope:mnt_war_lender_1 } clear_saved_scope = mnt_war_lender_1 }
 		if = { limit = { exists = scope:mnt_war_lender_2 } clear_saved_scope = mnt_war_lender_2 }
 		if = { limit = { exists = scope:mnt_war_lender_3 } clear_saved_scope = mnt_war_lender_3 }
 		if = { limit = { exists = scope:mnt_war_lender_4 } clear_saved_scope = mnt_war_lender_4 }
+		if = { limit = { exists = scope:mnt_war_best_lender } clear_saved_scope = mnt_war_best_lender }
 		set_local_variable = { name = mnt_war_bid_count value = 0 }
 		set_local_variable = { name = mnt_war_best_amt value = 0 }
 		set_local_variable = { name = mnt_war_best_rate value = 1 }
-		ordered_country = {
+		mnt_ensure_all_banks_list = yes
+		ordered_in_global_list = {
+			variable = mnt_all_banks
 			limit = {
+				country_exists = this
 				is_ai = yes
 				has_reform = government_reform:banking_country
 				is_during_bankruptcy = no
@@ -1328,6 +1368,13 @@ mnt_bank_try_offer_war_chest_to_this = {
 				within_diplomatic_range = scope:mnt_war_borrower
 				NOT = { is_at_war_with = scope:mnt_war_borrower }
 				NOT = { is_rival_of = scope:mnt_war_borrower }
+				NOT = {
+					AND = {
+						is_subject_type = state_bank
+						exists = scope:mnt_war_opponent
+						overlord ?= scope:mnt_war_opponent
+					}
+				}
 				NOT = {
 					is_target_in_variable_list = {
 						name = mnt_bank_burned_by
@@ -1530,68 +1577,84 @@ mnt_bank_try_offer_war_chest_to_this = {
 			else_if = {
 				limit = {
 					exists = scope:mnt_war_best_lender
-					# AI accepts a war loan only when genuinely short on liquid treasury (not flush kings borrowing and repaying same month).
+					# Grounded AI war-loan acceptance: borrow up to 18x income when genuinely losing or
+					# non-subject outnumbered in a non-winning war; otherwise only when short on cash.
 					OR = {
 						gold < { value = monthly_income_total multiply = 6 }
 						AND = {
 							monthly_balance < 0
 							gold < { value = monthly_income_total multiply = 12 }
 						}
+						AND = {
+							gold < { value = monthly_income_total multiply = 18 }
+							OR = {
+								lowest_war_score < -5
+								AND = {
+									is_subject = no
+									lowest_war_score < 10
+									exists = scope:mnt_war_opponent
+									relative_military_strength = { target = scope:mnt_war_opponent value < 0.48 }
+								}
+							}
+						}
 					}
 				}
-				set_local_variable = {
-					name = mnt_war_prepay_thresh
-					value = {
-						value = local_var:mnt_war_best_amt
-						multiply = local_var:mnt_war_best_rate
-						multiply = 5
+				# Native early loan repayment is disabled during war (mnt_credit_ai_borrowing.2 skips at_war = yes),
+				# so war-chest bank loans stay liquid for hiring mercenaries without obsolete prepay skips.
+				set_local_variable = { name = mnt_war_loan_given value = 0 }
+				scope:mnt_war_best_lender = {
+					set_local_variable = {
+						name = mnt_bw_need_gold
+						value = { value = local_var:mnt_war_best_amt add = 50 }
+					}
+					if = {
+						limit = { gold < local_var:mnt_bw_need_gold }
+						mnt_bank_war_ensure_liquid_gold = yes
+					}
+					if = {
+						limit = { gold >= local_var:mnt_war_best_amt }
+						give_loan = {
+							target = scope:mnt_war_borrower
+							amount = local_var:mnt_war_best_amt
+							interest = local_var:mnt_war_best_rate
+							months = 60
+						}
+						mnt_bank_ai_init_telemetry = yes
+						change_variable = { name = mnt_bank_ytd_loans add = 1 }
+						add_opinion = { target = scope:mnt_war_borrower modifier = opinion_mnt_bank_war_funding }
+						save_temporary_scope_as = mnt_creditor_bank
+						set_local_variable = { name = mnt_war_loan_given value = 1 }
 					}
 				}
 				if = {
-					limit = { gold >= local_var:mnt_war_prepay_thresh }
+					limit = { local_var:mnt_war_loan_given = 1 }
+					if = {
+						limit = {
+							OR = {
+								lowest_war_score < -5
+								AND = {
+									is_subject = no
+									lowest_war_score < 10
+									exists = scope:mnt_war_opponent
+									relative_military_strength = { target = scope:mnt_war_opponent value < 0.48 }
+								}
+							}
+						}
+						set_variable = { name = mnt_bank_war_offer_cooldown value = 1 days = 180 }
+					}
+					else = {
+						set_variable = { name = mnt_bank_war_offer_cooldown value = 1 days = 365 }
+					}
+					mnt_bank_register_active_creditor = yes
 					if = {
 						limit = { mnt_bank_ai_debug_enabled = yes }
-						set_local_variable = { name = mnt_dbg_wg value = gold }
-						debug_log = "MNT-BankAI [GetCurrentYear] WAR-FINANCE-SKIP-PREPAY borrower=[THIS.GetCountry.GetTag] gold=[SCOPE.GetLocalVariable('mnt_dbg_wg').GetValue|1] threshold=[SCOPE.GetLocalVariable('mnt_war_prepay_thresh').GetValue|1] amt=[SCOPE.GetLocalVariable('mnt_war_best_amt').GetValue|1] rate=[SCOPE.GetLocalVariable('mnt_war_best_rate').GetValue|3]"
+						scope:mnt_war_best_lender = {
+							debug_log = "MNT-BankAI [GetCurrentYear] WAR-FINANCE-AI-ACCEPTED borrower=[PREV.GetCountry.GetTag] bank=[THIS.GetCountry.GetTag] bids=[SCOPE.GetLocalVariable('mnt_war_bid_count').GetValue|0] amount=[SCOPE.GetLocalVariable('mnt_war_best_amt').GetValue|0] rate=[SCOPE.GetLocalVariable('mnt_war_best_rate').GetValue|3]"
+						}
 					}
 				}
 				else = {
-					set_variable = { name = mnt_bank_war_offer_cooldown value = 1 days = 365 }
-					set_local_variable = { name = mnt_war_loan_given value = 0 }
-					scope:mnt_war_best_lender = {
-						set_local_variable = {
-							name = mnt_bw_need_gold
-							value = { value = local_var:mnt_war_best_amt add = 50 }
-						}
-						if = {
-							limit = { gold < local_var:mnt_bw_need_gold }
-							mnt_bank_war_ensure_liquid_gold = yes
-						}
-						if = {
-							limit = { gold >= local_var:mnt_war_best_amt }
-							give_loan = {
-								target = scope:mnt_war_borrower
-								amount = local_var:mnt_war_best_amt
-								interest = local_var:mnt_war_best_rate
-								months = 60
-							}
-							mnt_bank_ai_init_telemetry = yes
-							change_variable = { name = mnt_bank_ytd_loans add = 1 }
-							add_opinion = { target = scope:mnt_war_borrower modifier = opinion_mnt_bank_war_funding }
-							save_temporary_scope_as = mnt_creditor_bank
-							set_local_variable = { name = mnt_war_loan_given value = 1 }
-						}
-					}
-					if = {
-						limit = { local_var:mnt_war_loan_given = 1 }
-						mnt_bank_register_active_creditor = yes
-						if = {
-							limit = { mnt_bank_ai_debug_enabled = yes }
-							scope:mnt_war_best_lender = {
-								debug_log = "MNT-BankAI [GetCurrentYear] WAR-FINANCE-AI-ACCEPTED borrower=[PREV.GetCountry.GetTag] bank=[THIS.GetCountry.GetTag] bids=[SCOPE.GetLocalVariable('mnt_war_bid_count').GetValue|0] amount=[SCOPE.GetLocalVariable('mnt_war_best_amt').GetValue|0] rate=[SCOPE.GetLocalVariable('mnt_war_best_rate').GetValue|3]"
-							}
-						}
-					}
+					set_variable = { name = mnt_bank_war_offer_cooldown value = 1 days = 90 }
 				}
 			}
 			else = {
@@ -1602,6 +1665,10 @@ mnt_bank_try_offer_war_chest_to_this = {
 					debug_log = "MNT-BankAI [GetCurrentYear] WAR-FINANCE-AI-DECLINED borrower=[THIS.GetCountry.GetTag] bids=[SCOPE.GetLocalVariable('mnt_war_bid_count').GetValue|0] reason=flush_with_gold"
 				}
 			}
+		}
+		else = {
+			# No eligible bank in range or beating estate rate: avoid re-scanning every month during long wars.
+			set_variable = { name = mnt_bank_war_offer_cooldown value = 1 days = 90 }
 		}
 	}
 }
@@ -5154,7 +5221,7 @@ mnt_bank_staking_market_step = {
 					divide = { value = local_var:mnt_stk_m_quote add = 14 }
 					multiply = 0.40
 					max = 0.40
-					add = 0.10
+					add = 0.09
 				}
 			}
 		}
@@ -5165,7 +5232,7 @@ mnt_bank_staking_market_step = {
 					value = local_var:mnt_stk_m_quote
 					subtract = 1
 					multiply = 0.09
-					add = 0.10
+					add = 0.09
 					min = 0.01
 				}
 			}
@@ -5807,8 +5874,8 @@ mnt_bank_staking_market_step = {
 				set_variable = { name = mnt_bank_stake_mkt_total_branches value = 0 }
 				set_variable = { name = mnt_bank_stake_mkt_pct_of_supply value = 0 }
 				set_variable = { name = mnt_bank_stake_mkt_injected value = 0 }
-				set_variable = { name = mnt_bank_stake_mkt_rate value = 0.10 }
-				set_variable = { name = mnt_bank_stake_mkt_rate_pct value = 10 }
+				set_variable = { name = mnt_bank_stake_mkt_rate value = 0.09 }
+				set_variable = { name = mnt_bank_stake_mkt_rate_pct value = 9 }
 				set_variable = { name = mnt_bank_stake_mkt_util value = 0 }
 				set_variable = { name = mnt_bank_stake_mkt_util_pct value = 0 }
 				set_variable = { name = mnt_bank_stake_mkt_bank_count value = 0 }
