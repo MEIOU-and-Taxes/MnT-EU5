@@ -143,6 +143,71 @@ mnt_bank_add_one_best_tier_level = {
 	}
 }
 
+# No scope, once a month on the 1st (mnt_bank_staking_bank_step). Lists the countries that can host bank branches
+# this month, so each bank's branch cycle checks only what depends on the bank.
+# Country scope, from the monthly country pulse. Each country joins this month's list of branch hosts if it can host
+# a branch. The first country each month clears last month's list.
+mnt_bank_ai_add_host_candidate = {
+	set_local_variable = { name = mnt_bank_host_month value = mnt_wealth_months_since_campaign_start }
+	if = {
+		limit = {
+			OR = {
+				NOT = { has_global_variable = mnt_bank_host_list_month }
+				NOT = { global_var:mnt_bank_host_list_month = local_var:mnt_bank_host_month }
+			}
+		}
+		clear_global_variable_list = mnt_bank_host_candidates
+		set_global_variable = { name = mnt_bank_host_list_month value = local_var:mnt_bank_host_month }
+	}
+	if = {
+		limit = {
+			NOT = { country_type = building }
+			at_war = no
+			is_during_bankruptcy = no
+			is_real_country = yes
+			NOT = { has_country_modifier = mnt_bank_credit_blacklist }
+		}
+		add_to_global_variable_list = { name = mnt_bank_host_candidates target = this }
+	}
+}
+
+# Builds the host list in one pass when no country pulse has built it yet, such as at game start.
+mnt_bank_ai_build_host_list = {
+	clear_global_variable_list = mnt_bank_host_candidates
+	every_country = {
+		limit = {
+			NOT = { country_type = building }
+			at_war = no
+			is_during_bankruptcy = no
+			is_real_country = yes
+			NOT = { has_country_modifier = mnt_bank_credit_blacklist }
+		}
+		add_to_global_variable_list = { name = mnt_bank_host_candidates target = this }
+	}
+}
+
+# Country scope, an AI bank, from its balanced pulse (mnt_bank_staking_monthly_bank_pulse). The bank runs its
+# branch cycle when its build cooldown has run out.
+mnt_bank_ai_branch_turn = {
+	mnt_bank_ai_branch_cycle = yes
+	# Total-capital-scaled construction cadence: richer banks fire more frequently, spaced across months to avoid monthly pulse spikes.
+	if = {
+		limit = { mnt_bank_total_capital >= 10000 }
+		set_variable = { name = mnt_credit_ai_bank_build_cooldown value = 1 days = 55 }
+	}
+	else_if = {
+		limit = { mnt_bank_total_capital >= 4000 }
+		set_variable = { name = mnt_credit_ai_bank_build_cooldown value = 1 days = 85 }
+	}
+	else_if = {
+		limit = { mnt_bank_total_capital >= 1500 }
+		set_variable = { name = mnt_credit_ai_bank_build_cooldown value = 1 days = 115 }
+	}
+	else = {
+		set_variable = { name = mnt_credit_ai_bank_build_cooldown value = 1 days = 175 }
+	}
+}
+
 # Pillar 5: Multi-build, credit-market-seeking branch expansion, upgrades, and capital flight.
 # Country scope (AI banking country).
 mnt_bank_ai_branch_cycle = {
@@ -153,33 +218,81 @@ mnt_bank_ai_branch_cycle = {
 	mnt_bank_ai_pick_best_tier = yes
 
 	# Step 1: Capital flight from hostile, bankrupt, or blacklisted hosts.
+	# Step 1 and Step 2a share one pass over the bank's branch locations. A host's hostility and permission are the
+	# same for each of its locations, so the pass checks each host once. Step 2a upgrades its candidates after the
+	# budget is set.
 	set_local_variable = { name = mnt_bank_retreats_this_tick value = 0 }
 	every_owned_foreign_building_location = {
-		limit = {
-			exists = owner
-			owner = {
-				OR = {
-					is_during_bankruptcy = yes
-					has_country_modifier = mnt_bank_credit_blacklist
-					opinion = { target = scope:mnt_credit_ai_bank_builder value < -25 }
+		limit = { exists = owner }
+		owner = {
+			if = {
+				limit = { NOT = { is_target_in_local_variable_list = { name = mnt_bank_hosts_seen target = this } } }
+				add_to_local_variable_list = { name = mnt_bank_hosts_seen target = this }
+				if = {
+					limit = {
+						OR = {
+							is_during_bankruptcy = yes
+							has_country_modifier = mnt_bank_credit_blacklist
+							opinion = { target = scope:mnt_credit_ai_bank_builder value < -25 }
+						}
+					}
+					add_to_local_variable_list = { name = mnt_bank_hosts_hostile target = this }
 				}
 			}
 		}
 		if = {
-			limit = { local_var:mnt_bank_retreats_this_tick < 2 }
-			save_scope_as = mnt_bank_retreat_loc
-			owner = { save_scope_as = mnt_bank_retreat_host }
-			mnt_bank_downgrade_one_branch_in_location = yes
+			limit = { owner = { is_target_in_local_variable_list = { name = mnt_bank_hosts_hostile target = this } } }
 			if = {
-				limit = { local_var:mnt_bank_removed_level = 1 }
-				change_local_variable = { name = mnt_bank_retreats_this_tick add = 1 }
-				scope:mnt_credit_ai_bank_builder = {
-					change_variable = { name = mnt_bank_ytd_retreats add = 1 }
-					if = {
-						limit = { mnt_bank_ai_debug_enabled = yes }
-						debug_log = "MNT-BankAI [GetCurrentYear] BRANCH-RETREAT bank=[THIS.GetCountry.GetTag] host=[PREV.GetLocation.GetOwner.GetTag] loc=[PREV.GetLocation.GetNameWithNoTooltip]"
+				limit = { local_var:mnt_bank_retreats_this_tick < 2 }
+				save_scope_as = mnt_bank_retreat_loc
+				owner = { save_scope_as = mnt_bank_retreat_host }
+				mnt_bank_downgrade_one_branch_in_location = yes
+				if = {
+					limit = { local_var:mnt_bank_removed_level = 1 }
+					change_local_variable = { name = mnt_bank_retreats_this_tick add = 1 }
+					scope:mnt_credit_ai_bank_builder = {
+						change_variable = { name = mnt_bank_ytd_retreats add = 1 }
+						if = {
+							limit = { mnt_bank_ai_debug_enabled = yes }
+							debug_log = "MNT-BankAI [GetCurrentYear] BRANCH-RETREAT bank=[THIS.GetCountry.GetTag] host=[PREV.GetLocation.GetOwner.GetTag] loc=[PREV.GetLocation.GetNameWithNoTooltip]"
+						}
 					}
 				}
+			}
+		}
+		# The old upgrade search did not exclude hostile hosts, so the retreat and the upgrade checks stay separate.
+		if = {
+			limit = { mnt_credit_ai_has_obsolete_bank = yes }
+			owner = {
+				if = {
+					limit = { NOT = { is_target_in_local_variable_list = { name = mnt_bank_hosts_checked target = this } } }
+					add_to_local_variable_list = { name = mnt_bank_hosts_checked target = this }
+					if = {
+						limit = { mnt_bank_host_allows_branches = yes }
+						add_to_local_variable_list = { name = mnt_bank_hosts_allowed target = this }
+					}
+				}
+			}
+			if = {
+				limit = {
+					owner = { is_target_in_local_variable_list = { name = mnt_bank_hosts_allowed target = this } }
+					exists = market
+					market = {
+						# Each market caches its deficit on its balanced pulse (mnt_bank_staking_market_step).
+						trigger_if = {
+							limit = {
+								exists = location
+								location = { has_variable = mnt_bank_market_credit_deficit_cached }
+							}
+							location.var:mnt_bank_market_credit_deficit_cached >= -0.5
+						}
+						trigger_else = {
+							mnt_bank_market_credit_deficit >= -0.5
+						}
+					}
+					mnt_credit_ai_bank_upgrade_location = yes
+				}
+				add_to_local_variable_list = { name = mnt_bank_upgrade_candidates target = this }
 			}
 		}
 	}
@@ -236,36 +349,9 @@ mnt_bank_ai_branch_cycle = {
 		limit = { scope:mnt_credit_ai_bank_type = building_type:mnt_deposit_bank }
 		set_local_variable = { name = mnt_bank_build_cost_buf value = 800 }
 	}
-	# Perf Pack 9A: Pre-cache mnt_bank_market_credit_deficit ONCE per market when bank has a positive build budget.
-	if = { limit = { has_local_variable_map = mnt_bank_mkt_def_cache } clear_local_variable_map = mnt_bank_mkt_def_cache }
-	if = {
-		limit = { local_var:mnt_bank_build_budget > 0 }
-		every_market_in_world = {
-			set_local_variable = { name = mnt_bank_mdef_tmp value = mnt_bank_market_credit_deficit }
-			add_to_local_variable_map = { name = mnt_bank_mkt_def_cache key = this value = local_var:mnt_bank_mdef_tmp }
-		}
-	}
-	ordered_owned_foreign_building_location = {
-		limit = {
-			local_var:mnt_bank_build_budget > 0
-			exists = owner
-			exists = market
-			market = {
-				trigger_if = {
-					limit = {
-						has_local_variable_map = mnt_bank_mkt_def_cache
-						is_key_in_local_variable_map = { name = mnt_bank_mkt_def_cache target = this }
-					}
-					"local_variable_map(mnt_bank_mkt_def_cache|this)" >= -0.5
-				}
-				trigger_else = {
-					mnt_bank_market_credit_deficit >= -0.5
-				}
-			}
-			owner = { mnt_bank_host_allows_branches = yes }
-			mnt_credit_ai_has_obsolete_bank = yes
-			mnt_credit_ai_bank_upgrade_location = yes
-		}
+	# Step 1 collected the upgrade candidates; the loop upgrades only while budget remains.
+	ordered_in_local_list = {
+		variable = mnt_bank_upgrade_candidates
 		order_by = mnt_bank_location_branch_score
 		max = 4
 		check_range_bounds = no
@@ -327,8 +413,9 @@ mnt_bank_ai_branch_cycle = {
 			add_gold = local_var:mnt_bank_vault_cap_draw
 		}
 	}
-	# Perf Pack 9A: Build mnt_bank_hosts_br & mnt_bank_hosts_to in ONE pre-filter every_country pass
-	# (cheap country flags BEFORE within_diplomatic_range), then reuse across Steps 2b, 2c, 2d.
+	# Perf Pack 9A: Build mnt_bank_hosts_br & mnt_bank_hosts_to in ONE pre-filter pass, then reuse across Steps 2b, 2c, 2d.
+	# The pass iterates the month's host list (mnt_bank_ai_add_host_candidate). A host can go to war, go bankrupt or be
+	# blacklisted after the list is built, so the pass checks those again.
 	clear_local_variable_list = mnt_bank_hosts_br
 	clear_local_variable_list = mnt_bank_hosts_to
 	if = {
@@ -341,12 +428,16 @@ mnt_bank_ai_branch_cycle = {
 			}
 			set_local_variable = { name = mnt_bank_need_to value = 1 }
 		}
-		every_country = {
+		if = {
+			limit = { NOT = { has_global_variable_list = mnt_bank_host_candidates } }
+			mnt_bank_ai_build_host_list = yes
+		}
+		every_in_global_list = {
+			variable = mnt_bank_host_candidates
 			limit = {
-				NOT = { country_type = building }
+				country_exists = this
 				at_war = no
 				is_during_bankruptcy = no
-				is_real_country = yes
 				NOT = { has_country_modifier = mnt_bank_credit_blacklist }
 				within_diplomatic_range = scope:mnt_credit_ai_bank_builder
 			}
@@ -397,16 +488,67 @@ mnt_bank_ai_branch_cycle = {
 			}
 		}
 	}
+	# One pass over the hosts' towns and cities collects the candidates for Steps 2b and 2c. Each location takes the
+	# shared checks once, then both market tests, then the building's own rules once.
 	if = {
 		limit = {
 			local_var:mnt_bank_build_budget > 0
 			has_local_variable_list = mnt_bank_hosts_br
 		}
-		ordered_in_local_list = {
+		set_local_variable = { name = mnt_bank_check_profitable value = 0 }
+		if = {
+			limit = { mnt_bank_total_capital >= 2500 }
+			set_local_variable = { name = mnt_bank_check_profitable value = 1 }
+		}
+		every_in_local_list = {
 			variable = mnt_bank_hosts_br
-			limit = {
-				any_owned_non_rural_location = { mnt_credit_ai_bank_location = yes }
+			save_temporary_scope_as = mnt_bank_candidate_host
+			every_owned_non_rural_location = {
+				limit = { mnt_credit_ai_bank_location_open = yes }
+				set_local_variable = { name = mnt_bank_loc_short value = 0 }
+				set_local_variable = { name = mnt_bank_loc_profitable value = 0 }
+				if = {
+					limit = { market = { mnt_credit_ai_bank_market_short = yes } }
+					set_local_variable = { name = mnt_bank_loc_short value = 1 }
+				}
+				if = {
+					limit = {
+						local_var:mnt_bank_check_profitable = 1
+						market = { mnt_credit_ai_bank_market_profitable = yes }
+					}
+					set_local_variable = { name = mnt_bank_loc_profitable value = 1 }
+				}
+				if = {
+					limit = {
+						OR = {
+							local_var:mnt_bank_loc_short = 1
+							local_var:mnt_bank_loc_profitable = 1
+						}
+						can_build_building = scope:mnt_credit_ai_bank_type
+					}
+					if = {
+						limit = { local_var:mnt_bank_loc_short = 1 }
+						add_to_local_variable_list = { name = mnt_bank_short_locs target = this }
+						if = {
+							limit = { NOT = { is_target_in_local_variable_list = { name = mnt_bank_hosts_short target = scope:mnt_bank_candidate_host } } }
+							add_to_local_variable_list = { name = mnt_bank_hosts_short target = scope:mnt_bank_candidate_host }
+						}
+					}
+					if = {
+						limit = { local_var:mnt_bank_loc_profitable = 1 }
+						add_to_local_variable_list = { name = mnt_bank_profitable_locs target = this }
+					}
+				}
 			}
+		}
+	}
+	if = {
+		limit = {
+			local_var:mnt_bank_build_budget > 0
+			has_local_variable_list = mnt_bank_hosts_short
+		}
+		ordered_in_local_list = {
+			variable = mnt_bank_hosts_short
 			order_by = mnt_bank_host_branch_score
 			max = 6
 			check_range_bounds = no
@@ -419,8 +561,9 @@ mnt_bank_ai_branch_cycle = {
 					}
 				}
 				save_scope_as = mnt_bank_build_host
-				ordered_owned_non_rural_location = {
-					limit = { mnt_credit_ai_bank_location = yes }
+				ordered_in_local_list = {
+					variable = mnt_bank_short_locs
+					limit = { owner = scope:mnt_bank_build_host }
 					order_by = mnt_bank_location_branch_score
 					max = 2
 					check_range_bounds = no
@@ -433,6 +576,8 @@ mnt_bank_ai_branch_cycle = {
 							}
 						}
 						save_scope_as = mnt_bank_build_loc
+						# Step 2c skips this location, because it now has a construction in progress.
+						add_to_local_variable_list = { name = mnt_bank_built_locs target = this }
 						construct_building = {
 							building_type = scope:mnt_credit_ai_bank_type
 							owner = scope:mnt_credit_ai_bank_builder
@@ -459,15 +604,23 @@ mnt_bank_ai_branch_cycle = {
 	if = {
 		limit = {
 			local_var:mnt_bank_build_budget > 0
-			has_local_variable_list = mnt_bank_hosts_br
+			has_local_variable_list = mnt_bank_profitable_locs
 			mnt_bank_total_capital >= 2500
 			gold >= { value = local_var:mnt_bank_build_cost_buf add = 150 }
 		}
-		ordered_in_local_list = {
-			variable = mnt_bank_hosts_br
-			limit = {
-				any_owned_non_rural_location = { mnt_credit_ai_bank_location_profitable = yes }
+		# The hosts come from the candidates that Step 2b did not build on.
+		every_in_local_list = {
+			variable = mnt_bank_profitable_locs
+			limit = { NOT = { is_target_in_local_variable_list = { name = mnt_bank_built_locs target = this } } }
+			owner = {
+				if = {
+					limit = { NOT = { is_target_in_local_variable_list = { name = mnt_bank_hosts_profitable target = this } } }
+					add_to_local_variable_list = { name = mnt_bank_hosts_profitable target = this }
+				}
 			}
+		}
+		ordered_in_local_list = {
+			variable = mnt_bank_hosts_profitable
 			order_by = mnt_bank_host_branch_score
 			max = 4
 			check_range_bounds = no
@@ -477,8 +630,12 @@ mnt_bank_ai_branch_cycle = {
 					scope:mnt_credit_ai_bank_builder = { gold >= { value = local_var:mnt_bank_build_cost_buf add = 150 } }
 				}
 				save_scope_as = mnt_bank_build_host
-				ordered_owned_non_rural_location = {
-					limit = { mnt_credit_ai_bank_location_profitable = yes }
+				ordered_in_local_list = {
+					variable = mnt_bank_profitable_locs
+					limit = {
+						owner = scope:mnt_bank_build_host
+						NOT = { is_target_in_local_variable_list = { name = mnt_bank_built_locs target = this } }
+					}
 					order_by = mnt_bank_location_branch_score
 					max = 2
 					check_range_bounds = no
@@ -606,7 +763,16 @@ mnt_bank_ai_branch_cycle = {
 	}
 	clear_local_variable_list = mnt_bank_hosts_br
 	clear_local_variable_list = mnt_bank_hosts_to
-	if = { limit = { has_local_variable_map = mnt_bank_mkt_def_cache } clear_local_variable_map = mnt_bank_mkt_def_cache }
+	clear_local_variable_list = mnt_bank_hosts_checked
+	clear_local_variable_list = mnt_bank_hosts_allowed
+	clear_local_variable_list = mnt_bank_upgrade_candidates
+	clear_local_variable_list = mnt_bank_hosts_seen
+	clear_local_variable_list = mnt_bank_hosts_hostile
+	clear_local_variable_list = mnt_bank_short_locs
+	clear_local_variable_list = mnt_bank_profitable_locs
+	clear_local_variable_list = mnt_bank_hosts_short
+	clear_local_variable_list = mnt_bank_hosts_profitable
+	clear_local_variable_list = mnt_bank_built_locs
 }
 
 # Register active banking creditor on borrower so bankruptcy/default contagion never misses wiped loans.
@@ -2569,8 +2735,8 @@ mnt_burgher_bank_yearly_upgrade = {
 #   - Dual market injection (zero auto-modifier hacks):
 #       (a) Stockpile-tapered `add_goods_supply` so buildings/pops consume real Credit.
 #       (b) Alternating negative `add_temporary_demand` (`mnt_bank_liquidity_supply1/2`,
-#           credit = -1, capped at 0.90 * raw_demand) so Market Balance & Target Price
-#           drop natively inside EU5's market simulation.
+#           credit = -1, capped at 0.90 * raw_demand) cancels part of the Credit demand. The price falls
+#           below base only where the market's own Credit supply is higher than the demand that remains.
 #   - Raw pre-offset demand is recovered in Pass 0 and in MnT_credit_loan_demand.txt
 #     so lending quotes & utilization never double-count staked liquidity.
 #   - Net interest margin (0.25x):
@@ -2805,48 +2971,30 @@ mnt_bank_staking_set_ratio = {
 	}
 }
 
-# Global monthly effect (invoked from mnt_stock_world_monthly_update before valuations & dividends).
-mnt_bank_staking_monthly_update = {
+# No scope, from the weather pulse on the dispatch day, before the schedule fires the banks and markets. It sets
+# the world market value scale and lists the banks. Each bank stakes on its own day (mnt_bank_staking_bank_country_step),
+# and each market prices the stakes on its own day (mnt_bank_staking_market_step).
+mnt_bank_staking_bank_step = {
 	if = {
 		limit = { mnt_bank_ai_debug_enabled = yes }
 		debug_log = "MNT-BankStake [GetCurrentYear] TICK-START"
 	}
 
-	set_local_variable = { name = mnt_stk_world_banks value = 0 }
-	set_local_variable = { name = mnt_stk_world_mkts value = 0 }
-	set_local_variable = { name = mnt_stk_world_gold value = 0 }
-	set_local_variable = { name = mnt_stk_world_free_gold value = 0 }
-	set_local_variable = { name = mnt_stk_world_credit value = 0 }
-	set_local_variable = { name = mnt_stk_world_neg_dem value = 0 }
-	set_local_variable = { name = mnt_stk_world_yield_mo value = 0 }
-	set_local_variable = { name = mnt_stk_world_loss_mo value = 0 }
-	set_local_variable = { name = mnt_stk_world_attr_mkts value = 0 }
-	set_local_variable = { name = mnt_stk_world_risk_mkts value = 0 }
-	set_local_variable = { name = mnt_stk_world_slumps value = 0 }
-	set_local_variable = { name = mnt_stk_world_lev_sum value = 0 }
-
 	# --- Pass 0a: Dynamic reference Market Value V_ref (EMA-smoothed world average total_goods_value_traded) ---
 	# Fitted across 16 campaign savegames (1342..1617, R^2=0.994): world mean over active markets (V_M > 0)
 	# scales ~254g (1342) -> ~486g (1417) -> ~994g (1507) -> ~1,645g (1592) -> ~1,806g (1612).
-	set_local_variable = { name = mnt_stk_world_val_sum value = 0 }
-	set_local_variable = { name = mnt_stk_world_val_cnt value = 0 }
-	every_market_in_world = {
-		limit = { exists = location }
-		set_local_variable = { name = mnt_stk_mv_tmp value = total_goods_value_traded }
-		if = {
-			limit = { local_var:mnt_stk_mv_tmp > 0 }
-			change_local_variable = { name = mnt_stk_world_val_sum add = local_var:mnt_stk_mv_tmp }
-			change_local_variable = { name = mnt_stk_world_val_cnt add = 1 }
-		}
-	}
+	# The markets added last month's traded values on their balanced pulses.
 	set_local_variable = { name = mnt_stk_vref_raw value = 250 }
 	if = {
-		limit = { local_var:mnt_stk_world_val_cnt > 0 }
+		limit = {
+			has_global_variable = mnt_bank_stake_world_val_cnt
+			global_var:mnt_bank_stake_world_val_cnt > 0
+		}
 		set_local_variable = {
 			name = mnt_stk_vref_raw
 			value = {
-				value = local_var:mnt_stk_world_val_sum
-				divide = local_var:mnt_stk_world_val_cnt
+				value = global_var:mnt_bank_stake_world_val_sum
+				divide = global_var:mnt_bank_stake_world_val_cnt
 				min = 200
 			}
 		}
@@ -2867,6 +3015,24 @@ mnt_bank_staking_monthly_update = {
 		set_local_variable = { name = mnt_stk_vref value = local_var:mnt_stk_vref_raw }
 	}
 	set_global_variable = { name = mnt_bank_stake_world_vref value = local_var:mnt_stk_vref }
+	set_global_variable = { name = mnt_bank_stake_world_val_sum value = 0 }
+	set_global_variable = { name = mnt_bank_stake_world_val_cnt value = 0 }
+	# Era-scaled sublinear capital-to-Credit ratio (market-neutral, uncapped):
+	#   cap_per_credit = 1,800 + 0.25 * V_ref (~1,875g in 1345 -> ~2,200g in 1490 -> ~3,050g in 1760).
+	#   val_scale = 10,000 / cap_per_credit   so  staked_gold * 0.0001 * val_scale == staked_gold / cap_per_credit.
+	#   Allows fractional-reserve advances to multiply Credit supply organically instead of being cancelled by V_ref.
+	set_global_variable = {
+		name = mnt_bank_stake_world_val_scale
+		value = {
+			value = 10000
+			divide = {
+				value = local_var:mnt_stk_vref
+				multiply = 0.25
+				add = 1800
+				min = 1800
+			}
+		}
+	}
 
 	# Self-heal stale cached creditors yearly in April (Perf Pack 4: avoids 11 redundant full-world scans per year).
 	if = {
@@ -2908,1288 +3074,74 @@ mnt_bank_staking_monthly_update = {
 		}
 	}
 
-	# --- Pass 0: Clear previous month's per-market staking maps, tick cooldowns, recover raw demand, update EMA ---
-	every_market_in_world = {
-		limit = { exists = location }
-		set_local_variable = { name = mnt_stk_m_native value = "goods_supply_in_market(goods:credit)" }
-		set_local_variable = { name = mnt_stk_m_dem_net value = "goods_demand_in_market(goods:credit)" }
-		set_local_variable = { name = mnt_stk_m_prev_neg value = 0 }
-		if = {
-			limit = {
-				OR = {
-					has_temporary_demand = demand:mnt_bank_liquidity_supply1
-					has_temporary_demand = demand:mnt_bank_liquidity_supply2
-				}
-				location = {
-					has_variable = mnt_bank_stake_mkt_neg_dem
-					var:mnt_bank_stake_mkt_neg_dem > 0
-				}
-			}
-			set_local_variable = { name = mnt_stk_m_prev_neg value = location.var:mnt_bank_stake_mkt_neg_dem }
-		}
-		# Recover raw pre-offset Credit demand so quotes, utilization, and new negative-demand cap stay exact.
-		set_local_variable = {
-			name = mnt_stk_m_demand
-			value = {
-				value = local_var:mnt_stk_m_dem_net
-				add = local_var:mnt_stk_m_prev_neg
-				min = 0
-			}
-		}
-		set_local_variable = { name = mnt_stk_m_val value = { value = total_goods_value_traded min = 0 } }
-		# Era-scaled sublinear capital-to-Credit ratio (market-neutral, uncapped):
-		#   cap_per_credit = 1,800 + 0.25 * V_ref (~1,875g in 1345 -> ~2,200g in 1490 -> ~3,050g in 1760).
-		#   val_scale = 10,000 / cap_per_credit   so  staked_gold * 0.0001 * val_scale == staked_gold / cap_per_credit.
-		#   Allows fractional-reserve advances to multiply Credit supply organically instead of being cancelled by V_ref.
-		set_local_variable = {
-			name = mnt_stk_m_vden
-			value = {
-				value = local_var:mnt_stk_vref
-				multiply = 0.25
-				add = 1800
-				min = 1800
-			}
-		}
-		set_local_variable = {
-			name = mnt_stk_m_vscale
-			value = {
-				value = 10000
-				divide = local_var:mnt_stk_m_vden
-			}
-		}
-		# Baseline Market Attraction bonus from native Credit surplus (recomputed with staked supply in Pass 2 for active markets).
-		set_local_variable = {
-			name = mnt_stk_m_surplus
-			value = {
-				value = local_var:mnt_stk_m_native
-				divide = { value = local_var:mnt_stk_m_demand min = 0.1 }
-			}
-		}
-		set_local_variable = { name = mnt_stk_m_attr value = 0 }
-		if = {
-			limit = { local_var:mnt_stk_m_surplus > 1 }
-			set_local_variable = {
-				name = mnt_stk_m_attr
-				value = {
-					value = local_var:mnt_stk_m_surplus
-					subtract = 1
-					divide = { value = local_var:mnt_stk_m_surplus add = 2 }
-					multiply = 0.15
-					min = 0
-					max = 0.15
-				}
-			}
-		}
-		set_local_variable = { name = mnt_stk_m_attr_pct value = { value = local_var:mnt_stk_m_attr multiply = 100 } }
-		location = {
-			save_temporary_scope_as = mnt_stk_clr_loc
-			# Tick down hub crisis cooldowns (economic slump 36m, sovereign bank-run 12m).
-			if = {
-				limit = {
-					has_variable = mnt_bank_stake_mkt_slump_cd
-					var:mnt_bank_stake_mkt_slump_cd > 0
-				}
-				change_variable = { name = mnt_bank_stake_mkt_slump_cd subtract = 1 }
-			}
-			if = {
-				limit = {
-					has_variable = mnt_bank_stake_mkt_run_cd
-					var:mnt_bank_stake_mkt_run_cd > 0
-				}
-				change_variable = { name = mnt_bank_stake_mkt_run_cd subtract = 1 }
-			}
-			# Snapshot pre-update EMA so Pass 2 compares current trade volume against prior trailing EMA.
-			if = {
-				limit = { NOT = { has_variable = mnt_bank_stake_mkt_val_ema } }
-				set_variable = { name = mnt_bank_stake_mkt_val_ema value = local_var:mnt_stk_m_val }
-				set_variable = { name = mnt_bank_stake_mkt_val_ema_prev value = local_var:mnt_stk_m_val }
-			}
-			else = {
-				set_variable = { name = mnt_bank_stake_mkt_val_ema_prev value = var:mnt_bank_stake_mkt_val_ema }
-				set_variable = {
-					name = mnt_bank_stake_mkt_val_ema
-					value = {
-						value = var:mnt_bank_stake_mkt_val_ema
-						multiply = 0.95
-						add = { value = local_var:mnt_stk_m_val multiply = 0.05 }
-						min = 0
-					}
-				}
-			}
-
-			# Seed utilization EMA once (from prior saved util if present, else native demand/supply) so Pass 1
-			# weights markets smoothly without oscillation on first tick or save reload.
-			if = {
-				limit = { NOT = { has_variable = mnt_bank_stake_mkt_util_ema } }
-				if = {
-					limit = { has_variable = mnt_bank_stake_mkt_util }
-					set_variable = {
-						name = mnt_bank_stake_mkt_util_ema
-						value = { value = var:mnt_bank_stake_mkt_util min = 0 max = 1 }
-					}
-				}
-				else = {
-					set_variable = {
-						name = mnt_bank_stake_mkt_util_ema
-						value = {
-							value = local_var:mnt_stk_m_demand
-							divide = { value = local_var:mnt_stk_m_native min = 0.01 }
-							min = 0
-							max = 1
-						}
-					}
-				}
-			}
-
-			# Seed interest-rate EMA once (from prior saved rate if present, else 0.10 base) for Pass 1 multi-market allocation.
-			if = {
-				limit = { NOT = { has_variable = mnt_bank_stake_mkt_rate_ema } }
-				if = {
-					limit = { has_variable = mnt_bank_stake_mkt_rate }
-					set_variable = {
-						name = mnt_bank_stake_mkt_rate_ema
-						value = { value = var:mnt_bank_stake_mkt_rate min = 0.01 max = 0.50 }
-					}
-				}
-				else = {
-					set_variable = { name = mnt_bank_stake_mkt_rate_ema value = 0.10 }
-				}
-			}
-			# Preserve prior tick's risk rate for Pass 1 risk-aware allocation before Pass 0 zeroes current-tick risk variables.
-			if = {
-				limit = { has_variable = mnt_bank_stake_mkt_risk_rate }
-				set_variable = {
-					name = mnt_bank_stake_mkt_risk_prev
-					value = { value = var:mnt_bank_stake_mkt_risk_rate min = 0 max = 0.15 }
-				}
-			}
-			else = {
-				set_variable = { name = mnt_bank_stake_mkt_risk_prev value = 0 }
-			}
-
-			if = { limit = { has_variable_map = mnt_bank_stake_mkt_gold_map } clear_variable_map = mnt_bank_stake_mkt_gold_map }
-			if = { limit = { has_variable_map = mnt_bank_stake_mkt_credit_map } clear_variable_map = mnt_bank_stake_mkt_credit_map }
-			if = { limit = { has_variable_map = mnt_bank_stake_mkt_branches_map } clear_variable_map = mnt_bank_stake_mkt_branches_map }
-			if = { limit = { has_variable_map = mnt_bank_stake_mkt_share_map } clear_variable_map = mnt_bank_stake_mkt_share_map }
-			if = { limit = { has_variable_map = mnt_bank_stake_mkt_yield_map } clear_variable_map = mnt_bank_stake_mkt_yield_map }
-			if = { limit = { has_variable_map = mnt_bank_stake_mkt_loss_map } clear_variable_map = mnt_bank_stake_mkt_loss_map }
-			clear_variable_list = mnt_bank_stake_banks
-			set_variable = { name = mnt_bank_stake_mkt_total_gold value = 0 }
-			set_variable = { name = mnt_bank_stake_mkt_total_credit value = 0 }
-			set_variable = { name = mnt_bank_stake_mkt_total_branches value = 0 }
-			set_variable = { name = mnt_bank_stake_mkt_native_supply value = local_var:mnt_stk_m_native }
-			set_variable = { name = mnt_bank_stake_mkt_eff_supply value = local_var:mnt_stk_m_native }
-			set_variable = { name = mnt_bank_stake_mkt_demand value = local_var:mnt_stk_m_demand }
-			set_variable = { name = mnt_bank_stake_mkt_dem_net_prev value = local_var:mnt_stk_m_dem_net }
-			set_variable = { name = mnt_bank_stake_mkt_prev_neg value = local_var:mnt_stk_m_prev_neg }
-			set_variable = { name = mnt_bank_stake_mkt_sup_after value = local_var:mnt_stk_m_native }
-			set_variable = { name = mnt_bank_stake_mkt_value value = local_var:mnt_stk_m_val }
-			set_variable = { name = mnt_bank_stake_mkt_vref value = local_var:mnt_stk_vref }
-			set_variable = { name = mnt_bank_stake_mkt_val_scale value = local_var:mnt_stk_m_vscale }
-			set_variable = { name = mnt_credit_market_attraction_bonus value = local_var:mnt_stk_m_attr }
-			set_variable = { name = mnt_credit_market_attraction_pct value = local_var:mnt_stk_m_attr_pct }
-			mnt_wealth_apply_credit_market_attraction = yes
-			set_variable = { name = mnt_bank_stake_mkt_pct_of_supply value = 0 }
-			set_variable = { name = mnt_bank_stake_mkt_injected value = 0 }
-			set_variable = { name = mnt_bank_stake_mkt_rate value = 0.10 }
-			set_variable = { name = mnt_bank_stake_mkt_rate_pct value = 10 }
-			set_variable = { name = mnt_bank_stake_mkt_util value = 0 }
-			set_variable = { name = mnt_bank_stake_mkt_util_pct value = 0 }
-			set_variable = { name = mnt_bank_stake_mkt_bank_count value = 0 }
-			set_variable = { name = mnt_bank_stake_mkt_risk_rate value = 0 }
-			set_variable = { name = mnt_bank_stake_mkt_risk_code value = 0 }
-			set_variable = { name = mnt_bank_stake_mkt_risk_ongoing value = 0 }
-			set_variable = { name = mnt_bank_stake_mkt_risk_slump value = 0 }
-			set_variable = { name = mnt_bank_stake_mkt_r_bkr value = 0 }
-			set_variable = { name = mnt_bank_stake_mkt_r_siege value = 0 }
-			set_variable = { name = mnt_bank_stake_mkt_r_war value = 0 }
-			set_variable = { name = mnt_bank_stake_mkt_r_devast value = 0 }
-			set_variable = { name = mnt_bank_stake_mkt_r_famine value = 0 }
-			set_variable = { name = mnt_bank_stake_mkt_r_plague value = 0 }
-			set_variable = { name = mnt_bank_stake_mkt_r_subprime value = 0 }
-			set_variable = { name = mnt_bank_stake_mkt_r_slump value = 0 }
-		}
-	}
-
-	# --- Pass 1: Allocate each banking country's locked staked vault across its branch markets (largest houses first) ---
 	mnt_ensure_all_banks_list = yes
-	ordered_in_global_list = {
-		variable = mnt_all_banks
-		limit = {
-			country_exists = this
-			has_reform = government_reform:banking_country
+
+	if = {
+		limit = { mnt_bank_ai_debug_enabled = yes }
+		# The counts come from last month's bank and market days.
+		set_local_variable = { name = mnt_stk_world_banks value = 0 }
+		set_local_variable = { name = mnt_stk_world_gold value = 0 }
+		set_local_variable = { name = mnt_stk_world_free_gold value = 0 }
+		set_local_variable = { name = mnt_stk_world_credit value = 0 }
+		set_local_variable = { name = mnt_stk_world_yield_mo value = 0 }
+		set_local_variable = { name = mnt_stk_world_loss_mo value = 0 }
+		set_local_variable = { name = mnt_stk_world_lev_sum value = 0 }
+		set_local_variable = { name = mnt_stk_world_mkts value = 0 }
+		set_local_variable = { name = mnt_stk_world_risk_mkts value = 0 }
+		set_local_variable = { name = mnt_stk_world_slumps value = 0 }
+		set_local_variable = { name = mnt_stk_world_attr_mkts value = 0 }
+		set_local_variable = { name = mnt_stk_world_neg_dem value = 0 }
+		if = {
+			limit = { has_global_variable = mnt_bank_stake_dbg_mkts }
+			set_local_variable = { name = mnt_stk_world_mkts value = global_var:mnt_bank_stake_dbg_mkts }
+			set_local_variable = { name = mnt_stk_world_risk_mkts value = global_var:mnt_bank_stake_dbg_risk_mkts }
+			set_local_variable = { name = mnt_stk_world_slumps value = global_var:mnt_bank_stake_dbg_slumps }
+			set_local_variable = { name = mnt_stk_world_attr_mkts value = global_var:mnt_bank_stake_dbg_attr_mkts }
+			set_local_variable = { name = mnt_stk_world_neg_dem value = global_var:mnt_bank_stake_dbg_neg_dem }
+			set_local_variable = { name = mnt_stk_world_banks value = global_var:mnt_bank_stake_dbg_world_banks }
+			set_local_variable = { name = mnt_stk_world_gold value = global_var:mnt_bank_stake_dbg_world_gold }
+			set_local_variable = { name = mnt_stk_world_free_gold value = global_var:mnt_bank_stake_dbg_world_free_gold }
+			set_local_variable = { name = mnt_stk_world_credit value = global_var:mnt_bank_stake_dbg_world_credit }
+			set_local_variable = { name = mnt_stk_world_yield_mo value = global_var:mnt_bank_stake_dbg_world_yield_mo }
+			set_local_variable = { name = mnt_stk_world_loss_mo value = global_var:mnt_bank_stake_dbg_world_loss_mo }
+			set_local_variable = { name = mnt_stk_world_lev_sum value = global_var:mnt_bank_stake_dbg_world_lev_sum }
 		}
-		order_by = mnt_bank_total_capital
-		max = 200
-		check_range_bounds = no
-		save_temporary_scope_as = mnt_stk_bank
-
-		# Clear previous per-market maps on this bank in O(1) via clear_variable_map.
-		if = { limit = { has_variable_map = mnt_bank_stake_co_branches_map } clear_variable_map = mnt_bank_stake_co_branches_map }
-		if = { limit = { has_variable_map = mnt_bank_stake_co_share_map } clear_variable_map = mnt_bank_stake_co_share_map }
-		if = { limit = { has_variable_map = mnt_bank_stake_co_gold_map } clear_variable_map = mnt_bank_stake_co_gold_map }
-		if = { limit = { has_variable_map = mnt_bank_stake_co_credit_map } clear_variable_map = mnt_bank_stake_co_credit_map }
-		if = { limit = { has_variable_map = mnt_bank_stake_co_rate_map } clear_variable_map = mnt_bank_stake_co_rate_map }
-		if = { limit = { has_variable_map = mnt_bank_stake_co_util_map } clear_variable_map = mnt_bank_stake_co_util_map }
-		if = { limit = { has_variable_map = mnt_bank_stake_co_yield_map } clear_variable_map = mnt_bank_stake_co_yield_map }
-		if = { limit = { has_variable_map = mnt_bank_stake_co_yearly_map } clear_variable_map = mnt_bank_stake_co_yearly_map }
-		if = { limit = { has_variable_map = mnt_bank_stake_co_loss_map } clear_variable_map = mnt_bank_stake_co_loss_map }
-		if = { limit = { has_variable_map = mnt_bank_stake_co_loss_pct_map } clear_variable_map = mnt_bank_stake_co_loss_pct_map }
-		if = { limit = { has_variable_map = mnt_bank_stake_co_loss_ongoing_map } clear_variable_map = mnt_bank_stake_co_loss_ongoing_map }
-		if = { limit = { has_variable_map = mnt_bank_stake_co_loss_shock_map } clear_variable_map = mnt_bank_stake_co_loss_shock_map }
-		if = { limit = { has_variable_map = mnt_bank_stake_co_run_loss_map } clear_variable_map = mnt_bank_stake_co_run_loss_map }
-		if = { limit = { has_variable_map = mnt_bank_stake_co_net_map } clear_variable_map = mnt_bank_stake_co_net_map }
-		clear_variable_list = mnt_bank_stake_markets
-		clear_variable_list = mnt_bank_stake_loss_markets
-		set_variable = { name = mnt_bank_stake_total_branches value = 0 }
-		set_variable = { name = mnt_bank_stake_market_count value = 0 }
-		set_variable = { name = mnt_bank_stake_total_gold value = 0 }
-		set_variable = { name = mnt_bank_stake_total_credit value = 0 }
-		set_variable = { name = mnt_bank_stake_monthly_income value = 0 }
-		set_variable = { name = mnt_bank_stake_yearly_income value = 0 }
-		set_variable = { name = mnt_bank_stake_monthly_loss value = 0 }
-		set_variable = { name = mnt_bank_stake_ongoing_loss value = 0 }
-		set_variable = { name = mnt_bank_stake_slump_loss value = 0 }
-		set_variable = { name = mnt_bank_stake_run_loss value = 0 }
-		set_variable = { name = mnt_bank_stake_shock_loss value = 0 }
-		set_variable = { name = mnt_bank_stake_loss_mkt_count value = 0 }
-		set_variable = { name = mnt_bank_stake_loss_cat_bkr value = 0 }
-		set_variable = { name = mnt_bank_stake_loss_cat_siege value = 0 }
-		set_variable = { name = mnt_bank_stake_loss_cat_war value = 0 }
-		set_variable = { name = mnt_bank_stake_loss_cat_devast value = 0 }
-		set_variable = { name = mnt_bank_stake_loss_cat_famine value = 0 }
-		set_variable = { name = mnt_bank_stake_loss_cat_plague value = 0 }
-		set_variable = { name = mnt_bank_stake_loss_cat_subprime value = 0 }
-		set_variable = { name = mnt_bank_stake_net_monthly value = 0 }
-		set_variable = { name = mnt_bank_stake_avg_rate_pct value = 0 }
-
-		# Count bank branch levels (all 5 foreign bank tiers — excludes trade offices) grouped by market center,
-		# and accumulate tier-weighted branch strength (1.0 / 1.5 / 2.2 / 3.2 / 4.5) for EMA-damped vault allocation.
-		set_local_variable = { name = mnt_stk_tot_br value = 0 }
-		set_local_variable = { name = mnt_stk_mkt_cnt value = 0 }
-		if = { limit = { has_local_variable_map = mnt_stk_co_tw_map } clear_local_variable_map = mnt_stk_co_tw_map }
-		if = { limit = { has_local_variable_map = mnt_stk_co_wt_map } clear_local_variable_map = mnt_stk_co_wt_map }
-		every_owned_foreign_building = {
-			limit = {
-				building_level > 0
-				exists = location
-				exists = location.market
-				exists = location.market.location
-				building_type = { has_tag = mnt_foreign_bank_building }
-			}
-			set_local_variable = { name = mnt_stk_b_lvl value = building_level }
-			set_local_variable = { name = mnt_stk_b_tw value = 1.0 }
-			if = {
-				limit = { building_type = building_type:mnt_clearing_bank }
-				set_local_variable = { name = mnt_stk_b_tw value = 4.5 }
-			}
-			else_if = {
-				limit = { building_type = building_type:mnt_joint_stock_bank }
-				set_local_variable = { name = mnt_stk_b_tw value = 3.2 }
-			}
-			else_if = {
-				limit = { building_type = building_type:mnt_public_exchange_bank }
-				set_local_variable = { name = mnt_stk_b_tw value = 2.2 }
-			}
-			else_if = {
-				limit = { building_type = building_type:mnt_deposit_bank }
-				set_local_variable = { name = mnt_stk_b_tw value = 1.5 }
-			}
+		set_local_variable = { name = mnt_stk_world_avg_lev value = 1.00 }
+		if = {
+			limit = { local_var:mnt_stk_world_banks > 0 }
 			set_local_variable = {
-				name = mnt_stk_b_tw_lvl
-				value = { value = local_var:mnt_stk_b_lvl multiply = local_var:mnt_stk_b_tw }
-			}
-			location.market.location = { save_temporary_scope_as = mnt_stk_mloc }
-			change_local_variable = { name = mnt_stk_tot_br add = local_var:mnt_stk_b_lvl }
-			set_local_variable = { name = mnt_stk_prev_tw value = 0 }
-			if = {
-				limit = {
-					has_local_variable_map = mnt_stk_co_tw_map
-					is_key_in_local_variable_map = { name = mnt_stk_co_tw_map target = scope:mnt_stk_mloc }
-				}
-				set_local_variable = { name = mnt_stk_prev_tw value = "local_variable_map(mnt_stk_co_tw_map|scope:mnt_stk_mloc)" }
-				remove_from_local_variable_map = { name = mnt_stk_co_tw_map key = scope:mnt_stk_mloc }
-			}
-			change_local_variable = { name = mnt_stk_prev_tw add = local_var:mnt_stk_b_tw_lvl }
-			add_to_local_variable_map = {
-				name = mnt_stk_co_tw_map
-				key = scope:mnt_stk_mloc
-				value = local_var:mnt_stk_prev_tw
-			}
-			scope:mnt_stk_bank = {
-				set_local_variable = { name = mnt_stk_prev_br value = 0 }
-				if = {
-					limit = {
-						has_variable_map = mnt_bank_stake_co_branches_map
-						is_key_in_variable_map = { name = mnt_bank_stake_co_branches_map target = scope:mnt_stk_mloc }
-					}
-					set_local_variable = { name = mnt_stk_prev_br value = "variable_map(mnt_bank_stake_co_branches_map|scope:mnt_stk_mloc)" }
-					remove_from_variable_map = { name = mnt_bank_stake_co_branches_map key = scope:mnt_stk_mloc }
-				}
-				change_local_variable = { name = mnt_stk_prev_br add = local_var:mnt_stk_b_lvl }
-				add_to_variable_map = {
-					name = mnt_bank_stake_co_branches_map
-					key = scope:mnt_stk_mloc
-					value = local_var:mnt_stk_prev_br
-				}
-				if = {
-					limit = {
-						NOT = {
-							is_target_in_variable_list = { name = mnt_bank_stake_markets target = scope:mnt_stk_mloc }
-						}
-					}
-					add_to_variable_list = { name = mnt_bank_stake_markets target = scope:mnt_stk_mloc }
-					change_local_variable = { name = mnt_stk_mkt_cnt add = 1 }
-				}
-			}
-		}
-
-		set_variable = { name = mnt_bank_stake_total_branches value = local_var:mnt_stk_tot_br }
-		set_variable = { name = mnt_bank_stake_market_count value = local_var:mnt_stk_mkt_cnt }
-
-		# First-time Option B vault initialization (also cleanly migrates pre-v2 saves).
-		if = {
-			limit = { NOT = { has_variable = mnt_bank_staked_capital } }
-			set_variable = { name = mnt_bank_staked_capital value = 0 }
-			if = {
-				limit = {
-					OR = {
-						NOT = { has_variable = mnt_bank_stake_ratio }
-						AND = {
-							is_human = no
-							NOT = { has_variable = mnt_bank_stake_manual_override }
-						}
-					}
-				}
-				set_variable = { name = mnt_bank_stake_ratio value = 0.75 }
-			}
-			if = {
-				limit = {
-					is_during_bankruptcy = no
-					local_var:mnt_stk_tot_br > 0
-					gold > 0
-					var:mnt_bank_stake_ratio > 0
-				}
-				set_local_variable = { name = mnt_stk_init_gbef value = gold }
-				set_local_variable = {
-					name = mnt_stk_init_dep
-					value = {
-						value = gold
-						multiply = var:mnt_bank_stake_ratio
-						max = gold
-						min = 0
-					}
-				}
-				if = {
-					limit = { local_var:mnt_stk_init_dep > 0.01 }
-					add_gold = { value = local_var:mnt_stk_init_dep multiply = -1 }
-					set_variable = { name = mnt_bank_staked_capital value = local_var:mnt_stk_init_dep }
-					if = {
-						limit = { mnt_bank_ai_debug_enabled = yes }
-						set_local_variable = { name = mnt_stk_dbg_rpct value = { value = var:mnt_bank_stake_ratio multiply = 100 } }
-						debug_log = "MNT-BankStake [GetCurrentYear] VAULT-INIT bank=[THIS.GetCountry.GetTag] gold_before=[SCOPE.GetLocalVariable('mnt_stk_init_gbef').GetValue|1] deposited=[SCOPE.GetLocalVariable('mnt_stk_init_dep').GetValue|1] ratio_pct=[SCOPE.GetLocalVariable('mnt_stk_dbg_rpct').GetValue|0]"
-					}
-				}
-			}
-		}
-		if = {
-			limit = { NOT = { has_variable = mnt_bank_stake_ratio } }
-			set_variable = { name = mnt_bank_stake_ratio value = 0.75 }
-		}
-		set_variable = {
-			name = mnt_bank_stake_ratio_pct
-			value = { value = var:mnt_bank_stake_ratio multiply = 100 }
-		}
-
-		# Handle bank bankruptcy Lent-Vault forfeiture (anti-laundering: 100% seized on bankruptcy, 0g returned to defaulter) or branchless vault return.
-		set_local_variable = { name = mnt_stk_deployable value = 0 }
-		if = {
-			limit = { is_during_bankruptcy = yes }
-			if = {
-				limit = { var:mnt_bank_staked_capital > 0 }
-				set_local_variable = { name = mnt_stk_fs_v value = var:mnt_bank_staked_capital }
-				set_local_variable = { name = mnt_stk_fs_loss value = local_var:mnt_stk_fs_v }
-				set_variable = { name = mnt_bank_staked_capital value = 0 }
-				set_variable = { name = mnt_bank_stake_monthly_loss value = 0 }
-				set_variable = { name = mnt_bank_stake_pending_run_loss value = 0 }
-				set_variable = { name = mnt_bank_stake_calm_months value = 0 }
-				change_local_variable = { name = mnt_stk_world_loss_mo add = local_var:mnt_stk_fs_loss }
-				if = {
-					limit = { mnt_bank_ai_debug_enabled = yes }
-					debug_log = "MNT-BankStake [GetCurrentYear] VAULT-FIRESALE bank=[THIS.GetCountry.GetTag] vault=[SCOPE.GetLocalVariable('mnt_stk_fs_v').GetValue|1] loss=[SCOPE.GetLocalVariable('mnt_stk_fs_loss').GetValue|1] returned=0.0"
-				}
-			}
-			# Always drop stale per-market bank-run queues on bankruptcy so phantom losses cannot fire years later.
-			set_variable = { name = mnt_bank_stake_pending_run_loss value = 0 }
-			clear_variable_list = mnt_bank_stake_pending_run_mkts
-			if = {
-				limit = { has_variable_map = mnt_bank_stake_pending_run_map }
-				clear_variable_map = mnt_bank_stake_pending_run_map
-			}
-		}
-		else_if = {
-			limit = { local_var:mnt_stk_tot_br <= 0 }
-			if = {
-				limit = { var:mnt_bank_staked_capital > 0 }
-				set_local_variable = { name = mnt_stk_ret_v value = var:mnt_bank_staked_capital }
-				set_variable = { name = mnt_bank_staked_capital value = 0 }
-				add_gold = local_var:mnt_stk_ret_v
-				if = {
-					limit = { mnt_bank_ai_debug_enabled = yes }
-					debug_log = "MNT-BankStake [GetCurrentYear] VAULT-RETURN-NOBRANCH bank=[THIS.GetCountry.GetTag] returned=[SCOPE.GetLocalVariable('mnt_stk_ret_v').GetValue|1]"
-				}
-			}
-			set_variable = { name = mnt_bank_stake_pending_run_loss value = 0 }
-			clear_variable_list = mnt_bank_stake_pending_run_mkts
-			if = {
-				limit = { has_variable_map = mnt_bank_stake_pending_run_map }
-				clear_variable_map = mnt_bank_stake_pending_run_map
-			}
-		}
-		else_if = {
-			limit = { var:mnt_bank_staked_capital > 0 }
-			set_local_variable = { name = mnt_stk_deployable value = var:mnt_bank_staked_capital }
-		}
-
-		# Institutional Fractional-Reserve Leverage: purely advance-driven (conservative specie reserve -> modern clearing).
-		# (Base 0.70x -> Age 2 Banking 1.15x -> Age 3 Deposit 1.65x -> Age 4 Exchange 2.40x -> Age 5 Joint-Stock 3.40x -> Age 6 Clearing 4.60x).
-		# Compute unconditionally so UI/tooltips stay current even when a bank temporarily has 0 staked capital.
-		if = {
-			limit = { has_advance = clearing_house_advance }
-			set_variable = { name = mnt_bank_stake_leverage value = 4.60 }
-		}
-		else_if = {
-			limit = { has_advance = stock_exchange_advance }
-			set_variable = { name = mnt_bank_stake_leverage value = 3.40 }
-		}
-		else_if = {
-			limit = { has_advance = global_trade_advance }
-			set_variable = { name = mnt_bank_stake_leverage value = 2.40 }
-		}
-		else_if = {
-			limit = { has_advance = basic_financial_instruments }
-			set_variable = { name = mnt_bank_stake_leverage value = 1.65 }
-		}
-		else_if = {
-			limit = { has_advance = banking_advance }
-			set_variable = { name = mnt_bank_stake_leverage value = 1.15 }
-		}
-		else = {
-			set_variable = { name = mnt_bank_stake_leverage value = 0.70 }
-		}
-		# Bounded advance leverage bonus (e.g. Swiss Banking, Hansa Bank, Bookkeeping): max +0.60x, hard cap 5.20x.
-		if = {
-			limit = { modifier:mnt_bank_staking_leverage_bonus > 0 }
-			set_variable = {
-				name = mnt_bank_stake_leverage
+				name = mnt_stk_world_avg_lev
 				value = {
-					value = var:mnt_bank_stake_leverage
-					add = { value = modifier:mnt_bank_staking_leverage_bonus min = 0 max = 0.60 }
-					max = 5.20
+					value = local_var:mnt_stk_world_lev_sum
+					divide = local_var:mnt_stk_world_banks
 				}
 			}
 		}
-
-		if = {
-			limit = {
-				local_var:mnt_stk_tot_br > 0
-				local_var:mnt_stk_deployable > 0
-			}
-			change_local_variable = { name = mnt_stk_world_banks add = 1 }
-			set_local_variable = { name = mnt_stk_sum_share value = 0 }
-			set_local_variable = { name = mnt_stk_sum_gold value = 0 }
-			set_local_variable = { name = mnt_stk_sum_credit value = 0 }
-
-			# Compute risk-aware, demand/rate/utilization-driven allocation weight per branch market:
-			#   weight = min(tw_br, 6) * max(mkt_demand, 0.5) * (0.02 + u_ema^2) * (r_ema / 0.10) * max(0.20, 1 - prev_risk * 40)
-			# Shifts staked reserves smoothly out of flooded/high-default hubs into tighter, higher-rate markets.
-			set_local_variable = { name = mnt_stk_tot_wt value = 0 }
-			every_in_list = {
-				variable = mnt_bank_stake_markets
-				save_temporary_scope_as = mnt_stk_mloc
-				set_local_variable = { name = mnt_stk_m_uema value = 0.50 }
-				if = {
-					limit = { has_variable = mnt_bank_stake_mkt_util_ema }
-					set_local_variable = {
-						name = mnt_stk_m_uema
-						value = { value = var:mnt_bank_stake_mkt_util_ema min = 0 max = 1 }
-					}
-				}
-				set_local_variable = { name = mnt_stk_m_rema value = 0.10 }
-				if = {
-					limit = { has_variable = mnt_bank_stake_mkt_rate_ema }
-					set_local_variable = {
-						name = mnt_stk_m_rema
-						value = { value = var:mnt_bank_stake_mkt_rate_ema min = 0.01 max = 0.50 }
-					}
-				}
-				set_local_variable = { name = mnt_stk_m_dem_wt value = 0.50 }
-				if = {
-					limit = { has_variable = mnt_bank_stake_mkt_demand }
-					set_local_variable = {
-						name = mnt_stk_m_dem_wt
-						value = { value = var:mnt_bank_stake_mkt_demand min = 0.50 }
-					}
-				}
-				set_local_variable = { name = mnt_stk_m_rprev value = 0 }
-				if = {
-					limit = { has_variable = mnt_bank_stake_mkt_risk_prev }
-					set_local_variable = {
-						name = mnt_stk_m_rprev
-						value = { value = var:mnt_bank_stake_mkt_risk_prev min = 0 max = 0.15 }
-					}
-				}
-				set_local_variable = { name = mnt_stk_m_tw value = 1.0 }
-				if = {
-					limit = {
-						has_local_variable_map = mnt_stk_co_tw_map
-						is_key_in_local_variable_map = { name = mnt_stk_co_tw_map target = scope:mnt_stk_mloc }
-					}
-					set_local_variable = {
-						name = mnt_stk_m_tw
-						value = {
-							value = "local_variable_map(mnt_stk_co_tw_map|scope:mnt_stk_mloc)"
-							min = 0.50
-							max = 6.0
-						}
-					}
-				}
-				set_local_variable = {
-					name = mnt_stk_m_u2
-					value = {
-						value = local_var:mnt_stk_m_uema
-						multiply = local_var:mnt_stk_m_uema
-						add = 0.02
-					}
-				}
-				set_local_variable = {
-					name = mnt_stk_m_rfac
-					value = {
-						value = local_var:mnt_stk_m_rema
-						divide = 0.10
-						min = 0.10
-					}
-				}
-				set_local_variable = {
-					name = mnt_stk_m_rpen
-					value = {
-						value = 1
-						subtract = { value = local_var:mnt_stk_m_rprev multiply = 40 }
-						min = 0.20
-						max = 1
-					}
-				}
-				set_local_variable = {
-					name = mnt_stk_m_wt
-					value = {
-						value = local_var:mnt_stk_m_tw
-						multiply = local_var:mnt_stk_m_dem_wt
-						multiply = local_var:mnt_stk_m_u2
-						multiply = local_var:mnt_stk_m_rfac
-						multiply = local_var:mnt_stk_m_rpen
-						min = 0.01
-					}
-				}
-				add_to_local_variable_map = {
-					name = mnt_stk_co_wt_map
-					key = scope:mnt_stk_mloc
-					value = local_var:mnt_stk_m_wt
-				}
-				change_local_variable = { name = mnt_stk_tot_wt add = local_var:mnt_stk_m_wt }
-			}
-
-			every_in_list = {
-				variable = mnt_bank_stake_markets
-				save_temporary_scope_as = mnt_stk_mloc
-				scope:mnt_stk_bank = {
-					set_local_variable = { name = mnt_stk_m_br value = "variable_map(mnt_bank_stake_co_branches_map|scope:mnt_stk_mloc)" }
-					set_local_variable = { name = mnt_stk_m_wt_use value = "local_variable_map(mnt_stk_co_wt_map|scope:mnt_stk_mloc)" }
-					set_local_variable = {
-						name = mnt_stk_m_share
-						value = {
-							value = local_var:mnt_stk_m_wt_use
-							divide = { value = local_var:mnt_stk_tot_wt min = 0.001 }
-						}
-					}
-					set_local_variable = {
-						name = mnt_stk_m_share_pct
-						value = { value = local_var:mnt_stk_m_share multiply = 100 }
-					}
-					set_local_variable = {
-						name = mnt_stk_m_gold
-						value = {
-							value = local_var:mnt_stk_deployable
-							multiply = local_var:mnt_stk_m_share
-							min = 0
-						}
-					}
-					# Era-scaled uncapped Credit supply with institutional fractional-reserve leverage:
-					#   credit = staked_gold * leverage / (1,800 + 0.25 * V_ref)
-					set_local_variable = {
-						name = mnt_stk_m_credit
-						value = {
-							value = local_var:mnt_stk_m_gold
-							multiply = 0.0001
-							multiply = scope:mnt_stk_mloc.var:mnt_bank_stake_mkt_val_scale
-							multiply = var:mnt_bank_stake_leverage
-							min = 0
-						}
-					}
-					add_to_variable_map = { name = mnt_bank_stake_co_share_map key = scope:mnt_stk_mloc value = local_var:mnt_stk_m_share_pct }
-					add_to_variable_map = { name = mnt_bank_stake_co_gold_map key = scope:mnt_stk_mloc value = local_var:mnt_stk_m_gold }
-					add_to_variable_map = { name = mnt_bank_stake_co_credit_map key = scope:mnt_stk_mloc value = local_var:mnt_stk_m_credit }
-
-					change_local_variable = { name = mnt_stk_sum_share add = local_var:mnt_stk_m_share_pct }
-					change_local_variable = { name = mnt_stk_sum_gold add = local_var:mnt_stk_m_gold }
-					change_local_variable = { name = mnt_stk_sum_credit add = local_var:mnt_stk_m_credit }
-				}
-				# Register bank's stake on the market center location for market tooltips, Pass 2, & bank-run hooks.
-				add_to_variable_list = { name = mnt_bank_stake_banks target = scope:mnt_stk_bank }
-				add_to_variable_map = { name = mnt_bank_stake_mkt_branches_map key = scope:mnt_stk_bank value = local_var:mnt_stk_m_br }
-				add_to_variable_map = { name = mnt_bank_stake_mkt_gold_map key = scope:mnt_stk_bank value = local_var:mnt_stk_m_gold }
-				add_to_variable_map = { name = mnt_bank_stake_mkt_credit_map key = scope:mnt_stk_bank value = local_var:mnt_stk_m_credit }
-				change_variable = { name = mnt_bank_stake_mkt_total_branches add = local_var:mnt_stk_m_br }
-				change_variable = { name = mnt_bank_stake_mkt_total_gold add = local_var:mnt_stk_m_gold }
-				change_variable = { name = mnt_bank_stake_mkt_total_credit add = local_var:mnt_stk_m_credit }
-				change_variable = { name = mnt_bank_stake_mkt_bank_count add = 1 }
-			}
-
-			set_variable = { name = mnt_bank_stake_total_gold value = local_var:mnt_stk_sum_gold }
-			set_variable = { name = mnt_bank_stake_total_credit value = local_var:mnt_stk_sum_credit }
-			change_local_variable = { name = mnt_stk_world_gold add = local_var:mnt_stk_sum_gold }
-			change_local_variable = { name = mnt_stk_world_credit add = local_var:mnt_stk_sum_credit }
-
-			# Allocation invariant check: shares must sum to ~100% and allocated gold must match vault.
-			if = {
-				limit = {
-					OR = {
-						local_var:mnt_stk_sum_share < 99.5
-						local_var:mnt_stk_sum_share > 100.5
-						local_var:mnt_stk_sum_gold > { value = local_var:mnt_stk_deployable add = 0.5 }
-					}
-				}
-				debug_log = "MNT-BankStake [GetCurrentYear] INVARIANT-ERROR type=alloc bank=[THIS.GetCountry.GetTag] share_sum=[SCOPE.GetLocalVariable('mnt_stk_sum_share').GetValue|2] staked=[SCOPE.GetLocalVariable('mnt_stk_sum_gold').GetValue|1] deployable=[SCOPE.GetLocalVariable('mnt_stk_deployable').GetValue|1]"
-			}
-		}
-		else_if = {
-			limit = { mnt_bank_ai_debug_enabled = yes }
-			set_local_variable = { name = mnt_stk_dbg_g value = gold }
-			debug_log = "MNT-BankStake [GetCurrentYear] BANK-SKIP bank=[THIS.GetCountry.GetTag] gold=[SCOPE.GetLocalVariable('mnt_stk_dbg_g').GetValue|1] branches=[SCOPE.GetLocalVariable('mnt_stk_tot_br').GetValue|0] vault=[SCOPE.GetLocalVariable('mnt_stk_deployable').GetValue|1]"
-		}
-		if = { limit = { has_local_variable_map = mnt_stk_co_tw_map } clear_local_variable_map = mnt_stk_co_tw_map }
-		if = { limit = { has_local_variable_map = mnt_stk_co_wt_map } clear_local_variable_map = mnt_stk_co_wt_map }
+		debug_log = "MNT-BankStake [GetCurrentYear] TICK-DONE banks=[SCOPE.GetLocalVariable('mnt_stk_world_banks').GetValue|0] active_mkts=[SCOPE.GetLocalVariable('mnt_stk_world_mkts').GetValue|0] risk_mkts=[SCOPE.GetLocalVariable('mnt_stk_world_risk_mkts').GetValue|0] slumps=[SCOPE.GetLocalVariable('mnt_stk_world_slumps').GetValue|0] attr_mkts=[SCOPE.GetLocalVariable('mnt_stk_world_attr_mkts').GetValue|0] vref=[SCOPE.GetLocalVariable('mnt_stk_vref').GetValue|1] avg_lev=[SCOPE.GetLocalVariable('mnt_stk_world_avg_lev').GetValue|2] world_staked=[SCOPE.GetLocalVariable('mnt_stk_world_gold').GetValue|1] world_free_gold=[SCOPE.GetLocalVariable('mnt_stk_world_free_gold').GetValue|1] world_credit=[SCOPE.GetLocalVariable('mnt_stk_world_credit').GetValue|3] world_neg_dem=[SCOPE.GetLocalVariable('mnt_stk_world_neg_dem').GetValue|3] world_yield_mo=[SCOPE.GetLocalVariable('mnt_stk_world_yield_mo').GetValue|2] world_loss_mo=[SCOPE.GetLocalVariable('mnt_stk_world_loss_mo').GetValue|2]"
 	}
+	# This month's bank and market days count into these from zero.
+	set_global_variable = { name = mnt_bank_stake_dbg_world_banks value = 0 }
+	set_global_variable = { name = mnt_bank_stake_dbg_world_gold value = 0 }
+	set_global_variable = { name = mnt_bank_stake_dbg_world_free_gold value = 0 }
+	set_global_variable = { name = mnt_bank_stake_dbg_world_credit value = 0 }
+	set_global_variable = { name = mnt_bank_stake_dbg_world_yield_mo value = 0 }
+	set_global_variable = { name = mnt_bank_stake_dbg_world_loss_mo value = 0 }
+	set_global_variable = { name = mnt_bank_stake_dbg_world_lev_sum value = 0 }
+	set_global_variable = { name = mnt_bank_stake_dbg_mkts value = 0 }
+	set_global_variable = { name = mnt_bank_stake_dbg_risk_mkts value = 0 }
+	set_global_variable = { name = mnt_bank_stake_dbg_slumps value = 0 }
+	set_global_variable = { name = mnt_bank_stake_dbg_attr_mkts value = 0 }
+	set_global_variable = { name = mnt_bank_stake_dbg_neg_dem value = 0 }
+}
 
-	# --- Pass 2: Inject staked Credit liquidity (stockpile + negative temporary demand), compute r_M, util_M, & crisis risk ---
-	every_market_in_world = {
-		limit = {
-			exists = location
-			location = {
-				has_variable = mnt_bank_stake_mkt_total_credit
-				var:mnt_bank_stake_mkt_total_credit > 0
-			}
-		}
-		change_local_variable = { name = mnt_stk_world_mkts add = 1 }
-		location = { save_temporary_scope_as = mnt_stk_mloc }
-		set_local_variable = { name = mnt_stk_m_native value = scope:mnt_stk_mloc.var:mnt_bank_stake_mkt_native_supply }
-		set_local_variable = { name = mnt_stk_m_demand value = scope:mnt_stk_mloc.var:mnt_bank_stake_mkt_demand }
-		set_local_variable = { name = mnt_stk_m_dem_bef value = scope:mnt_stk_mloc.var:mnt_bank_stake_mkt_dem_net_prev }
-		set_local_variable = { name = mnt_stk_m_scred value = scope:mnt_stk_mloc.var:mnt_bank_stake_mkt_total_credit }
-		set_local_variable = { name = mnt_stk_m_sgold value = scope:mnt_stk_mloc.var:mnt_bank_stake_mkt_total_gold }
-		set_local_variable = { name = mnt_stk_m_stock_before value = "stockpile_in_market(goods:credit)" }
-		set_local_variable = { name = mnt_stk_m_price value = "market_price(goods:credit)" }
+# Country scope, the bank, from monthly_bank_balanced_pulse_MnT on its capital's spread day. The bank first settles
+# what its markets added since its last day (Pass 3), then takes its old stake out of each market and stakes its
+# vault again (Pass 1). The markets keep running totals, so each market prices every bank's latest stake.
+mnt_bank_staking_bank_country_step = {
+	save_temporary_scope_as = mnt_stk_bank
 
-		# (a) Stockpile-tapered Credit injection: full staked Credit in deficit markets (stock=0), tapers to 0 at 2x monthly stake.
-		set_local_variable = {
-			name = mnt_stk_m_inject
-			value = {
-				value = local_var:mnt_stk_m_scred
-				subtract = { value = local_var:mnt_stk_m_stock_before multiply = 0.50 }
-				min = 0
-			}
-		}
-		if = {
-			limit = { local_var:mnt_stk_m_inject > 0.001 }
-			add_goods_supply = {
-				goods = goods:credit
-				amount = local_var:mnt_stk_m_inject
-			}
-		}
-		set_local_variable = { name = mnt_stk_m_stock_after value = "stockpile_in_market(goods:credit)" }
-		set_local_variable = { name = mnt_stk_m_sup_aft value = "goods_supply_in_market(goods:credit)" }
-		scope:mnt_stk_mloc = {
-			set_variable = { name = mnt_bank_stake_mkt_sup_after value = local_var:mnt_stk_m_sup_aft }
-		}
-
-		# (b) Real market balance & Target Price impact via alternating negative temporary demand (`credit = -1`).
-		# Capped at 0.90 * raw_demand so net demand stays strictly positive (> 0).
-		set_local_variable = { name = mnt_stk_m_prev_neg value = 0 }
-		if = {
-			limit = {
-				scope:mnt_stk_mloc = { has_variable = mnt_bank_stake_mkt_neg_dem }
-			}
-			set_local_variable = { name = mnt_stk_m_prev_neg value = scope:mnt_stk_mloc.var:mnt_bank_stake_mkt_neg_dem }
-		}
-		set_local_variable = {
-			name = mnt_stk_m_neg_dem
-			value = {
-				value = local_var:mnt_stk_m_scred
-				max = { value = local_var:mnt_stk_m_demand multiply = 0.90 min = 0 }
-				min = 0
-			}
-		}
-		set_local_variable = {
-			name = mnt_stk_m_neg_diff
-			value = {
-				value = local_var:mnt_stk_m_neg_dem
-				subtract = local_var:mnt_stk_m_prev_neg
-			}
-		}
-		set_local_variable = { name = mnt_stk_m_neg_slot value = 0 }
-		set_local_variable = { name = mnt_stk_m_neg_swap value = 0 }
-		if = {
-			limit = {
-				OR = {
-					local_var:mnt_stk_m_neg_diff > 0.005
-					local_var:mnt_stk_m_neg_diff < -0.005
-					AND = {
-						local_var:mnt_stk_m_neg_dem > 0.001
-						NOT = { has_temporary_demand = demand:mnt_bank_liquidity_supply1 }
-						NOT = { has_temporary_demand = demand:mnt_bank_liquidity_supply2 }
-					}
-					AND = {
-						local_var:mnt_stk_m_neg_dem <= 0.001
-						OR = {
-							has_temporary_demand = demand:mnt_bank_liquidity_supply1
-							has_temporary_demand = demand:mnt_bank_liquidity_supply2
-						}
-					}
-				}
-			}
-			set_local_variable = { name = mnt_stk_m_neg_swap value = 1 }
-			if = {
-				limit = { local_var:mnt_stk_m_neg_dem <= 0.001 }
-				remove_temporary_demand = demand:mnt_bank_liquidity_supply1
-				remove_temporary_demand = demand:mnt_bank_liquidity_supply2
-				scope:mnt_stk_mloc = { set_variable = { name = mnt_bank_stake_mkt_neg_dem value = 0 } }
-			}
-			else_if = {
-				limit = { has_temporary_demand = demand:mnt_bank_liquidity_supply1 }
-				scope:mnt_stk_mloc = { set_variable = { name = mnt_bank_stake_mkt_neg_dem value = local_var:mnt_stk_m_neg_dem } }
-				remove_temporary_demand = demand:mnt_bank_liquidity_supply1
-				add_temporary_demand = {
-					type = demand:mnt_bank_liquidity_supply2
-					months = -1
-					scale = { value = "location.var:mnt_bank_stake_mkt_neg_dem" }
-				}
-				set_local_variable = { name = mnt_stk_m_neg_slot value = 2 }
-			}
-			else = {
-				scope:mnt_stk_mloc = { set_variable = { name = mnt_bank_stake_mkt_neg_dem value = local_var:mnt_stk_m_neg_dem } }
-				remove_temporary_demand = demand:mnt_bank_liquidity_supply2
-				add_temporary_demand = {
-					type = demand:mnt_bank_liquidity_supply1
-					months = -1
-					scale = { value = "location.var:mnt_bank_stake_mkt_neg_dem" }
-				}
-				set_local_variable = { name = mnt_stk_m_neg_slot value = 1 }
-			}
-		}
-		else_if = {
-			limit = { has_temporary_demand = demand:mnt_bank_liquidity_supply1 }
-			set_local_variable = { name = mnt_stk_m_neg_slot value = 1 }
-		}
-		else_if = {
-			limit = { has_temporary_demand = demand:mnt_bank_liquidity_supply2 }
-			set_local_variable = { name = mnt_stk_m_neg_slot value = 2 }
-		}
-		change_local_variable = { name = mnt_stk_world_neg_dem add = local_var:mnt_stk_m_neg_dem }
-		set_local_variable = { name = mnt_stk_m_dem_aft value = "goods_demand_in_market(goods:credit)" }
-
-		# Effective total Credit supply = native building supply + bank staked liquidity.
-		set_local_variable = {
-			name = mnt_stk_m_eff_sup
-			value = {
-				value = local_var:mnt_stk_m_native
-				add = local_var:mnt_stk_m_scred
-				min = 0.001
-			}
-		}
-		# Exact MnT_credit interest formula (base 10% + adjustment from raw demand / eff_supply quote).
-		set_local_variable = {
-			name = mnt_stk_m_quote
-			value = {
-				value = local_var:mnt_stk_m_demand
-				add = 0.1
-				divide = { value = local_var:mnt_stk_m_eff_sup add = 0.1 }
-				min = 0.01
-			}
-		}
-		if = {
-			limit = { local_var:mnt_stk_m_quote > 1 }
-			set_local_variable = {
-				name = mnt_stk_m_rate
-				value = {
-					value = local_var:mnt_stk_m_quote
-					subtract = 1
-					divide = { value = local_var:mnt_stk_m_quote add = 14 }
-					multiply = 0.40
-					max = 0.40
-					add = 0.10
-				}
-			}
-		}
-		else = {
-			set_local_variable = {
-				name = mnt_stk_m_rate
-				value = {
-					value = local_var:mnt_stk_m_quote
-					subtract = 1
-					multiply = 0.09
-					add = 0.10
-					min = 0.01
-				}
-			}
-		}
-		set_local_variable = { name = mnt_stk_m_rate_pct value = { value = local_var:mnt_stk_m_rate multiply = 100 } }
-
-		# Endogenous utilization: banks earn full net rate only up to actual local raw Credit demand.
-		set_local_variable = {
-			name = mnt_stk_m_util
-			value = {
-				value = local_var:mnt_stk_m_demand
-				divide = { value = local_var:mnt_stk_m_eff_sup min = 0.01 }
-				min = 0
-				max = 1
-			}
-		}
-		set_local_variable = { name = mnt_stk_m_util_pct value = { value = local_var:mnt_stk_m_util multiply = 100 } }
-
-		set_local_variable = {
-			name = mnt_stk_m_pct_of_sup
-			value = {
-				value = local_var:mnt_stk_m_scred
-				divide = local_var:mnt_stk_m_eff_sup
-				multiply = 100
-				min = 0
-				max = 100
-			}
-		}
-
-		# Slight Market Attraction bonus (local_trade_center_power) when effective Credit exceeds demand.
-		set_local_variable = {
-			name = mnt_stk_m_surplus
-			value = {
-				value = local_var:mnt_stk_m_eff_sup
-				divide = { value = local_var:mnt_stk_m_demand min = 0.1 }
-			}
-		}
-		set_local_variable = { name = mnt_stk_m_attr value = 0 }
-		if = {
-			limit = { local_var:mnt_stk_m_surplus > 1 }
-			set_local_variable = {
-				name = mnt_stk_m_attr
-				value = {
-					value = local_var:mnt_stk_m_surplus
-					subtract = 1
-					divide = { value = local_var:mnt_stk_m_surplus add = 2 }
-					multiply = 0.15
-					min = 0
-					max = 0.15
-				}
-			}
-		}
-		set_local_variable = { name = mnt_stk_m_attr_pct value = { value = local_var:mnt_stk_m_attr multiply = 100 } }
-		set_local_variable = { name = mnt_stk_m_val value = scope:mnt_stk_mloc.var:mnt_bank_stake_mkt_value }
-		set_local_variable = { name = mnt_stk_m_ema value = scope:mnt_stk_mloc.var:mnt_bank_stake_mkt_val_ema_prev }
-		set_local_variable = { name = mnt_stk_m_vscale value = scope:mnt_stk_mloc.var:mnt_bank_stake_mkt_val_scale }
-
-		# --- Compute Market Crisis Risk Rates (#1-#4; #5 bank-run runs in mnt_bank_on_bankruptcy) ---
-		# Risk bitmask mnt_stk_r_code: +1 bankrupt, +2 siege/occ, +4 war_exh, +8 devast/loot, +16 famine, +32 plague, +64 slump, +128 subprime.
-		set_local_variable = { name = mnt_stk_r_bankrupt value = 0 }
-		set_local_variable = { name = mnt_stk_r_siege value = 0 }
-		set_local_variable = { name = mnt_stk_r_war value = 0 }
-		set_local_variable = { name = mnt_stk_r_devast value = 0 }
-		set_local_variable = { name = mnt_stk_r_famine value = 0 }
-		set_local_variable = { name = mnt_stk_r_plague value = 0 }
-		set_local_variable = { name = mnt_stk_r_subprime value = 0 }
-		set_local_variable = { name = mnt_stk_r_slump value = 0 }
-		set_local_variable = { name = mnt_stk_r_code value = 0 }
-
-		scope:mnt_stk_mloc = {
-			# #1a: Hub owner bankrupt (+1.00%/mo)
-			if = {
-				limit = {
-					exists = owner
-					owner = { is_during_bankruptcy = yes }
-				}
-				set_local_variable = { name = mnt_stk_r_bankrupt value = 0.0100 }
-				change_local_variable = { name = mnt_stk_r_code add = 1 }
-			}
-			# #1b: Hub besieged or occupied (+0.75%/mo)
-			if = {
-				limit = {
-					OR = {
-						has_siege = yes
-						AND = {
-							exists = owner
-							exists = controller
-							NOT = { controller ?= owner }
-						}
-					}
-				}
-				set_local_variable = { name = mnt_stk_r_siege value = 0.0075 }
-				change_local_variable = { name = mnt_stk_r_code add = 2 }
-			}
-			# #2a: Regional war exhaustion (+0.20%/mo when hub owner at war with WE >= 5)
-			if = {
-				limit = {
-					exists = owner
-					owner = {
-						at_war = yes
-						war_exhaustion >= 5
-					}
-				}
-				set_local_variable = { name = mnt_stk_r_war value = 0.0020 }
-				change_local_variable = { name = mnt_stk_r_code add = 4 }
-			}
-			# #2b: Devastation / looting (up to +0.30%/mo; EU5 prosperity down to -1.0)
-			if = {
-				limit = { is_looted = yes }
-				set_local_variable = { name = mnt_stk_r_devast value = 0.0030 }
-				change_local_variable = { name = mnt_stk_r_code add = 8 }
-			}
-			else_if = {
-				limit = { prosperity <= -0.12 }
-				set_local_variable = {
-					name = mnt_stk_r_devast
-					value = {
-						value = prosperity
-						multiply = -1
-						subtract = 0.10
-						multiply = 0.005
-						min = 0
-						max = 0.0030
-					}
-				}
-				if = {
-					limit = { local_var:mnt_stk_r_devast > 0.0001 }
-					change_local_variable = { name = mnt_stk_r_code add = 8 }
-				}
-			}
-			# #3a: Famine (actual hub province starvation, +0.25%/mo — avoids penalizing healthy urban markets with low food buffer)
-			if = {
-				limit = {
-					exists = province
-					province = { is_starving = yes }
-				}
-				set_local_variable = { name = mnt_stk_r_famine value = 0.0025 }
-				change_local_variable = { name = mnt_stk_r_code add = 16 }
-			}
-			# #3b: Severe Epidemic / Plague outbreak (+0.35%/mo — excludes minor endemic illnesses)
-			if = {
-				limit = {
-					has_any_disease_present = yes
-					OR = {
-						"disease_presence(disease:bubonic_plague)" >= 0.05
-						"disease_presence(disease:egyptian_plague)" >= 0.05
-						"disease_presence(disease:smallpox)" >= 0.15
-						"disease_presence(disease:measles)" >= 0.15
-						"disease_presence(disease:typhus)" >= 0.15
-					}
-				}
-				set_local_variable = { name = mnt_stk_r_plague value = 0.0035 }
-				change_local_variable = { name = mnt_stk_r_code add = 32 }
-			}
-			# #4: Economic downturn / trade contraction (>15% below trailing EMA, ema >= 150g, 36-mo cooldown -> 3%-8% one-shot)
-			if = {
-				limit = {
-					local_var:mnt_stk_m_ema >= 150
-					local_var:mnt_stk_m_val < { value = local_var:mnt_stk_m_ema multiply = 0.85 }
-					OR = {
-						NOT = { has_variable = mnt_bank_stake_mkt_slump_cd }
-						var:mnt_bank_stake_mkt_slump_cd <= 0
-					}
-				}
-				set_local_variable = {
-					name = mnt_stk_slump_drop
-					value = {
-						value = local_var:mnt_stk_m_ema
-						subtract = local_var:mnt_stk_m_val
-						divide = { value = local_var:mnt_stk_m_ema min = 1 }
-						min = 0.15
-						max = 1
-					}
-				}
-				set_local_variable = {
-					name = mnt_stk_r_slump
-					value = {
-						value = local_var:mnt_stk_slump_drop
-						subtract = 0.15
-						multiply = 0.20
-						add = 0.03
-						min = 0.03
-						max = 0.08
-					}
-				}
-				set_variable = { name = mnt_bank_stake_mkt_slump_cd value = 36 }
-				change_local_variable = { name = mnt_stk_r_code add = 64 }
-				change_local_variable = { name = mnt_stk_world_slumps add = 1 }
-				if = {
-					limit = { mnt_bank_ai_debug_enabled = yes }
-					set_local_variable = { name = mnt_stk_dbg_drop_pct value = { value = local_var:mnt_stk_slump_drop multiply = 100 } }
-					set_local_variable = { name = mnt_stk_dbg_sl_pct value = { value = local_var:mnt_stk_r_slump multiply = 100 } }
-					debug_log = "MNT-BankStake [GetCurrentYear] STAKE-SLUMP mkt=[THIS.GetLocation.GetNameWithNoTooltip] val=[SCOPE.GetLocalVariable('mnt_stk_m_val').GetValue|1] ema=[SCOPE.GetLocalVariable('mnt_stk_m_ema').GetValue|1] drop_pct=[SCOPE.GetLocalVariable('mnt_stk_dbg_drop_pct').GetValue|1] write_down_pct=[SCOPE.GetLocalVariable('mnt_stk_dbg_sl_pct').GetValue|2] staked=[SCOPE.GetLocalVariable('mnt_stk_m_sgold').GetValue|1]"
-				}
-			}
-		}
-
-		# #4b: Reach-for-yield subprime default risk in glutted cheap-credit hubs (u < 35% AND r_M < 4.5%, up to +0.10%/mo):
-		#   r_subprime = 0.0010 * ((0.35 - u) / 0.35) * min(1.0, (0.045 - r_M) / 0.035)
-		if = {
-			limit = {
-				local_var:mnt_stk_m_util < 0.35
-				local_var:mnt_stk_m_rate < 0.045
-			}
-			set_local_variable = {
-				name = mnt_stk_rfy_u
-				value = {
-					value = 0.35
-					subtract = local_var:mnt_stk_m_util
-					divide = 0.35
-					min = 0
-					max = 1
-				}
-			}
-			set_local_variable = {
-				name = mnt_stk_rfy_r
-				value = {
-					value = 0.045
-					subtract = local_var:mnt_stk_m_rate
-					divide = 0.035
-					min = 0
-					max = 1
-				}
-			}
-			set_local_variable = {
-				name = mnt_stk_r_subprime
-				value = {
-					value = local_var:mnt_stk_rfy_u
-					multiply = local_var:mnt_stk_rfy_r
-					multiply = 0.0010
-					min = 0
-					max = 0.0010
-				}
-			}
-			if = {
-				limit = { local_var:mnt_stk_r_subprime > 0.00001 }
-				change_local_variable = { name = mnt_stk_r_code add = 128 }
-			}
-		}
-
-		set_local_variable = {
-			name = mnt_stk_r_ongoing
-			value = {
-				value = local_var:mnt_stk_r_bankrupt
-				add = local_var:mnt_stk_r_siege
-				add = local_var:mnt_stk_r_war
-				add = local_var:mnt_stk_r_devast
-				add = local_var:mnt_stk_r_famine
-				add = local_var:mnt_stk_r_plague
-				add = local_var:mnt_stk_r_subprime
-				min = 0
-				max = 0.0150
-			}
-		}
-		set_local_variable = {
-			name = mnt_stk_r_total
-			value = {
-				value = local_var:mnt_stk_r_ongoing
-				add = local_var:mnt_stk_r_slump
-				min = 0
-				max = 0.15
-			}
-		}
-		if = {
-			limit = { local_var:mnt_stk_r_total > 0 }
-			change_local_variable = { name = mnt_stk_world_risk_mkts add = 1 }
-			if = {
-				limit = { mnt_bank_ai_debug_enabled = yes }
-				set_local_variable = { name = mnt_stk_dbg_rtot value = { value = local_var:mnt_stk_r_total multiply = 100 } }
-				set_local_variable = { name = mnt_stk_dbg_rong value = { value = local_var:mnt_stk_r_ongoing multiply = 100 } }
-				debug_log = "MNT-BankStake [GetCurrentYear] MKT-RISK mkt=[THIS.GetMarket.GetNameWithNoTooltip] code=[SCOPE.GetLocalVariable('mnt_stk_r_code').GetValue|0] total_pct=[SCOPE.GetLocalVariable('mnt_stk_dbg_rtot').GetValue|2] ongoing_pct=[SCOPE.GetLocalVariable('mnt_stk_dbg_rong').GetValue|2] bkr=[SCOPE.GetLocalVariable('mnt_stk_r_bankrupt').GetValue|4] siege=[SCOPE.GetLocalVariable('mnt_stk_r_siege').GetValue|4] war=[SCOPE.GetLocalVariable('mnt_stk_r_war').GetValue|4] dev=[SCOPE.GetLocalVariable('mnt_stk_r_devast').GetValue|4] fam=[SCOPE.GetLocalVariable('mnt_stk_r_famine').GetValue|4] plg=[SCOPE.GetLocalVariable('mnt_stk_r_plague').GetValue|4] slump=[SCOPE.GetLocalVariable('mnt_stk_r_slump').GetValue|4] val=[SCOPE.GetLocalVariable('mnt_stk_m_val').GetValue|1] ema=[SCOPE.GetLocalVariable('mnt_stk_m_ema').GetValue|1]"
-			}
-		}
-
-		scope:mnt_stk_mloc = {
-			set_variable = { name = mnt_bank_stake_mkt_eff_supply value = local_var:mnt_stk_m_eff_sup }
-			set_variable = { name = mnt_bank_stake_mkt_pct_of_supply value = local_var:mnt_stk_m_pct_of_sup }
-			set_variable = { name = mnt_bank_stake_mkt_injected value = local_var:mnt_stk_m_inject }
-			set_variable = { name = mnt_bank_stake_mkt_rate value = local_var:mnt_stk_m_rate }
-			set_variable = { name = mnt_bank_stake_mkt_rate_pct value = local_var:mnt_stk_m_rate_pct }
-			set_variable = { name = mnt_bank_stake_mkt_util value = local_var:mnt_stk_m_util }
-			set_variable = { name = mnt_bank_stake_mkt_util_pct value = local_var:mnt_stk_m_util_pct }
-			# Smooth utilization EMA (0.70 old + 0.30 current) to damp high-leverage vault reallocation across ticks.
-			if = {
-				limit = { has_variable = mnt_bank_stake_mkt_util_ema }
-				set_variable = {
-					name = mnt_bank_stake_mkt_util_ema
-					value = {
-						value = var:mnt_bank_stake_mkt_util_ema
-						multiply = 0.70
-						add = { value = local_var:mnt_stk_m_util multiply = 0.30 }
-						min = 0
-						max = 1
-					}
-				}
-			}
-			else = {
-				set_variable = { name = mnt_bank_stake_mkt_util_ema value = local_var:mnt_stk_m_util }
-			}
-			# Smooth interest-rate EMA (0.70 old + 0.30 current) alongside utilization EMA for Pass 1 allocation.
-			if = {
-				limit = { has_variable = mnt_bank_stake_mkt_rate_ema }
-				set_variable = {
-					name = mnt_bank_stake_mkt_rate_ema
-					value = {
-						value = var:mnt_bank_stake_mkt_rate_ema
-						multiply = 0.70
-						add = { value = local_var:mnt_stk_m_rate multiply = 0.30 }
-						min = 0.01
-						max = 0.50
-					}
-				}
-			}
-			else = {
-				set_variable = { name = mnt_bank_stake_mkt_rate_ema value = local_var:mnt_stk_m_rate }
-			}
-			set_variable = { name = mnt_credit_market_attraction_bonus value = local_var:mnt_stk_m_attr }
-			set_variable = { name = mnt_credit_market_attraction_pct value = local_var:mnt_stk_m_attr_pct }
-			mnt_wealth_apply_credit_market_attraction = yes
-			set_variable = { name = mnt_bank_stake_mkt_risk_rate value = local_var:mnt_stk_r_total }
-			set_variable = { name = mnt_bank_stake_mkt_risk_code value = local_var:mnt_stk_r_code }
-			set_variable = { name = mnt_bank_stake_mkt_risk_ongoing value = local_var:mnt_stk_r_ongoing }
-			set_variable = { name = mnt_bank_stake_mkt_risk_slump value = local_var:mnt_stk_r_slump }
-			# Scale per-category ongoing rates proportionally if the 1.50%/mo ongoing cap bound,
-			# so bank category subtotals always sum exactly to mnt_bank_stake_ongoing_loss.
-			set_local_variable = {
-				name = mnt_stk_r_raw_ong
-				value = {
-					value = local_var:mnt_stk_r_bankrupt
-					add = local_var:mnt_stk_r_siege
-					add = local_var:mnt_stk_r_war
-					add = local_var:mnt_stk_r_devast
-					add = local_var:mnt_stk_r_famine
-					add = local_var:mnt_stk_r_plague
-					add = local_var:mnt_stk_r_subprime
-				}
-			}
-			set_local_variable = { name = mnt_stk_r_cap_scale value = 1 }
-			if = {
-				limit = {
-					local_var:mnt_stk_r_raw_ong > local_var:mnt_stk_r_ongoing
-					local_var:mnt_stk_r_raw_ong > 0.0001
-				}
-				set_local_variable = {
-					name = mnt_stk_r_cap_scale
-					value = { value = local_var:mnt_stk_r_ongoing divide = local_var:mnt_stk_r_raw_ong }
-				}
-			}
-			set_variable = { name = mnt_bank_stake_mkt_r_bkr value = { value = local_var:mnt_stk_r_bankrupt multiply = local_var:mnt_stk_r_cap_scale } }
-			set_variable = { name = mnt_bank_stake_mkt_r_siege value = { value = local_var:mnt_stk_r_siege multiply = local_var:mnt_stk_r_cap_scale } }
-			set_variable = { name = mnt_bank_stake_mkt_r_war value = { value = local_var:mnt_stk_r_war multiply = local_var:mnt_stk_r_cap_scale } }
-			set_variable = { name = mnt_bank_stake_mkt_r_devast value = { value = local_var:mnt_stk_r_devast multiply = local_var:mnt_stk_r_cap_scale } }
-			set_variable = { name = mnt_bank_stake_mkt_r_famine value = { value = local_var:mnt_stk_r_famine multiply = local_var:mnt_stk_r_cap_scale } }
-			set_variable = { name = mnt_bank_stake_mkt_r_plague value = { value = local_var:mnt_stk_r_plague multiply = local_var:mnt_stk_r_cap_scale } }
-			set_variable = { name = mnt_bank_stake_mkt_r_subprime value = { value = local_var:mnt_stk_r_subprime multiply = local_var:mnt_stk_r_cap_scale } }
-			set_variable = { name = mnt_bank_stake_mkt_r_slump value = local_var:mnt_stk_r_slump }
-
-			# Compute each bank's % share of this market's total staked Credit for tooltip display.
-			every_in_list = {
-				variable = mnt_bank_stake_banks
-				save_temporary_scope_as = mnt_stk_b
-				scope:mnt_stk_mloc = {
-					set_local_variable = {
-						name = mnt_stk_b_mkt_pct
-						value = {
-							value = "variable_map(mnt_bank_stake_mkt_credit_map|scope:mnt_stk_b)"
-							divide = { value = local_var:mnt_stk_m_scred min = 0.0001 }
-							multiply = 100
-						}
-					}
-					add_to_variable_map = { name = mnt_bank_stake_mkt_share_map key = scope:mnt_stk_b value = local_var:mnt_stk_b_mkt_pct }
-				}
-			}
-			# Sort mnt_bank_stake_banks descending by LOCAL stake in this market so top providers appear first.
-			clear_variable_list = mnt_bank_stake_banks_tmp
-			ordered_in_list = {
-				variable = mnt_bank_stake_banks
-				order_by = mnt_bank_stake_local_sort_val
-				max = 200
-				check_range_bounds = no
-				save_temporary_scope_as = mnt_stk_sb
-				scope:mnt_stk_mloc = {
-					add_to_variable_list = { name = mnt_bank_stake_banks_tmp target = scope:mnt_stk_sb }
-				}
-			}
-			clear_variable_list = mnt_bank_stake_banks
-			every_in_list = {
-				variable = mnt_bank_stake_banks_tmp
-				save_temporary_scope_as = mnt_stk_sb
-				scope:mnt_stk_mloc = {
-					add_to_variable_list = { name = mnt_bank_stake_banks target = scope:mnt_stk_sb }
-				}
-			}
-			clear_variable_list = mnt_bank_stake_banks_tmp
-		}
-
-		if = {
-			limit = { mnt_bank_ai_debug_enabled = yes }
-			set_local_variable = { name = mnt_stk_dbg_bcnt value = scope:mnt_stk_mloc.var:mnt_bank_stake_mkt_bank_count }
-			set_local_variable = { name = mnt_stk_dbg_brtot value = scope:mnt_stk_mloc.var:mnt_bank_stake_mkt_total_branches }
-			debug_log = "MNT-BankStake [GetCurrentYear] MKT-SUPPLY mkt=[THIS.GetMarket.GetNameWithNoTooltip] mkt_val=[SCOPE.GetLocalVariable('mnt_stk_m_val').GetValue|1] val_scale=[SCOPE.GetLocalVariable('mnt_stk_m_vscale').GetValue|3] banks=[SCOPE.GetLocalVariable('mnt_stk_dbg_bcnt').GetValue|0] branches=[SCOPE.GetLocalVariable('mnt_stk_dbg_brtot').GetValue|0] staked=[SCOPE.GetLocalVariable('mnt_stk_m_sgold').GetValue|1] native_sup=[SCOPE.GetLocalVariable('mnt_stk_m_native').GetValue|3] stake_credit=[SCOPE.GetLocalVariable('mnt_stk_m_scred').GetValue|3] eff_sup=[SCOPE.GetLocalVariable('mnt_stk_m_eff_sup').GetValue|3] raw_dem=[SCOPE.GetLocalVariable('mnt_stk_m_demand').GetValue|3] prev_neg=[SCOPE.GetLocalVariable('mnt_stk_m_prev_neg').GetValue|3] neg_dem=[SCOPE.GetLocalVariable('mnt_stk_m_neg_dem').GetValue|3] dem_net=[SCOPE.GetLocalVariable('mnt_stk_m_dem_bef').GetValue|3]->[SCOPE.GetLocalVariable('mnt_stk_m_dem_aft').GetValue|3] slot=[SCOPE.GetLocalVariable('mnt_stk_m_neg_slot').GetValue|0] swap=[SCOPE.GetLocalVariable('mnt_stk_m_neg_swap').GetValue|0] stock=[SCOPE.GetLocalVariable('mnt_stk_m_stock_before').GetValue|3]->[SCOPE.GetLocalVariable('mnt_stk_m_stock_after').GetValue|3] injected=[SCOPE.GetLocalVariable('mnt_stk_m_inject').GetValue|3] rate_pct=[SCOPE.GetLocalVariable('mnt_stk_m_rate_pct').GetValue|2] util_pct=[SCOPE.GetLocalVariable('mnt_stk_m_util_pct').GetValue|1] attr_pct=[SCOPE.GetLocalVariable('mnt_stk_m_attr_pct').GetValue|2] price=[SCOPE.GetLocalVariable('mnt_stk_m_price').GetValue|2]"
-		}
-	}
-
-	# --- Pass 2b: Clean stale negative temporary demand from markets that no longer have staked liquidity ---
-	every_market_in_world = {
-		limit = {
-			exists = location
-			location = {
-				OR = {
-					NOT = { has_variable = mnt_bank_stake_mkt_total_credit }
-					var:mnt_bank_stake_mkt_total_credit <= 0
-				}
-			}
-			OR = {
-				has_temporary_demand = demand:mnt_bank_liquidity_supply1
-				has_temporary_demand = demand:mnt_bank_liquidity_supply2
-			}
-		}
-		remove_temporary_demand = demand:mnt_bank_liquidity_supply1
-		remove_temporary_demand = demand:mnt_bank_liquidity_supply2
-		location = { set_variable = { name = mnt_bank_stake_mkt_neg_dem value = 0 } }
-		if = {
-			limit = { mnt_bank_ai_debug_enabled = yes }
-			debug_log = "MNT-BankStake [GetCurrentYear] NEG-DEM-CLEAR mkt=[THIS.GetMarket.GetNameWithNoTooltip]"
-		}
-	}
-
-	# Count total markets worldwide receiving a positive Credit Market Attraction bonus.
-	every_market_in_world = {
-		limit = {
-			exists = location
-			location = {
-				has_variable = mnt_credit_market_attraction_bonus
-				var:mnt_credit_market_attraction_bonus > 0
-			}
-		}
-		change_local_variable = { name = mnt_stk_world_attr_mkts add = 1 }
-	}
-
-	# --- Pass 3: Record 0.25x net yield (engine monthly_gold_income), deduct crisis losses from vault, AI ratio & rebalance ---
-	every_in_global_list = {
-		variable = mnt_all_banks
+	# --- Pass 3: Settle the staking since the bank's last day. The markets added its yield, crisis losses and utilization ---
+	if = {
 		limit = {
 			country_exists = this
 			has_reform = government_reform:banking_country
@@ -4197,7 +3149,6 @@ mnt_bank_staking_monthly_update = {
 			has_variable = mnt_bank_stake_total_branches
 			var:mnt_bank_stake_total_branches > 0
 		}
-		save_temporary_scope_as = mnt_stk_bank
 		set_local_variable = { name = mnt_stk_g_bef value = gold }
 		set_local_variable = { name = mnt_stk_v_bef value = 0 }
 		if = {
@@ -4207,12 +3158,12 @@ mnt_bank_staking_monthly_update = {
 		else = {
 			set_variable = { name = mnt_bank_staked_capital value = 0 }
 		}
+		# Each market added this bank's results on its balanced pulse since the bank's last day. Pass 1 starts the sums again.
 		set_local_variable = { name = mnt_stk_b_tot_yield value = 0 }
 		set_local_variable = { name = mnt_stk_b_tot_loss value = 0 }
 		set_local_variable = { name = mnt_stk_b_ong_loss value = 0 }
 		set_local_variable = { name = mnt_stk_b_slump_loss value = 0 }
 		set_local_variable = { name = mnt_stk_b_run_loss value = 0 }
-		set_local_variable = { name = mnt_stk_b_loss_mkts value = 0 }
 		set_local_variable = { name = mnt_stk_b_cat_bkr value = 0 }
 		set_local_variable = { name = mnt_stk_b_cat_siege value = 0 }
 		set_local_variable = { name = mnt_stk_b_cat_war value = 0 }
@@ -4221,8 +3172,27 @@ mnt_bank_staking_monthly_update = {
 		set_local_variable = { name = mnt_stk_b_cat_plague value = 0 }
 		set_local_variable = { name = mnt_stk_b_cat_subprime value = 0 }
 		set_local_variable = { name = mnt_stk_b_util_wsum value = 0 }
+		set_local_variable = { name = mnt_stk_b_loss_mkts value = 0 }
+		if = {
+			limit = { has_variable = mnt_bank_stake_sum_yield }
+			set_local_variable = { name = mnt_stk_b_tot_yield value = var:mnt_bank_stake_sum_yield }
+			set_local_variable = { name = mnt_stk_b_tot_loss value = var:mnt_bank_stake_sum_loss }
+			set_local_variable = { name = mnt_stk_b_ong_loss value = var:mnt_bank_stake_sum_ongoing }
+			set_local_variable = { name = mnt_stk_b_slump_loss value = var:mnt_bank_stake_sum_slump }
+			set_local_variable = { name = mnt_stk_b_run_loss value = var:mnt_bank_stake_sum_run }
+			set_local_variable = { name = mnt_stk_b_cat_bkr value = var:mnt_bank_stake_sum_cat_bkr }
+			set_local_variable = { name = mnt_stk_b_cat_siege value = var:mnt_bank_stake_sum_cat_siege }
+			set_local_variable = { name = mnt_stk_b_cat_war value = var:mnt_bank_stake_sum_cat_war }
+			set_local_variable = { name = mnt_stk_b_cat_devast value = var:mnt_bank_stake_sum_cat_devast }
+			set_local_variable = { name = mnt_stk_b_cat_famine value = var:mnt_bank_stake_sum_cat_famine }
+			set_local_variable = { name = mnt_stk_b_cat_plague value = var:mnt_bank_stake_sum_cat_plague }
+			set_local_variable = { name = mnt_stk_b_cat_subprime value = var:mnt_bank_stake_sum_cat_subprime }
+			set_local_variable = { name = mnt_stk_b_util_wsum value = var:mnt_bank_stake_sum_util_weight }
+		}
 		set_local_variable = { name = mnt_stk_b_tot_br value = var:mnt_bank_stake_total_branches }
 
+		# List the markets where this bank lost gold last month, for the loss tooltip.
+		clear_variable_list = mnt_bank_stake_loss_markets
 		if = {
 			limit = {
 				has_variable = mnt_bank_stake_total_gold
@@ -4231,305 +3201,17 @@ mnt_bank_staking_monthly_update = {
 			every_in_list = {
 				variable = mnt_bank_stake_markets
 				save_temporary_scope_as = mnt_stk_mloc
-				set_local_variable = { name = mnt_stk_m_rate value = var:mnt_bank_stake_mkt_rate }
-				set_local_variable = { name = mnt_stk_m_rate_pct value = var:mnt_bank_stake_mkt_rate_pct }
-				set_local_variable = { name = mnt_stk_m_util value = var:mnt_bank_stake_mkt_util }
-				set_local_variable = { name = mnt_stk_m_util_pct value = var:mnt_bank_stake_mkt_util_pct }
-				set_local_variable = { name = mnt_stk_loss_rate value = var:mnt_bank_stake_mkt_risk_rate }
-				set_local_variable = { name = mnt_stk_loss_code value = var:mnt_bank_stake_mkt_risk_code }
-				set_local_variable = { name = mnt_stk_m_r_ong value = var:mnt_bank_stake_mkt_risk_ongoing }
-				set_local_variable = { name = mnt_stk_m_r_slump value = var:mnt_bank_stake_mkt_risk_slump }
-				set_local_variable = { name = mnt_stk_m_r_bkr value = var:mnt_bank_stake_mkt_r_bkr }
-				set_local_variable = { name = mnt_stk_m_r_siege value = var:mnt_bank_stake_mkt_r_siege }
-				set_local_variable = { name = mnt_stk_m_r_war value = var:mnt_bank_stake_mkt_r_war }
-				set_local_variable = { name = mnt_stk_m_r_devast value = var:mnt_bank_stake_mkt_r_devast }
-				set_local_variable = { name = mnt_stk_m_r_famine value = var:mnt_bank_stake_mkt_r_famine }
-				set_local_variable = { name = mnt_stk_m_r_plague value = var:mnt_bank_stake_mkt_r_plague }
-				set_local_variable = { name = mnt_stk_m_r_subprime value = 0 }
-				if = {
-					limit = { has_variable = mnt_bank_stake_mkt_r_subprime }
-					set_local_variable = { name = mnt_stk_m_r_subprime value = var:mnt_bank_stake_mkt_r_subprime }
-				}
-
 				scope:mnt_stk_bank = {
-					set_local_variable = { name = mnt_stk_bm_br value = "variable_map(mnt_bank_stake_co_branches_map|scope:mnt_stk_mloc)" }
-					set_local_variable = { name = mnt_stk_bm_sh value = "variable_map(mnt_bank_stake_co_share_map|scope:mnt_stk_mloc)" }
-					set_local_variable = { name = mnt_stk_bm_gold value = "variable_map(mnt_bank_stake_co_gold_map|scope:mnt_stk_mloc)" }
-					set_local_variable = { name = mnt_stk_bm_cred value = "variable_map(mnt_bank_stake_co_credit_map|scope:mnt_stk_mloc)" }
-					set_local_variable = { name = mnt_stk_b_lev value = 0.70 }
-					if = {
-						limit = { has_variable = mnt_bank_stake_leverage }
-						set_local_variable = { name = mnt_stk_b_lev value = var:mnt_bank_stake_leverage }
-					}
-					# Leveraged Net Interest Margin (0.28 * leverage) + Linear Utilization + 14% Prudential APR Cap:
-					#   eff_util = util                          (linear: no low-utilization subsidy in glutted hubs)
-					#   eff_rate = max(r_M, 0.01)                (1% floor matching market rate lower bound)
-					#   apr      = min(0.14, eff_rate * eff_util * 0.28 * leverage)  (full uncapped leverage stays on Credit supply!)
-					#   yearly_yield = staked_gold * apr
-					set_local_variable = {
-						name = mnt_stk_eff_util
-						value = {
-							value = local_var:mnt_stk_m_util
-							min = 0
-							max = 1
-						}
-					}
-					set_local_variable = {
-						name = mnt_stk_eff_rate
-						value = {
-							value = local_var:mnt_stk_m_rate
-							min = 0.01
-						}
-					}
-					set_local_variable = {
-						name = mnt_stk_bm_apr
-						value = {
-							value = local_var:mnt_stk_eff_rate
-							multiply = local_var:mnt_stk_eff_util
-							multiply = 0.28
-							multiply = local_var:mnt_stk_b_lev
-							min = 0
-							max = 0.14
-						}
-					}
-					set_local_variable = {
-						name = mnt_stk_bm_yr
-						value = {
-							value = local_var:mnt_stk_bm_gold
-							multiply = local_var:mnt_stk_bm_apr
-							min = 0
-						}
-					}
-					set_local_variable = {
-						name = mnt_stk_bm_mo
-						value = {
-							value = local_var:mnt_stk_bm_yr
-							divide = 12
-							min = 0
-						}
-					}
-					# Ongoing crisis drain scales with utilization (0.50 + 0.50 * util) and bounded leverage risk
-					# (0.65 + 0.15 * leverage, clamped [0.70, 1.40]) so conservative T1 specie banks take smaller
-					# crisis hits while highly levered T5 clearing banks carry fair proportional exposure.
-					set_local_variable = {
-						name = mnt_stk_lev_risk
-						value = {
-							value = local_var:mnt_stk_b_lev
-							multiply = 0.15
-							add = 0.65
-							min = 0.70
-							max = 1.40
-						}
-					}
-					set_local_variable = {
-						name = mnt_stk_ong_util_mult
-						value = {
-							value = local_var:mnt_stk_m_util
-							multiply = 0.50
-							add = 0.50
-							min = 0.50
-							max = 1.00
-						}
-					}
-					set_local_variable = {
-						name = mnt_stk_bm_ong
-						value = {
-							value = local_var:mnt_stk_bm_gold
-							multiply = local_var:mnt_stk_m_r_ong
-							multiply = local_var:mnt_stk_ong_util_mult
-							multiply = local_var:mnt_stk_lev_risk
-							min = 0
-						}
-					}
-					set_local_variable = {
-						name = mnt_stk_bm_slump
-						value = {
-							value = local_var:mnt_stk_bm_gold
-							multiply = local_var:mnt_stk_m_r_slump
-							multiply = local_var:mnt_stk_lev_risk
-							min = 0
-						}
-					}
-					set_local_variable = { name = mnt_stk_bm_run value = 0 }
 					if = {
 						limit = {
-							has_variable_map = mnt_bank_stake_pending_run_map
-							is_key_in_variable_map = { name = mnt_bank_stake_pending_run_map target = scope:mnt_stk_mloc }
+							has_variable_map = mnt_bank_stake_co_loss_map
+							is_key_in_variable_map = { name = mnt_bank_stake_co_loss_map target = scope:mnt_stk_mloc }
+							"variable_map(mnt_bank_stake_co_loss_map|scope:mnt_stk_mloc)" > 0.01
 						}
-						set_local_variable = { name = mnt_stk_bm_run value = "variable_map(mnt_bank_stake_pending_run_map|scope:mnt_stk_mloc)" }
-						remove_from_variable_map = { name = mnt_bank_stake_pending_run_map key = scope:mnt_stk_mloc }
-					}
-					set_local_variable = {
-						name = mnt_stk_bm_shock
-						value = { value = local_var:mnt_stk_bm_slump add = local_var:mnt_stk_bm_run min = 0 }
-					}
-					set_local_variable = {
-						name = mnt_stk_bm_loss
-						value = {
-							value = local_var:mnt_stk_bm_ong
-							add = local_var:mnt_stk_bm_slump
-							min = 0
-						}
-					}
-					set_local_variable = {
-						name = mnt_stk_bm_loss_all
-						value = {
-							value = local_var:mnt_stk_bm_loss
-							add = local_var:mnt_stk_bm_run
-							min = 0
-						}
-					}
-					set_local_variable = {
-						name = mnt_stk_bm_loss_pct
-						value = {
-							value = local_var:mnt_stk_bm_loss_all
-							divide = { value = local_var:mnt_stk_bm_gold min = 1 }
-							multiply = 100
-							min = 0
-						}
-					}
-					set_local_variable = {
-						name = mnt_stk_bm_net
-						value = {
-							value = local_var:mnt_stk_bm_mo
-							subtract = local_var:mnt_stk_bm_loss_all
-						}
-					}
-
-					add_to_variable_map = { name = mnt_bank_stake_co_rate_map key = scope:mnt_stk_mloc value = local_var:mnt_stk_m_rate_pct }
-					add_to_variable_map = { name = mnt_bank_stake_co_util_map key = scope:mnt_stk_mloc value = local_var:mnt_stk_m_util_pct }
-					add_to_variable_map = { name = mnt_bank_stake_co_yield_map key = scope:mnt_stk_mloc value = local_var:mnt_stk_bm_mo }
-					add_to_variable_map = { name = mnt_bank_stake_co_yearly_map key = scope:mnt_stk_mloc value = local_var:mnt_stk_bm_yr }
-					add_to_variable_map = { name = mnt_bank_stake_co_loss_map key = scope:mnt_stk_mloc value = local_var:mnt_stk_bm_loss_all }
-					add_to_variable_map = { name = mnt_bank_stake_co_loss_pct_map key = scope:mnt_stk_mloc value = local_var:mnt_stk_bm_loss_pct }
-					add_to_variable_map = { name = mnt_bank_stake_co_loss_ongoing_map key = scope:mnt_stk_mloc value = local_var:mnt_stk_bm_ong }
-					add_to_variable_map = { name = mnt_bank_stake_co_loss_shock_map key = scope:mnt_stk_mloc value = local_var:mnt_stk_bm_shock }
-					add_to_variable_map = { name = mnt_bank_stake_co_run_loss_map key = scope:mnt_stk_mloc value = local_var:mnt_stk_bm_run }
-					add_to_variable_map = { name = mnt_bank_stake_co_net_map key = scope:mnt_stk_mloc value = local_var:mnt_stk_bm_net }
-
-					if = {
-						limit = { local_var:mnt_stk_bm_loss_all > 0.01 }
 						add_to_variable_list = { name = mnt_bank_stake_loss_markets target = scope:mnt_stk_mloc }
 						change_local_variable = { name = mnt_stk_b_loss_mkts add = 1 }
 					}
-
-					change_local_variable = { name = mnt_stk_b_tot_yield add = local_var:mnt_stk_bm_mo }
-					change_local_variable = { name = mnt_stk_b_tot_loss add = local_var:mnt_stk_bm_loss }
-					change_local_variable = { name = mnt_stk_b_ong_loss add = local_var:mnt_stk_bm_ong }
-					change_local_variable = { name = mnt_stk_b_slump_loss add = local_var:mnt_stk_bm_slump }
-					change_local_variable = { name = mnt_stk_b_run_loss add = local_var:mnt_stk_bm_run }
-					change_local_variable = { name = mnt_stk_b_cat_bkr add = { value = local_var:mnt_stk_bm_gold multiply = local_var:mnt_stk_m_r_bkr multiply = local_var:mnt_stk_ong_util_mult min = 0 } }
-					change_local_variable = { name = mnt_stk_b_cat_siege add = { value = local_var:mnt_stk_bm_gold multiply = local_var:mnt_stk_m_r_siege multiply = local_var:mnt_stk_ong_util_mult min = 0 } }
-					change_local_variable = { name = mnt_stk_b_cat_war add = { value = local_var:mnt_stk_bm_gold multiply = local_var:mnt_stk_m_r_war multiply = local_var:mnt_stk_ong_util_mult min = 0 } }
-					change_local_variable = { name = mnt_stk_b_cat_devast add = { value = local_var:mnt_stk_bm_gold multiply = local_var:mnt_stk_m_r_devast multiply = local_var:mnt_stk_ong_util_mult min = 0 } }
-					change_local_variable = { name = mnt_stk_b_cat_famine add = { value = local_var:mnt_stk_bm_gold multiply = local_var:mnt_stk_m_r_famine multiply = local_var:mnt_stk_ong_util_mult min = 0 } }
-					change_local_variable = { name = mnt_stk_b_cat_plague add = { value = local_var:mnt_stk_bm_gold multiply = local_var:mnt_stk_m_r_plague multiply = local_var:mnt_stk_ong_util_mult min = 0 } }
-					change_local_variable = { name = mnt_stk_b_cat_subprime add = { value = local_var:mnt_stk_bm_gold multiply = local_var:mnt_stk_m_r_subprime multiply = local_var:mnt_stk_ong_util_mult multiply = local_var:mnt_stk_lev_risk min = 0 } }
-					change_local_variable = {
-						name = mnt_stk_b_util_wsum
-						add = { value = local_var:mnt_stk_bm_gold multiply = local_var:mnt_stk_m_util }
-					}
-
-					if = {
-						limit = {
-							mnt_bank_ai_debug_enabled = yes
-							current_month = 4
-							local_var:mnt_stk_bm_gold >= 10
-						}
-						debug_log = "MNT-BankStake [GetCurrentYear] BANK-MARKET bank=[THIS.GetCountry.GetTag] mkt=[PREV.GetLocation.GetNameWithNoTooltip] branches=[SCOPE.GetLocalVariable('mnt_stk_bm_br').GetValue|0]/[SCOPE.GetLocalVariable('mnt_stk_b_tot_br').GetValue|0] share_pct=[SCOPE.GetLocalVariable('mnt_stk_bm_sh').GetValue|1] staked=[SCOPE.GetLocalVariable('mnt_stk_bm_gold').GetValue|1] rate_pct=[SCOPE.GetLocalVariable('mnt_stk_m_rate_pct').GetValue|2] util_pct=[SCOPE.GetLocalVariable('mnt_stk_m_util_pct').GetValue|1] credit=[SCOPE.GetLocalVariable('mnt_stk_bm_cred').GetValue|3] yield_mo=[SCOPE.GetLocalVariable('mnt_stk_bm_mo').GetValue|2] yield_yr=[SCOPE.GetLocalVariable('mnt_stk_bm_yr').GetValue|1] loss_mo=[SCOPE.GetLocalVariable('mnt_stk_bm_loss_all').GetValue|2]"
-					}
-					if = {
-						limit = {
-							mnt_bank_ai_debug_enabled = yes
-							local_var:mnt_stk_bm_loss >= 0.5
-						}
-						set_local_variable = { name = mnt_stk_dbg_lrpct value = { value = local_var:mnt_stk_loss_rate multiply = 100 } }
-						debug_log = "MNT-BankStake [GetCurrentYear] STAKE-LOSS bank=[THIS.GetCountry.GetTag] mkt=[PREV.GetLocation.GetNameWithNoTooltip] code=[SCOPE.GetLocalVariable('mnt_stk_loss_code').GetValue|0] rate_pct=[SCOPE.GetLocalVariable('mnt_stk_dbg_lrpct').GetValue|2] staked=[SCOPE.GetLocalVariable('mnt_stk_bm_gold').GetValue|1] loss=[SCOPE.GetLocalVariable('mnt_stk_bm_loss').GetValue|2]"
-					}
 				}
-				add_to_variable_map = { name = mnt_bank_stake_mkt_yield_map key = scope:mnt_stk_bank value = local_var:mnt_stk_bm_mo }
-				if = {
-					limit = { local_var:mnt_stk_bm_loss_all > 0.01 }
-					add_to_variable_map = { name = mnt_bank_stake_mkt_loss_map key = scope:mnt_stk_bank value = local_var:mnt_stk_bm_loss_all }
-				}
-			}
-			# Fold any remaining pending bank-run losses from markets the bank exited mid-month.
-			every_in_list = {
-				variable = mnt_bank_stake_pending_run_mkts
-				save_temporary_scope_as = mnt_stk_mloc
-				scope:mnt_stk_bank = {
-					if = {
-						limit = {
-							has_variable_map = mnt_bank_stake_pending_run_map
-							is_key_in_variable_map = { name = mnt_bank_stake_pending_run_map target = scope:mnt_stk_mloc }
-						}
-						set_local_variable = { name = mnt_stk_ex_run value = "variable_map(mnt_bank_stake_pending_run_map|scope:mnt_stk_mloc)" }
-						remove_from_variable_map = { name = mnt_bank_stake_pending_run_map key = scope:mnt_stk_mloc }
-						if = {
-							limit = { local_var:mnt_stk_ex_run > 0.01 }
-							add_to_variable_map = { name = mnt_bank_stake_co_loss_map key = scope:mnt_stk_mloc value = local_var:mnt_stk_ex_run }
-							add_to_variable_map = { name = mnt_bank_stake_co_loss_pct_map key = scope:mnt_stk_mloc value = 0 }
-							add_to_variable_map = { name = mnt_bank_stake_co_loss_ongoing_map key = scope:mnt_stk_mloc value = 0 }
-							add_to_variable_map = { name = mnt_bank_stake_co_loss_shock_map key = scope:mnt_stk_mloc value = local_var:mnt_stk_ex_run }
-							add_to_variable_map = { name = mnt_bank_stake_co_run_loss_map key = scope:mnt_stk_mloc value = local_var:mnt_stk_ex_run }
-							set_local_variable = { name = mnt_stk_ex_neg value = { value = local_var:mnt_stk_ex_run multiply = -1 } }
-							add_to_variable_map = { name = mnt_bank_stake_co_net_map key = scope:mnt_stk_mloc value = local_var:mnt_stk_ex_neg }
-							add_to_variable_list = { name = mnt_bank_stake_loss_markets target = scope:mnt_stk_mloc }
-							change_local_variable = { name = mnt_stk_b_loss_mkts add = 1 }
-							change_local_variable = { name = mnt_stk_b_run_loss add = local_var:mnt_stk_ex_run }
-							scope:mnt_stk_mloc = {
-								add_to_variable_map = { name = mnt_bank_stake_mkt_loss_map key = scope:mnt_stk_bank value = local_var:mnt_stk_ex_run }
-							}
-						}
-					}
-				}
-			}
-			clear_variable_list = mnt_bank_stake_pending_run_mkts
-			# Sort mnt_bank_stake_markets descending by monthly yield so top-earning markets appear first
-			# in Stocks -> Bank Detail, Economy -> Credit -> Loans Given, and Staking Yield tooltip.
-			clear_variable_list = mnt_bank_stake_markets_tmp
-			ordered_in_list = {
-				variable = mnt_bank_stake_markets
-				order_by = mnt_bank_stake_mkt_yield_sort_val
-				max = 200
-				check_range_bounds = no
-				save_temporary_scope_as = mnt_stk_sm
-				scope:mnt_stk_bank = {
-					add_to_variable_list = { name = mnt_bank_stake_markets_tmp target = scope:mnt_stk_sm }
-				}
-			}
-			clear_variable_list = mnt_bank_stake_markets
-			every_in_list = {
-				variable = mnt_bank_stake_markets_tmp
-				save_temporary_scope_as = mnt_stk_sm
-				scope:mnt_stk_bank = {
-					add_to_variable_list = { name = mnt_bank_stake_markets target = scope:mnt_stk_sm }
-				}
-			}
-			clear_variable_list = mnt_bank_stake_markets_tmp
-			# Sort mnt_bank_stake_loss_markets descending by crisis write-down gold.
-			if = {
-				limit = { local_var:mnt_stk_b_loss_mkts > 1 }
-				clear_variable_list = mnt_bank_stake_markets_tmp
-				ordered_in_list = {
-					variable = mnt_bank_stake_loss_markets
-					order_by = mnt_bank_stake_mkt_loss_sort_val
-					max = 200
-					check_range_bounds = no
-					save_temporary_scope_as = mnt_stk_sm
-					scope:mnt_stk_bank = {
-						add_to_variable_list = { name = mnt_bank_stake_markets_tmp target = scope:mnt_stk_sm }
-					}
-				}
-				clear_variable_list = mnt_bank_stake_loss_markets
-				every_in_list = {
-					variable = mnt_bank_stake_markets_tmp
-					save_temporary_scope_as = mnt_stk_sm
-					scope:mnt_stk_bank = {
-						add_to_variable_list = { name = mnt_bank_stake_loss_markets target = scope:mnt_stk_sm }
-					}
-				}
-				clear_variable_list = mnt_bank_stake_markets_tmp
 			}
 		}
 
@@ -4565,6 +3247,30 @@ mnt_bank_staking_monthly_update = {
 			}
 		}
 		clear_variable_list = mnt_bank_stake_pending_run_mkts
+		# Sort mnt_bank_stake_loss_markets descending by crisis write-down gold.
+		if = {
+			limit = { local_var:mnt_stk_b_loss_mkts > 1 }
+			clear_variable_list = mnt_bank_stake_markets_tmp
+			ordered_in_list = {
+				variable = mnt_bank_stake_loss_markets
+				order_by = mnt_bank_stake_mkt_loss_sort_val
+				max = 200
+				check_range_bounds = no
+				save_temporary_scope_as = mnt_stk_sm
+				scope:mnt_stk_bank = {
+					add_to_variable_list = { name = mnt_bank_stake_markets_tmp target = scope:mnt_stk_sm }
+				}
+			}
+			clear_variable_list = mnt_bank_stake_loss_markets
+			every_in_list = {
+				variable = mnt_bank_stake_markets_tmp
+				save_temporary_scope_as = mnt_stk_sm
+				scope:mnt_stk_bank = {
+					add_to_variable_list = { name = mnt_bank_stake_loss_markets target = scope:mnt_stk_sm }
+				}
+			}
+			clear_variable_list = mnt_bank_stake_markets_tmp
+		}
 
 		# Crisis write-downs are billed natively via engine `monthly_gold_expense` auto_modifier
 		# (`mnt_bank_staking_loss_auto` — visible in Economy -> Balance -> Expenses, Balance graph, and monthly_balance).
@@ -4940,15 +3646,15 @@ mnt_bank_staking_monthly_update = {
 
 		set_local_variable = { name = mnt_stk_post_ymo value = 0 }
 		if = { limit = { has_variable = mnt_bank_stake_monthly_income } set_local_variable = { name = mnt_stk_post_ymo value = var:mnt_bank_stake_monthly_income } }
-		change_local_variable = { name = mnt_stk_world_free_gold add = local_var:mnt_stk_g_aft }
-		change_local_variable = { name = mnt_stk_world_yield_mo add = local_var:mnt_stk_post_ymo }
-		change_local_variable = { name = mnt_stk_world_loss_mo add = local_var:mnt_stk_b_disp_loss }
+		change_global_variable = { name = mnt_bank_stake_dbg_world_free_gold add = local_var:mnt_stk_g_aft }
+		change_global_variable = { name = mnt_bank_stake_dbg_world_yield_mo add = local_var:mnt_stk_post_ymo }
+		change_global_variable = { name = mnt_bank_stake_dbg_world_loss_mo add = local_var:mnt_stk_b_disp_loss }
 		set_local_variable = { name = mnt_stk_dbg_lev value = 1.00 }
 		if = {
 			limit = { has_variable = mnt_bank_stake_leverage }
 			set_local_variable = { name = mnt_stk_dbg_lev value = var:mnt_bank_stake_leverage }
 		}
-		change_local_variable = { name = mnt_stk_world_lev_sum add = local_var:mnt_stk_dbg_lev }
+		change_global_variable = { name = mnt_bank_stake_dbg_world_lev_sum add = local_var:mnt_stk_dbg_lev }
 
 		if = {
 			limit = { mnt_bank_ai_debug_enabled = yes }
@@ -4968,20 +3674,1666 @@ mnt_bank_staking_monthly_update = {
 		}
 	}
 
+	# --- Pass 1: Allocate the bank's locked staked vault across its branch markets ---
+	# The bank takes its last stake out of each market first, so a market's totals hold only the latest stakes.
+	every_in_list = {
+		variable = mnt_bank_stake_markets
+		mnt_bank_staking_withdraw_from_market = yes
+	}
+
+	# Clear previous per-market maps on this bank in O(1) via clear_variable_map.
+	if = { limit = { has_variable_map = mnt_bank_stake_co_branches_map } clear_variable_map = mnt_bank_stake_co_branches_map }
+	if = { limit = { has_variable_map = mnt_bank_stake_co_share_map } clear_variable_map = mnt_bank_stake_co_share_map }
+	if = { limit = { has_variable_map = mnt_bank_stake_co_gold_map } clear_variable_map = mnt_bank_stake_co_gold_map }
+	if = { limit = { has_variable_map = mnt_bank_stake_co_credit_map } clear_variable_map = mnt_bank_stake_co_credit_map }
+	clear_variable_list = mnt_bank_stake_markets
+	# A bank that Pass 3 skipped (bankrupt, or no branches at its last stake) shows no staking results.
 	if = {
-		limit = { mnt_bank_ai_debug_enabled = yes }
-		set_local_variable = { name = mnt_stk_world_avg_lev value = 1.00 }
+		limit = {
+			OR = {
+				is_during_bankruptcy = yes
+				NOT = { has_variable = mnt_bank_stake_total_branches }
+				var:mnt_bank_stake_total_branches <= 0
+			}
+		}
+		set_variable = { name = mnt_bank_stake_monthly_income value = 0 }
+		set_variable = { name = mnt_bank_stake_yearly_income value = 0 }
+		set_variable = { name = mnt_bank_stake_monthly_loss value = 0 }
+		set_variable = { name = mnt_bank_stake_ongoing_loss value = 0 }
+		set_variable = { name = mnt_bank_stake_slump_loss value = 0 }
+		set_variable = { name = mnt_bank_stake_run_loss value = 0 }
+		set_variable = { name = mnt_bank_stake_shock_loss value = 0 }
+		set_variable = { name = mnt_bank_stake_loss_mkt_count value = 0 }
+		set_variable = { name = mnt_bank_stake_loss_cat_bkr value = 0 }
+		set_variable = { name = mnt_bank_stake_loss_cat_siege value = 0 }
+		set_variable = { name = mnt_bank_stake_loss_cat_war value = 0 }
+		set_variable = { name = mnt_bank_stake_loss_cat_devast value = 0 }
+		set_variable = { name = mnt_bank_stake_loss_cat_famine value = 0 }
+		set_variable = { name = mnt_bank_stake_loss_cat_plague value = 0 }
+		set_variable = { name = mnt_bank_stake_loss_cat_subprime value = 0 }
+		set_variable = { name = mnt_bank_stake_net_monthly value = 0 }
+		set_variable = { name = mnt_bank_stake_avg_rate_pct value = 0 }
+	}
+	# The markets add this month's results to these sums on their balanced pulses. Pass 3 reads them next month.
+	set_variable = { name = mnt_bank_stake_sum_yield value = 0 }
+	set_variable = { name = mnt_bank_stake_sum_loss value = 0 }
+	set_variable = { name = mnt_bank_stake_sum_ongoing value = 0 }
+	set_variable = { name = mnt_bank_stake_sum_slump value = 0 }
+	set_variable = { name = mnt_bank_stake_sum_run value = 0 }
+	set_variable = { name = mnt_bank_stake_sum_cat_bkr value = 0 }
+	set_variable = { name = mnt_bank_stake_sum_cat_siege value = 0 }
+	set_variable = { name = mnt_bank_stake_sum_cat_war value = 0 }
+	set_variable = { name = mnt_bank_stake_sum_cat_devast value = 0 }
+	set_variable = { name = mnt_bank_stake_sum_cat_famine value = 0 }
+	set_variable = { name = mnt_bank_stake_sum_cat_plague value = 0 }
+	set_variable = { name = mnt_bank_stake_sum_cat_subprime value = 0 }
+	set_variable = { name = mnt_bank_stake_sum_util_weight value = 0 }
+	set_variable = { name = mnt_bank_stake_total_branches value = 0 }
+	set_variable = { name = mnt_bank_stake_market_count value = 0 }
+	set_variable = { name = mnt_bank_stake_total_gold value = 0 }
+	set_variable = { name = mnt_bank_stake_total_credit value = 0 }
+
+	# Count bank branch levels (all 5 foreign bank tiers — excludes trade offices) grouped by market center,
+	# and accumulate tier-weighted branch strength (1.0 / 1.5 / 2.2 / 3.2 / 4.5) for EMA-damped vault allocation.
+	set_local_variable = { name = mnt_stk_tot_br value = 0 }
+	set_local_variable = { name = mnt_stk_mkt_cnt value = 0 }
+	if = { limit = { has_local_variable_map = mnt_stk_co_tw_map } clear_local_variable_map = mnt_stk_co_tw_map }
+	if = { limit = { has_local_variable_map = mnt_stk_co_wt_map } clear_local_variable_map = mnt_stk_co_wt_map }
+	every_owned_foreign_building = {
+		limit = {
+			building_level > 0
+			exists = location
+			exists = location.market
+			exists = location.market.location
+			building_type = { has_tag = mnt_foreign_bank_building }
+		}
+		set_local_variable = { name = mnt_stk_b_lvl value = building_level }
+		set_local_variable = { name = mnt_stk_b_tw value = 1.0 }
 		if = {
-			limit = { local_var:mnt_stk_world_banks > 0 }
+			limit = { building_type = building_type:mnt_clearing_bank }
+			set_local_variable = { name = mnt_stk_b_tw value = 4.5 }
+		}
+		else_if = {
+			limit = { building_type = building_type:mnt_joint_stock_bank }
+			set_local_variable = { name = mnt_stk_b_tw value = 3.2 }
+		}
+		else_if = {
+			limit = { building_type = building_type:mnt_public_exchange_bank }
+			set_local_variable = { name = mnt_stk_b_tw value = 2.2 }
+		}
+		else_if = {
+			limit = { building_type = building_type:mnt_deposit_bank }
+			set_local_variable = { name = mnt_stk_b_tw value = 1.5 }
+		}
+		set_local_variable = {
+			name = mnt_stk_b_tw_lvl
+			value = { value = local_var:mnt_stk_b_lvl multiply = local_var:mnt_stk_b_tw }
+		}
+		location.market.location = { save_temporary_scope_as = mnt_stk_mloc }
+		change_local_variable = { name = mnt_stk_tot_br add = local_var:mnt_stk_b_lvl }
+		set_local_variable = { name = mnt_stk_prev_tw value = 0 }
+		if = {
+			limit = {
+				has_local_variable_map = mnt_stk_co_tw_map
+				is_key_in_local_variable_map = { name = mnt_stk_co_tw_map target = scope:mnt_stk_mloc }
+			}
+			set_local_variable = { name = mnt_stk_prev_tw value = "local_variable_map(mnt_stk_co_tw_map|scope:mnt_stk_mloc)" }
+			remove_from_local_variable_map = { name = mnt_stk_co_tw_map key = scope:mnt_stk_mloc }
+		}
+		change_local_variable = { name = mnt_stk_prev_tw add = local_var:mnt_stk_b_tw_lvl }
+		add_to_local_variable_map = {
+			name = mnt_stk_co_tw_map
+			key = scope:mnt_stk_mloc
+			value = local_var:mnt_stk_prev_tw
+		}
+		scope:mnt_stk_bank = {
+			set_local_variable = { name = mnt_stk_prev_br value = 0 }
+			if = {
+				limit = {
+					has_variable_map = mnt_bank_stake_co_branches_map
+					is_key_in_variable_map = { name = mnt_bank_stake_co_branches_map target = scope:mnt_stk_mloc }
+				}
+				set_local_variable = { name = mnt_stk_prev_br value = "variable_map(mnt_bank_stake_co_branches_map|scope:mnt_stk_mloc)" }
+				remove_from_variable_map = { name = mnt_bank_stake_co_branches_map key = scope:mnt_stk_mloc }
+			}
+			change_local_variable = { name = mnt_stk_prev_br add = local_var:mnt_stk_b_lvl }
+			add_to_variable_map = {
+				name = mnt_bank_stake_co_branches_map
+				key = scope:mnt_stk_mloc
+				value = local_var:mnt_stk_prev_br
+			}
+			if = {
+				limit = {
+					NOT = {
+						is_target_in_variable_list = { name = mnt_bank_stake_markets target = scope:mnt_stk_mloc }
+					}
+				}
+				add_to_variable_list = { name = mnt_bank_stake_markets target = scope:mnt_stk_mloc }
+				change_local_variable = { name = mnt_stk_mkt_cnt add = 1 }
+			}
+		}
+	}
+
+	set_variable = { name = mnt_bank_stake_total_branches value = local_var:mnt_stk_tot_br }
+	set_variable = { name = mnt_bank_stake_market_count value = local_var:mnt_stk_mkt_cnt }
+
+	# First-time Option B vault initialization (also cleanly migrates pre-v2 saves).
+	if = {
+		limit = { NOT = { has_variable = mnt_bank_staked_capital } }
+		set_variable = { name = mnt_bank_staked_capital value = 0 }
+		if = {
+			limit = {
+				OR = {
+					NOT = { has_variable = mnt_bank_stake_ratio }
+					AND = {
+						is_human = no
+						NOT = { has_variable = mnt_bank_stake_manual_override }
+					}
+				}
+			}
+			set_variable = { name = mnt_bank_stake_ratio value = 0.75 }
+		}
+		if = {
+			limit = {
+				is_during_bankruptcy = no
+				local_var:mnt_stk_tot_br > 0
+				gold > 0
+				var:mnt_bank_stake_ratio > 0
+			}
+			set_local_variable = { name = mnt_stk_init_gbef value = gold }
 			set_local_variable = {
-				name = mnt_stk_world_avg_lev
+				name = mnt_stk_init_dep
 				value = {
-					value = local_var:mnt_stk_world_lev_sum
-					divide = local_var:mnt_stk_world_banks
+					value = gold
+					multiply = var:mnt_bank_stake_ratio
+					max = gold
+					min = 0
+				}
+			}
+			if = {
+				limit = { local_var:mnt_stk_init_dep > 0.01 }
+				add_gold = { value = local_var:mnt_stk_init_dep multiply = -1 }
+				set_variable = { name = mnt_bank_staked_capital value = local_var:mnt_stk_init_dep }
+				if = {
+					limit = { mnt_bank_ai_debug_enabled = yes }
+					set_local_variable = { name = mnt_stk_dbg_rpct value = { value = var:mnt_bank_stake_ratio multiply = 100 } }
+					debug_log = "MNT-BankStake [GetCurrentYear] VAULT-INIT bank=[THIS.GetCountry.GetTag] gold_before=[SCOPE.GetLocalVariable('mnt_stk_init_gbef').GetValue|1] deposited=[SCOPE.GetLocalVariable('mnt_stk_init_dep').GetValue|1] ratio_pct=[SCOPE.GetLocalVariable('mnt_stk_dbg_rpct').GetValue|0]"
 				}
 			}
 		}
-		debug_log = "MNT-BankStake [GetCurrentYear] TICK-DONE banks=[SCOPE.GetLocalVariable('mnt_stk_world_banks').GetValue|0] active_mkts=[SCOPE.GetLocalVariable('mnt_stk_world_mkts').GetValue|0] risk_mkts=[SCOPE.GetLocalVariable('mnt_stk_world_risk_mkts').GetValue|0] slumps=[SCOPE.GetLocalVariable('mnt_stk_world_slumps').GetValue|0] attr_mkts=[SCOPE.GetLocalVariable('mnt_stk_world_attr_mkts').GetValue|0] vref=[SCOPE.GetLocalVariable('mnt_stk_vref').GetValue|1] avg_lev=[SCOPE.GetLocalVariable('mnt_stk_world_avg_lev').GetValue|2] world_staked=[SCOPE.GetLocalVariable('mnt_stk_world_gold').GetValue|1] world_free_gold=[SCOPE.GetLocalVariable('mnt_stk_world_free_gold').GetValue|1] world_credit=[SCOPE.GetLocalVariable('mnt_stk_world_credit').GetValue|3] world_neg_dem=[SCOPE.GetLocalVariable('mnt_stk_world_neg_dem').GetValue|3] world_yield_mo=[SCOPE.GetLocalVariable('mnt_stk_world_yield_mo').GetValue|2] world_loss_mo=[SCOPE.GetLocalVariable('mnt_stk_world_loss_mo').GetValue|2]"
+	}
+	if = {
+		limit = { NOT = { has_variable = mnt_bank_stake_ratio } }
+		set_variable = { name = mnt_bank_stake_ratio value = 0.75 }
+	}
+	set_variable = {
+		name = mnt_bank_stake_ratio_pct
+		value = { value = var:mnt_bank_stake_ratio multiply = 100 }
+	}
+
+	# Handle bank bankruptcy Lent-Vault forfeiture (anti-laundering: 100% seized on bankruptcy, 0g returned to defaulter) or branchless vault return.
+	set_local_variable = { name = mnt_stk_deployable value = 0 }
+	if = {
+		limit = { is_during_bankruptcy = yes }
+		if = {
+			limit = { var:mnt_bank_staked_capital > 0 }
+			set_local_variable = { name = mnt_stk_fs_v value = var:mnt_bank_staked_capital }
+			set_local_variable = { name = mnt_stk_fs_loss value = local_var:mnt_stk_fs_v }
+			set_variable = { name = mnt_bank_staked_capital value = 0 }
+			set_variable = { name = mnt_bank_stake_monthly_loss value = 0 }
+			set_variable = { name = mnt_bank_stake_pending_run_loss value = 0 }
+			set_variable = { name = mnt_bank_stake_calm_months value = 0 }
+			change_global_variable = { name = mnt_bank_stake_dbg_world_loss_mo add = local_var:mnt_stk_fs_loss }
+			if = {
+				limit = { mnt_bank_ai_debug_enabled = yes }
+				debug_log = "MNT-BankStake [GetCurrentYear] VAULT-FIRESALE bank=[THIS.GetCountry.GetTag] vault=[SCOPE.GetLocalVariable('mnt_stk_fs_v').GetValue|1] loss=[SCOPE.GetLocalVariable('mnt_stk_fs_loss').GetValue|1] returned=0.0"
+			}
+		}
+		# Always drop stale per-market bank-run queues on bankruptcy so phantom losses cannot fire years later.
+		set_variable = { name = mnt_bank_stake_pending_run_loss value = 0 }
+		clear_variable_list = mnt_bank_stake_pending_run_mkts
+		if = {
+			limit = { has_variable_map = mnt_bank_stake_pending_run_map }
+			clear_variable_map = mnt_bank_stake_pending_run_map
+		}
+	}
+	else_if = {
+		limit = { local_var:mnt_stk_tot_br <= 0 }
+		if = {
+			limit = { var:mnt_bank_staked_capital > 0 }
+			set_local_variable = { name = mnt_stk_ret_v value = var:mnt_bank_staked_capital }
+			set_variable = { name = mnt_bank_staked_capital value = 0 }
+			add_gold = local_var:mnt_stk_ret_v
+			if = {
+				limit = { mnt_bank_ai_debug_enabled = yes }
+				debug_log = "MNT-BankStake [GetCurrentYear] VAULT-RETURN-NOBRANCH bank=[THIS.GetCountry.GetTag] returned=[SCOPE.GetLocalVariable('mnt_stk_ret_v').GetValue|1]"
+			}
+		}
+		set_variable = { name = mnt_bank_stake_pending_run_loss value = 0 }
+		clear_variable_list = mnt_bank_stake_pending_run_mkts
+		if = {
+			limit = { has_variable_map = mnt_bank_stake_pending_run_map }
+			clear_variable_map = mnt_bank_stake_pending_run_map
+		}
+	}
+	else_if = {
+		limit = { var:mnt_bank_staked_capital > 0 }
+		set_local_variable = { name = mnt_stk_deployable value = var:mnt_bank_staked_capital }
+	}
+
+	# Institutional Fractional-Reserve Leverage: purely advance-driven (conservative specie reserve -> modern clearing).
+	# (Base 0.70x -> Age 2 Banking 1.15x -> Age 3 Deposit 1.65x -> Age 4 Exchange 2.40x -> Age 5 Joint-Stock 3.40x -> Age 6 Clearing 4.60x).
+	# Compute unconditionally so UI/tooltips stay current even when a bank temporarily has 0 staked capital.
+	if = {
+		limit = { has_advance = clearing_house_advance }
+		set_variable = { name = mnt_bank_stake_leverage value = 4.60 }
+	}
+	else_if = {
+		limit = { has_advance = stock_exchange_advance }
+		set_variable = { name = mnt_bank_stake_leverage value = 3.40 }
+	}
+	else_if = {
+		limit = { has_advance = global_trade_advance }
+		set_variable = { name = mnt_bank_stake_leverage value = 2.40 }
+	}
+	else_if = {
+		limit = { has_advance = basic_financial_instruments }
+		set_variable = { name = mnt_bank_stake_leverage value = 1.65 }
+	}
+	else_if = {
+		limit = { has_advance = banking_advance }
+		set_variable = { name = mnt_bank_stake_leverage value = 1.15 }
+	}
+	else = {
+		set_variable = { name = mnt_bank_stake_leverage value = 0.70 }
+	}
+	# Bounded advance leverage bonus (e.g. Swiss Banking, Hansa Bank, Bookkeeping): max +0.60x, hard cap 5.20x.
+	if = {
+		limit = { modifier:mnt_bank_staking_leverage_bonus > 0 }
+		set_variable = {
+			name = mnt_bank_stake_leverage
+			value = {
+				value = var:mnt_bank_stake_leverage
+				add = { value = modifier:mnt_bank_staking_leverage_bonus min = 0 max = 0.60 }
+				max = 5.20
+			}
+		}
+	}
+
+	if = {
+		limit = {
+			local_var:mnt_stk_tot_br > 0
+			local_var:mnt_stk_deployable > 0
+		}
+		change_global_variable = { name = mnt_bank_stake_dbg_world_banks add = 1 }
+		set_local_variable = { name = mnt_stk_sum_share value = 0 }
+		set_local_variable = { name = mnt_stk_sum_gold value = 0 }
+		set_local_variable = { name = mnt_stk_sum_credit value = 0 }
+
+		# Compute risk-aware, demand/rate/utilization-driven allocation weight per branch market:
+		#   weight = min(tw_br, 6) * max(mkt_demand, 0.5) * (0.02 + u_ema^2) * (r_ema / 0.10) * max(0.20, 1 - prev_risk * 40)
+		# Shifts staked reserves smoothly out of flooded/high-default hubs into tighter, higher-rate markets.
+		set_local_variable = { name = mnt_stk_tot_wt value = 0 }
+		every_in_list = {
+			variable = mnt_bank_stake_markets
+			save_temporary_scope_as = mnt_stk_mloc
+			set_local_variable = { name = mnt_stk_m_uema value = 0.50 }
+			if = {
+				limit = { has_variable = mnt_bank_stake_mkt_util_ema }
+				set_local_variable = {
+					name = mnt_stk_m_uema
+					value = { value = var:mnt_bank_stake_mkt_util_ema min = 0 max = 1 }
+				}
+			}
+			set_local_variable = { name = mnt_stk_m_rema value = 0.10 }
+			if = {
+				limit = { has_variable = mnt_bank_stake_mkt_rate_ema }
+				set_local_variable = {
+					name = mnt_stk_m_rema
+					value = { value = var:mnt_bank_stake_mkt_rate_ema min = 0.01 max = 0.50 }
+				}
+			}
+			set_local_variable = { name = mnt_stk_m_dem_wt value = 0.50 }
+			if = {
+				limit = { has_variable = mnt_bank_stake_mkt_demand }
+				set_local_variable = {
+					name = mnt_stk_m_dem_wt
+					value = { value = var:mnt_bank_stake_mkt_demand min = 0.50 }
+				}
+			}
+			set_local_variable = { name = mnt_stk_m_rprev value = 0 }
+			if = {
+				limit = { has_variable = mnt_bank_stake_mkt_risk_rate }
+				set_local_variable = {
+					name = mnt_stk_m_rprev
+					value = { value = var:mnt_bank_stake_mkt_risk_rate min = 0 max = 0.15 }
+				}
+			}
+			set_local_variable = { name = mnt_stk_m_tw value = 1.0 }
+			if = {
+				limit = {
+					has_local_variable_map = mnt_stk_co_tw_map
+					is_key_in_local_variable_map = { name = mnt_stk_co_tw_map target = scope:mnt_stk_mloc }
+				}
+				set_local_variable = {
+					name = mnt_stk_m_tw
+					value = {
+						value = "local_variable_map(mnt_stk_co_tw_map|scope:mnt_stk_mloc)"
+						min = 0.50
+						max = 6.0
+					}
+				}
+			}
+			set_local_variable = {
+				name = mnt_stk_m_u2
+				value = {
+					value = local_var:mnt_stk_m_uema
+					multiply = local_var:mnt_stk_m_uema
+					add = 0.02
+				}
+			}
+			set_local_variable = {
+				name = mnt_stk_m_rfac
+				value = {
+					value = local_var:mnt_stk_m_rema
+					divide = 0.10
+					min = 0.10
+				}
+			}
+			set_local_variable = {
+				name = mnt_stk_m_rpen
+				value = {
+					value = 1
+					subtract = { value = local_var:mnt_stk_m_rprev multiply = 40 }
+					min = 0.20
+					max = 1
+				}
+			}
+			set_local_variable = {
+				name = mnt_stk_m_wt
+				value = {
+					value = local_var:mnt_stk_m_tw
+					multiply = local_var:mnt_stk_m_dem_wt
+					multiply = local_var:mnt_stk_m_u2
+					multiply = local_var:mnt_stk_m_rfac
+					multiply = local_var:mnt_stk_m_rpen
+					min = 0.01
+				}
+			}
+			add_to_local_variable_map = {
+				name = mnt_stk_co_wt_map
+				key = scope:mnt_stk_mloc
+				value = local_var:mnt_stk_m_wt
+			}
+			change_local_variable = { name = mnt_stk_tot_wt add = local_var:mnt_stk_m_wt }
+		}
+
+		every_in_list = {
+			variable = mnt_bank_stake_markets
+			save_temporary_scope_as = mnt_stk_mloc
+			scope:mnt_stk_bank = {
+				set_local_variable = { name = mnt_stk_m_br value = "variable_map(mnt_bank_stake_co_branches_map|scope:mnt_stk_mloc)" }
+				set_local_variable = { name = mnt_stk_m_wt_use value = "local_variable_map(mnt_stk_co_wt_map|scope:mnt_stk_mloc)" }
+				set_local_variable = {
+					name = mnt_stk_m_share
+					value = {
+						value = local_var:mnt_stk_m_wt_use
+						divide = { value = local_var:mnt_stk_tot_wt min = 0.001 }
+					}
+				}
+				set_local_variable = {
+					name = mnt_stk_m_share_pct
+					value = { value = local_var:mnt_stk_m_share multiply = 100 }
+				}
+				set_local_variable = {
+					name = mnt_stk_m_gold
+					value = {
+						value = local_var:mnt_stk_deployable
+						multiply = local_var:mnt_stk_m_share
+						min = 0
+					}
+				}
+				# Era-scaled uncapped Credit supply with institutional fractional-reserve leverage:
+				#   credit = staked_gold * leverage / (1,800 + 0.25 * V_ref)
+				set_local_variable = {
+					name = mnt_stk_m_credit
+					value = {
+						value = local_var:mnt_stk_m_gold
+						multiply = 0.0001
+						multiply = global_var:mnt_bank_stake_world_val_scale
+						multiply = var:mnt_bank_stake_leverage
+						min = 0
+					}
+				}
+				add_to_variable_map = { name = mnt_bank_stake_co_share_map key = scope:mnt_stk_mloc value = local_var:mnt_stk_m_share_pct }
+				add_to_variable_map = { name = mnt_bank_stake_co_gold_map key = scope:mnt_stk_mloc value = local_var:mnt_stk_m_gold }
+				add_to_variable_map = { name = mnt_bank_stake_co_credit_map key = scope:mnt_stk_mloc value = local_var:mnt_stk_m_credit }
+
+				change_local_variable = { name = mnt_stk_sum_share add = local_var:mnt_stk_m_share_pct }
+				change_local_variable = { name = mnt_stk_sum_gold add = local_var:mnt_stk_m_gold }
+				change_local_variable = { name = mnt_stk_sum_credit add = local_var:mnt_stk_m_credit }
+			}
+			# A market that never had a stake starts its totals at zero.
+			if = {
+				limit = { NOT = { has_variable = mnt_bank_stake_mkt_bank_count } }
+				set_variable = { name = mnt_bank_stake_mkt_total_gold value = 0 }
+				set_variable = { name = mnt_bank_stake_mkt_total_credit value = 0 }
+				set_variable = { name = mnt_bank_stake_mkt_total_branches value = 0 }
+				set_variable = { name = mnt_bank_stake_mkt_bank_count value = 0 }
+			}
+			# Register bank's stake on the market center location for market tooltips, Pass 2, & bank-run hooks.
+			add_to_variable_list = { name = mnt_bank_stake_banks target = scope:mnt_stk_bank }
+			add_to_variable_map = { name = mnt_bank_stake_mkt_branches_map key = scope:mnt_stk_bank value = local_var:mnt_stk_m_br }
+			add_to_variable_map = { name = mnt_bank_stake_mkt_gold_map key = scope:mnt_stk_bank value = local_var:mnt_stk_m_gold }
+			add_to_variable_map = { name = mnt_bank_stake_mkt_credit_map key = scope:mnt_stk_bank value = local_var:mnt_stk_m_credit }
+			change_variable = { name = mnt_bank_stake_mkt_total_branches add = local_var:mnt_stk_m_br }
+			change_variable = { name = mnt_bank_stake_mkt_total_gold add = local_var:mnt_stk_m_gold }
+			change_variable = { name = mnt_bank_stake_mkt_total_credit add = local_var:mnt_stk_m_credit }
+			change_variable = { name = mnt_bank_stake_mkt_bank_count add = 1 }
+		}
+
+		set_variable = { name = mnt_bank_stake_total_gold value = local_var:mnt_stk_sum_gold }
+		set_variable = { name = mnt_bank_stake_total_credit value = local_var:mnt_stk_sum_credit }
+		change_global_variable = { name = mnt_bank_stake_dbg_world_gold add = local_var:mnt_stk_sum_gold }
+		change_global_variable = { name = mnt_bank_stake_dbg_world_credit add = local_var:mnt_stk_sum_credit }
+
+		# Allocation invariant check: shares must sum to ~100% and allocated gold must match vault.
+		if = {
+			limit = {
+				OR = {
+					local_var:mnt_stk_sum_share < 99.5
+					local_var:mnt_stk_sum_share > 100.5
+					local_var:mnt_stk_sum_gold > { value = local_var:mnt_stk_deployable add = 0.5 }
+				}
+			}
+			debug_log = "MNT-BankStake [GetCurrentYear] INVARIANT-ERROR type=alloc bank=[THIS.GetCountry.GetTag] share_sum=[SCOPE.GetLocalVariable('mnt_stk_sum_share').GetValue|2] staked=[SCOPE.GetLocalVariable('mnt_stk_sum_gold').GetValue|1] deployable=[SCOPE.GetLocalVariable('mnt_stk_deployable').GetValue|1]"
+		}
+	}
+	else_if = {
+		limit = { mnt_bank_ai_debug_enabled = yes }
+		set_local_variable = { name = mnt_stk_dbg_g value = gold }
+		debug_log = "MNT-BankStake [GetCurrentYear] BANK-SKIP bank=[THIS.GetCountry.GetTag] gold=[SCOPE.GetLocalVariable('mnt_stk_dbg_g').GetValue|1] branches=[SCOPE.GetLocalVariable('mnt_stk_tot_br').GetValue|0] vault=[SCOPE.GetLocalVariable('mnt_stk_deployable').GetValue|1]"
+	}
+	if = { limit = { has_local_variable_map = mnt_stk_co_tw_map } clear_local_variable_map = mnt_stk_co_tw_map }
+	if = { limit = { has_local_variable_map = mnt_stk_co_wt_map } clear_local_variable_map = mnt_stk_co_wt_map }
+	if = {
+		limit = { local_var:mnt_stk_mkt_cnt > 1 }
+		# Sort mnt_bank_stake_markets descending by monthly yield so top-earning markets appear first
+		# in Stocks -> Bank Detail, Economy -> Credit -> Loans Given, and Staking Yield tooltip.
+		clear_variable_list = mnt_bank_stake_markets_tmp
+		ordered_in_list = {
+			variable = mnt_bank_stake_markets
+			order_by = mnt_bank_stake_mkt_yield_sort_val
+			max = 200
+			check_range_bounds = no
+			save_temporary_scope_as = mnt_stk_sm
+			scope:mnt_stk_bank = {
+				add_to_variable_list = { name = mnt_bank_stake_markets_tmp target = scope:mnt_stk_sm }
+			}
+		}
+		clear_variable_list = mnt_bank_stake_markets
+		every_in_list = {
+			variable = mnt_bank_stake_markets_tmp
+			save_temporary_scope_as = mnt_stk_sm
+			scope:mnt_stk_bank = {
+				add_to_variable_list = { name = mnt_bank_stake_markets target = scope:mnt_stk_sm }
+			}
+		}
+		clear_variable_list = mnt_bank_stake_markets_tmp
+	}
+}
+
+mnt_bank_staking_withdraw_from_market = {
+	# Location scope, a market center. Takes the stake of scope:mnt_stk_bank out of the market's totals.
+	if = {
+		limit = { is_target_in_variable_list = { name = mnt_bank_stake_banks target = scope:mnt_stk_bank } }
+		remove_list_variable = { name = mnt_bank_stake_banks target = scope:mnt_stk_bank }
+		change_variable = { name = mnt_bank_stake_mkt_bank_count subtract = 1 }
+		if = {
+			limit = {
+				has_variable_map = mnt_bank_stake_mkt_gold_map
+				is_key_in_variable_map = { name = mnt_bank_stake_mkt_gold_map target = scope:mnt_stk_bank }
+			}
+			set_local_variable = { name = mnt_stk_w_amount value = "variable_map(mnt_bank_stake_mkt_gold_map|scope:mnt_stk_bank)" }
+			change_variable = { name = mnt_bank_stake_mkt_total_gold subtract = local_var:mnt_stk_w_amount }
+			remove_from_variable_map = { name = mnt_bank_stake_mkt_gold_map key = scope:mnt_stk_bank }
+		}
+		if = {
+			limit = {
+				has_variable_map = mnt_bank_stake_mkt_credit_map
+				is_key_in_variable_map = { name = mnt_bank_stake_mkt_credit_map target = scope:mnt_stk_bank }
+			}
+			set_local_variable = { name = mnt_stk_w_amount value = "variable_map(mnt_bank_stake_mkt_credit_map|scope:mnt_stk_bank)" }
+			change_variable = { name = mnt_bank_stake_mkt_total_credit subtract = local_var:mnt_stk_w_amount }
+			remove_from_variable_map = { name = mnt_bank_stake_mkt_credit_map key = scope:mnt_stk_bank }
+		}
+		if = {
+			limit = {
+				has_variable_map = mnt_bank_stake_mkt_branches_map
+				is_key_in_variable_map = { name = mnt_bank_stake_mkt_branches_map target = scope:mnt_stk_bank }
+			}
+			set_local_variable = { name = mnt_stk_w_amount value = "variable_map(mnt_bank_stake_mkt_branches_map|scope:mnt_stk_bank)" }
+			change_variable = { name = mnt_bank_stake_mkt_total_branches subtract = local_var:mnt_stk_w_amount }
+			remove_from_variable_map = { name = mnt_bank_stake_mkt_branches_map key = scope:mnt_stk_bank }
+		}
+		# The last bank out leaves exact zeros, so rounding cannot leave a stake behind.
+		if = {
+			limit = { var:mnt_bank_stake_mkt_bank_count <= 0 }
+			set_variable = { name = mnt_bank_stake_mkt_bank_count value = 0 }
+			set_variable = { name = mnt_bank_stake_mkt_total_gold value = 0 }
+			set_variable = { name = mnt_bank_stake_mkt_total_credit value = 0 }
+			set_variable = { name = mnt_bank_stake_mkt_total_branches value = 0 }
+		}
+	}
+}
+
+# Market scope, from the market's balanced pulse (mnt_credit_monthly_market_pulse), after the loan demand. The
+# market reads its credit demand, injects the banks' latest stakes, prices the stakes and adds each bank's results
+# to the bank's sums for Pass 3.
+mnt_bank_staking_market_step = {
+	# The bank AI reads this when it picks branch locations (mnt_bank_ai_branch_cycle). It is read before Pass 2
+	# writes this month's negative demand, because the market's demand still holds last month's.
+	set_local_variable = { name = mnt_stk_m_deficit value = mnt_bank_market_credit_deficit }
+	location = { set_variable = { name = mnt_bank_market_credit_deficit_cached value = local_var:mnt_stk_m_deficit } }
+
+	# --- Pass 0: Read the market's credit demand and supply, tick cooldowns, recover raw demand, update EMA ---
+	set_local_variable = { name = mnt_stk_m_native value = "goods_supply_in_market(goods:credit)" }
+	set_local_variable = { name = mnt_stk_m_dem_net value = "goods_demand_in_market(goods:credit)" }
+	set_local_variable = { name = mnt_stk_m_prev_neg value = 0 }
+	if = {
+		limit = {
+			OR = {
+				has_temporary_demand = demand:mnt_bank_liquidity_supply1
+				has_temporary_demand = demand:mnt_bank_liquidity_supply2
+			}
+			location = {
+				has_variable = mnt_bank_stake_mkt_neg_dem
+				var:mnt_bank_stake_mkt_neg_dem > 0
+			}
+		}
+		set_local_variable = { name = mnt_stk_m_prev_neg value = location.var:mnt_bank_stake_mkt_neg_dem }
+	}
+	# Recover raw pre-offset Credit demand so quotes, utilization, and new negative-demand cap stay exact.
+	set_local_variable = {
+		name = mnt_stk_m_demand
+		value = {
+			value = local_var:mnt_stk_m_dem_net
+			add = local_var:mnt_stk_m_prev_neg
+			min = 0
+		}
+	}
+	set_local_variable = { name = mnt_stk_m_val value = { value = total_goods_value_traded min = 0 } }
+	# Pass 1 set the world value scale on the dispatch day.
+	set_local_variable = { name = mnt_stk_m_vscale value = global_var:mnt_bank_stake_world_val_scale }
+	# Baseline Market Attraction bonus from native Credit surplus (recomputed with staked supply in Pass 2 for staked markets).
+	set_local_variable = {
+		name = mnt_stk_m_surplus
+		value = {
+			value = local_var:mnt_stk_m_native
+			divide = { value = local_var:mnt_stk_m_demand min = 0.1 }
+		}
+	}
+	set_local_variable = { name = mnt_stk_m_attr value = 0 }
+	if = {
+		limit = { local_var:mnt_stk_m_surplus > 1 }
+		set_local_variable = {
+			name = mnt_stk_m_attr
+			value = {
+				value = local_var:mnt_stk_m_surplus
+				subtract = 1
+				divide = { value = local_var:mnt_stk_m_surplus add = 2 }
+				multiply = 0.15
+				min = 0
+				max = 0.15
+			}
+		}
+	}
+	set_local_variable = { name = mnt_stk_m_attr_pct value = { value = local_var:mnt_stk_m_attr multiply = 100 } }
+	# The next bank step averages the traded values of all markets into V_ref.
+	if = {
+		limit = { local_var:mnt_stk_m_val > 0 }
+		change_global_variable = { name = mnt_bank_stake_world_val_sum add = local_var:mnt_stk_m_val }
+		change_global_variable = { name = mnt_bank_stake_world_val_cnt add = 1 }
+	}
+	location = {
+		save_temporary_scope_as = mnt_stk_clr_loc
+		# Tick down hub crisis cooldowns (economic slump 36m, sovereign bank-run 12m).
+		if = {
+			limit = {
+				has_variable = mnt_bank_stake_mkt_slump_cd
+				var:mnt_bank_stake_mkt_slump_cd > 0
+			}
+			change_variable = { name = mnt_bank_stake_mkt_slump_cd subtract = 1 }
+		}
+		if = {
+			limit = {
+				has_variable = mnt_bank_stake_mkt_run_cd
+				var:mnt_bank_stake_mkt_run_cd > 0
+			}
+			change_variable = { name = mnt_bank_stake_mkt_run_cd subtract = 1 }
+		}
+		# Snapshot pre-update EMA so Pass 2 compares current trade volume against prior trailing EMA.
+		if = {
+			limit = { NOT = { has_variable = mnt_bank_stake_mkt_val_ema } }
+			set_variable = { name = mnt_bank_stake_mkt_val_ema value = local_var:mnt_stk_m_val }
+			set_variable = { name = mnt_bank_stake_mkt_val_ema_prev value = local_var:mnt_stk_m_val }
+		}
+		else = {
+			set_variable = { name = mnt_bank_stake_mkt_val_ema_prev value = var:mnt_bank_stake_mkt_val_ema }
+			set_variable = {
+				name = mnt_bank_stake_mkt_val_ema
+				value = {
+					value = var:mnt_bank_stake_mkt_val_ema
+					multiply = 0.95
+					add = { value = local_var:mnt_stk_m_val multiply = 0.05 }
+					min = 0
+				}
+			}
+		}
+
+		# Seed utilization EMA once (from prior saved util if present, else native demand/supply) so Pass 1
+		# weights markets smoothly without oscillation on first tick or save reload.
+		if = {
+			limit = { NOT = { has_variable = mnt_bank_stake_mkt_util_ema } }
+			if = {
+				limit = { has_variable = mnt_bank_stake_mkt_util }
+				set_variable = {
+					name = mnt_bank_stake_mkt_util_ema
+					value = { value = var:mnt_bank_stake_mkt_util min = 0 max = 1 }
+				}
+			}
+			else = {
+				set_variable = {
+					name = mnt_bank_stake_mkt_util_ema
+					value = {
+						value = local_var:mnt_stk_m_demand
+						divide = { value = local_var:mnt_stk_m_native min = 0.01 }
+						min = 0
+						max = 1
+					}
+				}
+			}
+		}
+
+		# Seed interest-rate EMA once (from prior saved rate if present, else 0.10 base) for Pass 1 multi-market allocation.
+		if = {
+			limit = { NOT = { has_variable = mnt_bank_stake_mkt_rate_ema } }
+			if = {
+				limit = { has_variable = mnt_bank_stake_mkt_rate }
+				set_variable = {
+					name = mnt_bank_stake_mkt_rate_ema
+					value = { value = var:mnt_bank_stake_mkt_rate min = 0.01 max = 0.50 }
+				}
+			}
+			else = {
+				set_variable = { name = mnt_bank_stake_mkt_rate_ema value = 0.10 }
+			}
+		}
+
+		set_variable = { name = mnt_bank_stake_mkt_native_supply value = local_var:mnt_stk_m_native }
+		set_variable = { name = mnt_bank_stake_mkt_eff_supply value = local_var:mnt_stk_m_native }
+		set_variable = { name = mnt_bank_stake_mkt_demand value = local_var:mnt_stk_m_demand }
+		set_variable = { name = mnt_bank_stake_mkt_dem_net_prev value = local_var:mnt_stk_m_dem_net }
+		set_variable = { name = mnt_bank_stake_mkt_prev_neg value = local_var:mnt_stk_m_prev_neg }
+		set_variable = { name = mnt_bank_stake_mkt_sup_after value = local_var:mnt_stk_m_native }
+		set_variable = { name = mnt_bank_stake_mkt_value value = local_var:mnt_stk_m_val }
+		set_variable = { name = mnt_bank_stake_mkt_vref value = global_var:mnt_bank_stake_world_vref }
+		set_variable = { name = mnt_bank_stake_mkt_val_scale value = local_var:mnt_stk_m_vscale }
+
+		# A bank sets the bank count on the center of the market its branches belong to when it stakes there. A center
+		# without it has never had a stake, so the market skips the bank checks below.
+		set_local_variable = { name = mnt_stk_m_bank_market value = 0 }
+		if = {
+			limit = { has_variable = mnt_bank_stake_mkt_bank_count }
+			set_local_variable = { name = mnt_stk_m_bank_market value = 1 }
+		}
+	}
+	# The liquidity demand stays on the market when its center moves. The new center has no bank count yet, so the
+	# demand itself opens the checks and Pass 2b removes it.
+	if = {
+		limit = {
+			local_var:mnt_stk_m_bank_market = 0
+			OR = {
+				has_temporary_demand = demand:mnt_bank_liquidity_supply1
+				has_temporary_demand = demand:mnt_bank_liquidity_supply2
+			}
+		}
+		set_local_variable = { name = mnt_stk_m_bank_market value = 1 }
+	}
+
+	# A bank that no longer exists or lost its banking reform never stakes again, so the market takes its stake out.
+	if = {
+		limit = { local_var:mnt_stk_m_bank_market = 1 }
+		location = {
+			save_temporary_scope_as = mnt_stk_wloc
+			every_in_list = {
+				variable = mnt_bank_stake_banks
+				limit = {
+					OR = {
+						NOT = { country_exists = this }
+						NOT = { has_reform = government_reform:banking_country }
+					}
+				}
+				add_to_local_variable_list = { name = mnt_stk_gone_banks target = this }
+			}
+		}
+		if = {
+			limit = { has_local_variable_list = mnt_stk_gone_banks }
+			every_in_local_list = {
+				variable = mnt_stk_gone_banks
+				save_temporary_scope_as = mnt_stk_bank
+				scope:mnt_stk_wloc = { mnt_bank_staking_withdraw_from_market = yes }
+			}
+			clear_local_variable_list = mnt_stk_gone_banks
+		}
+		# The market rebuilds its totals from each bank's entry in its maps. The banks already keep the totals right
+		# as they stake and withdraw, so today this changes nothing. It protects saved games: if a later change lets
+		# the entries and the totals disagree, the market corrects its totals here instead of carrying the error.
+		scope:mnt_stk_wloc = {
+			set_local_variable = { name = mnt_stk_t_count value = 0 }
+			set_local_variable = { name = mnt_stk_t_gold value = 0 }
+			set_local_variable = { name = mnt_stk_t_credit value = 0 }
+			set_local_variable = { name = mnt_stk_t_branches value = 0 }
+			every_in_list = {
+				variable = mnt_bank_stake_banks
+				save_temporary_scope_as = mnt_stk_tb
+				change_local_variable = { name = mnt_stk_t_count add = 1 }
+				scope:mnt_stk_wloc = {
+					if = {
+						limit = {
+							has_variable_map = mnt_bank_stake_mkt_gold_map
+							is_key_in_variable_map = { name = mnt_bank_stake_mkt_gold_map target = scope:mnt_stk_tb }
+						}
+						set_local_variable = { name = mnt_stk_w_amount value = "variable_map(mnt_bank_stake_mkt_gold_map|scope:mnt_stk_tb)" }
+						change_local_variable = { name = mnt_stk_t_gold add = local_var:mnt_stk_w_amount }
+					}
+					if = {
+						limit = {
+							has_variable_map = mnt_bank_stake_mkt_credit_map
+							is_key_in_variable_map = { name = mnt_bank_stake_mkt_credit_map target = scope:mnt_stk_tb }
+						}
+						set_local_variable = { name = mnt_stk_w_amount value = "variable_map(mnt_bank_stake_mkt_credit_map|scope:mnt_stk_tb)" }
+						change_local_variable = { name = mnt_stk_t_credit add = local_var:mnt_stk_w_amount }
+					}
+					if = {
+						limit = {
+							has_variable_map = mnt_bank_stake_mkt_branches_map
+							is_key_in_variable_map = { name = mnt_bank_stake_mkt_branches_map target = scope:mnt_stk_tb }
+						}
+						set_local_variable = { name = mnt_stk_w_amount value = "variable_map(mnt_bank_stake_mkt_branches_map|scope:mnt_stk_tb)" }
+						change_local_variable = { name = mnt_stk_t_branches add = local_var:mnt_stk_w_amount }
+					}
+				}
+			}
+			set_variable = { name = mnt_bank_stake_mkt_bank_count value = local_var:mnt_stk_t_count }
+			set_variable = { name = mnt_bank_stake_mkt_total_gold value = local_var:mnt_stk_t_gold }
+			set_variable = { name = mnt_bank_stake_mkt_total_credit value = local_var:mnt_stk_t_credit }
+			set_variable = { name = mnt_bank_stake_mkt_total_branches value = local_var:mnt_stk_t_branches }
+		}
+	}
+
+	# The market is staked while any bank's latest stake here holds credit.
+	if = {
+		limit = {
+			local_var:mnt_stk_m_bank_market = 1
+			location = {
+				has_variable = mnt_bank_stake_mkt_total_credit
+				var:mnt_bank_stake_mkt_total_credit > 0
+			}
+		}
+		location = {
+			set_variable = { name = mnt_bank_stake_mkt_staked value = 1 }
+			if = { limit = { has_variable_map = mnt_bank_stake_mkt_share_map } clear_variable_map = mnt_bank_stake_mkt_share_map }
+			if = { limit = { has_variable_map = mnt_bank_stake_mkt_yield_map } clear_variable_map = mnt_bank_stake_mkt_yield_map }
+			if = { limit = { has_variable_map = mnt_bank_stake_mkt_loss_map } clear_variable_map = mnt_bank_stake_mkt_loss_map }
+		}
+		# --- Pass 2: Inject staked Credit liquidity (stockpile + negative temporary demand), compute r_M, util_M, & crisis risk ---
+		change_global_variable = { name = mnt_bank_stake_dbg_mkts add = 1 }
+		location = { save_temporary_scope_as = mnt_stk_mloc }
+		set_local_variable = { name = mnt_stk_m_native value = scope:mnt_stk_mloc.var:mnt_bank_stake_mkt_native_supply }
+		set_local_variable = { name = mnt_stk_m_demand value = scope:mnt_stk_mloc.var:mnt_bank_stake_mkt_demand }
+		set_local_variable = { name = mnt_stk_m_dem_bef value = scope:mnt_stk_mloc.var:mnt_bank_stake_mkt_dem_net_prev }
+		set_local_variable = { name = mnt_stk_m_scred value = scope:mnt_stk_mloc.var:mnt_bank_stake_mkt_total_credit }
+		set_local_variable = { name = mnt_stk_m_sgold value = scope:mnt_stk_mloc.var:mnt_bank_stake_mkt_total_gold }
+		set_local_variable = { name = mnt_stk_m_stock_before value = "stockpile_in_market(goods:credit)" }
+		set_local_variable = { name = mnt_stk_m_price value = "market_price(goods:credit)" }
+
+		# (a) Stockpile-tapered Credit injection: full staked Credit in deficit markets (stock=0), tapers to 0 at 2x monthly stake.
+		set_local_variable = {
+			name = mnt_stk_m_inject
+			value = {
+				value = local_var:mnt_stk_m_scred
+				subtract = { value = local_var:mnt_stk_m_stock_before multiply = 0.50 }
+				min = 0
+			}
+		}
+		if = {
+			limit = { local_var:mnt_stk_m_inject > 0.001 }
+			add_goods_supply = {
+				goods = goods:credit
+				amount = local_var:mnt_stk_m_inject
+			}
+		}
+		set_local_variable = { name = mnt_stk_m_stock_after value = "stockpile_in_market(goods:credit)" }
+		set_local_variable = { name = mnt_stk_m_sup_aft value = "goods_supply_in_market(goods:credit)" }
+		scope:mnt_stk_mloc = {
+			set_variable = { name = mnt_bank_stake_mkt_sup_after value = local_var:mnt_stk_m_sup_aft }
+		}
+
+		# (b) Alternating negative temporary demand (`credit = -1`) cancels part of the Credit demand. The price falls
+		# below base only where the market's own Credit supply is higher than the demand that remains.
+		# Capped at 0.90 * raw_demand so net demand stays strictly positive (> 0).
+		set_local_variable = { name = mnt_stk_m_prev_neg value = 0 }
+		if = {
+			limit = {
+				scope:mnt_stk_mloc = { has_variable = mnt_bank_stake_mkt_neg_dem }
+			}
+			set_local_variable = { name = mnt_stk_m_prev_neg value = scope:mnt_stk_mloc.var:mnt_bank_stake_mkt_neg_dem }
+		}
+		set_local_variable = {
+			name = mnt_stk_m_neg_dem
+			value = {
+				value = local_var:mnt_stk_m_scred
+				max = { value = local_var:mnt_stk_m_demand multiply = 0.90 min = 0 }
+				min = 0
+			}
+		}
+		set_local_variable = {
+			name = mnt_stk_m_neg_diff
+			value = {
+				value = local_var:mnt_stk_m_neg_dem
+				subtract = local_var:mnt_stk_m_prev_neg
+			}
+		}
+		set_local_variable = { name = mnt_stk_m_neg_slot value = 0 }
+		set_local_variable = { name = mnt_stk_m_neg_swap value = 0 }
+		if = {
+			limit = {
+				OR = {
+					local_var:mnt_stk_m_neg_diff > 0.005
+					local_var:mnt_stk_m_neg_diff < -0.005
+					AND = {
+						local_var:mnt_stk_m_neg_dem > 0.001
+						NOT = { has_temporary_demand = demand:mnt_bank_liquidity_supply1 }
+						NOT = { has_temporary_demand = demand:mnt_bank_liquidity_supply2 }
+					}
+					AND = {
+						local_var:mnt_stk_m_neg_dem <= 0.001
+						OR = {
+							has_temporary_demand = demand:mnt_bank_liquidity_supply1
+							has_temporary_demand = demand:mnt_bank_liquidity_supply2
+						}
+					}
+				}
+			}
+			set_local_variable = { name = mnt_stk_m_neg_swap value = 1 }
+			if = {
+				limit = { local_var:mnt_stk_m_neg_dem <= 0.001 }
+				remove_temporary_demand = demand:mnt_bank_liquidity_supply1
+				remove_temporary_demand = demand:mnt_bank_liquidity_supply2
+				scope:mnt_stk_mloc = { set_variable = { name = mnt_bank_stake_mkt_neg_dem value = 0 } }
+			}
+			else_if = {
+				limit = { has_temporary_demand = demand:mnt_bank_liquidity_supply1 }
+				scope:mnt_stk_mloc = { set_variable = { name = mnt_bank_stake_mkt_neg_dem value = local_var:mnt_stk_m_neg_dem } }
+				remove_temporary_demand = demand:mnt_bank_liquidity_supply1
+				add_temporary_demand = {
+					type = demand:mnt_bank_liquidity_supply2
+					months = -1
+					scale = { value = "location.var:mnt_bank_stake_mkt_neg_dem" }
+				}
+				set_local_variable = { name = mnt_stk_m_neg_slot value = 2 }
+			}
+			else = {
+				scope:mnt_stk_mloc = { set_variable = { name = mnt_bank_stake_mkt_neg_dem value = local_var:mnt_stk_m_neg_dem } }
+				remove_temporary_demand = demand:mnt_bank_liquidity_supply2
+				add_temporary_demand = {
+					type = demand:mnt_bank_liquidity_supply1
+					months = -1
+					scale = { value = "location.var:mnt_bank_stake_mkt_neg_dem" }
+				}
+				set_local_variable = { name = mnt_stk_m_neg_slot value = 1 }
+			}
+		}
+		else_if = {
+			limit = { has_temporary_demand = demand:mnt_bank_liquidity_supply1 }
+			set_local_variable = { name = mnt_stk_m_neg_slot value = 1 }
+		}
+		else_if = {
+			limit = { has_temporary_demand = demand:mnt_bank_liquidity_supply2 }
+			set_local_variable = { name = mnt_stk_m_neg_slot value = 2 }
+		}
+		change_global_variable = { name = mnt_bank_stake_dbg_neg_dem add = local_var:mnt_stk_m_neg_dem }
+		set_local_variable = { name = mnt_stk_m_dem_aft value = "goods_demand_in_market(goods:credit)" }
+
+		# Effective total Credit supply = native building supply + bank staked liquidity.
+		set_local_variable = {
+			name = mnt_stk_m_eff_sup
+			value = {
+				value = local_var:mnt_stk_m_native
+				add = local_var:mnt_stk_m_scred
+				min = 0.001
+			}
+		}
+		# Exact MnT_credit interest formula (base 10% + adjustment from raw demand / eff_supply quote).
+		set_local_variable = {
+			name = mnt_stk_m_quote
+			value = {
+				value = local_var:mnt_stk_m_demand
+				add = 0.1
+				divide = { value = local_var:mnt_stk_m_eff_sup add = 0.1 }
+				min = 0.01
+			}
+		}
+		if = {
+			limit = { local_var:mnt_stk_m_quote > 1 }
+			set_local_variable = {
+				name = mnt_stk_m_rate
+				value = {
+					value = local_var:mnt_stk_m_quote
+					subtract = 1
+					divide = { value = local_var:mnt_stk_m_quote add = 14 }
+					multiply = 0.40
+					max = 0.40
+					add = 0.10
+				}
+			}
+		}
+		else = {
+			set_local_variable = {
+				name = mnt_stk_m_rate
+				value = {
+					value = local_var:mnt_stk_m_quote
+					subtract = 1
+					multiply = 0.09
+					add = 0.10
+					min = 0.01
+				}
+			}
+		}
+		set_local_variable = { name = mnt_stk_m_rate_pct value = { value = local_var:mnt_stk_m_rate multiply = 100 } }
+
+		# Endogenous utilization: banks earn full net rate only up to actual local raw Credit demand.
+		set_local_variable = {
+			name = mnt_stk_m_util
+			value = {
+				value = local_var:mnt_stk_m_demand
+				divide = { value = local_var:mnt_stk_m_eff_sup min = 0.01 }
+				min = 0
+				max = 1
+			}
+		}
+		set_local_variable = { name = mnt_stk_m_util_pct value = { value = local_var:mnt_stk_m_util multiply = 100 } }
+
+		set_local_variable = {
+			name = mnt_stk_m_pct_of_sup
+			value = {
+				value = local_var:mnt_stk_m_scred
+				divide = local_var:mnt_stk_m_eff_sup
+				multiply = 100
+				min = 0
+				max = 100
+			}
+		}
+
+		# Slight Market Attraction bonus (local_trade_center_power) when effective Credit exceeds demand.
+		set_local_variable = {
+			name = mnt_stk_m_surplus
+			value = {
+				value = local_var:mnt_stk_m_eff_sup
+				divide = { value = local_var:mnt_stk_m_demand min = 0.1 }
+			}
+		}
+		set_local_variable = { name = mnt_stk_m_attr value = 0 }
+		if = {
+			limit = { local_var:mnt_stk_m_surplus > 1 }
+			set_local_variable = {
+				name = mnt_stk_m_attr
+				value = {
+					value = local_var:mnt_stk_m_surplus
+					subtract = 1
+					divide = { value = local_var:mnt_stk_m_surplus add = 2 }
+					multiply = 0.15
+					min = 0
+					max = 0.15
+				}
+			}
+		}
+		set_local_variable = { name = mnt_stk_m_attr_pct value = { value = local_var:mnt_stk_m_attr multiply = 100 } }
+		set_local_variable = { name = mnt_stk_m_val value = scope:mnt_stk_mloc.var:mnt_bank_stake_mkt_value }
+		set_local_variable = { name = mnt_stk_m_ema value = scope:mnt_stk_mloc.var:mnt_bank_stake_mkt_val_ema_prev }
+		set_local_variable = { name = mnt_stk_m_vscale value = scope:mnt_stk_mloc.var:mnt_bank_stake_mkt_val_scale }
+
+		# --- Compute Market Crisis Risk Rates (#1-#4; #5 bank-run runs in mnt_bank_on_bankruptcy) ---
+		# Risk bitmask mnt_stk_r_code: +1 bankrupt, +2 siege/occ, +4 war_exh, +8 devast/loot, +16 famine, +32 plague, +64 slump, +128 subprime.
+		set_local_variable = { name = mnt_stk_r_bankrupt value = 0 }
+		set_local_variable = { name = mnt_stk_r_siege value = 0 }
+		set_local_variable = { name = mnt_stk_r_war value = 0 }
+		set_local_variable = { name = mnt_stk_r_devast value = 0 }
+		set_local_variable = { name = mnt_stk_r_famine value = 0 }
+		set_local_variable = { name = mnt_stk_r_plague value = 0 }
+		set_local_variable = { name = mnt_stk_r_subprime value = 0 }
+		set_local_variable = { name = mnt_stk_r_slump value = 0 }
+		set_local_variable = { name = mnt_stk_r_code value = 0 }
+
+		scope:mnt_stk_mloc = {
+			# #1a: Hub owner bankrupt (+1.00%/mo)
+			if = {
+				limit = {
+					exists = owner
+					owner = { is_during_bankruptcy = yes }
+				}
+				set_local_variable = { name = mnt_stk_r_bankrupt value = 0.0100 }
+				change_local_variable = { name = mnt_stk_r_code add = 1 }
+			}
+			# #1b: Hub besieged or occupied (+0.75%/mo)
+			if = {
+				limit = {
+					OR = {
+						has_siege = yes
+						AND = {
+							exists = owner
+							exists = controller
+							NOT = { controller ?= owner }
+						}
+					}
+				}
+				set_local_variable = { name = mnt_stk_r_siege value = 0.0075 }
+				change_local_variable = { name = mnt_stk_r_code add = 2 }
+			}
+			# #2a: Regional war exhaustion (+0.20%/mo when hub owner at war with WE >= 5)
+			if = {
+				limit = {
+					exists = owner
+					owner = {
+						at_war = yes
+						war_exhaustion >= 5
+					}
+				}
+				set_local_variable = { name = mnt_stk_r_war value = 0.0020 }
+				change_local_variable = { name = mnt_stk_r_code add = 4 }
+			}
+			# #2b: Devastation / looting (up to +0.30%/mo; EU5 prosperity down to -1.0)
+			if = {
+				limit = { is_looted = yes }
+				set_local_variable = { name = mnt_stk_r_devast value = 0.0030 }
+				change_local_variable = { name = mnt_stk_r_code add = 8 }
+			}
+			else_if = {
+				limit = { prosperity <= -0.12 }
+				set_local_variable = {
+					name = mnt_stk_r_devast
+					value = {
+						value = prosperity
+						multiply = -1
+						subtract = 0.10
+						multiply = 0.005
+						min = 0
+						max = 0.0030
+					}
+				}
+				if = {
+					limit = { local_var:mnt_stk_r_devast > 0.0001 }
+					change_local_variable = { name = mnt_stk_r_code add = 8 }
+				}
+			}
+			# #3a: Famine (actual hub province starvation, +0.25%/mo — avoids penalizing healthy urban markets with low food buffer)
+			if = {
+				limit = {
+					exists = province
+					province = { is_starving = yes }
+				}
+				set_local_variable = { name = mnt_stk_r_famine value = 0.0025 }
+				change_local_variable = { name = mnt_stk_r_code add = 16 }
+			}
+			# #3b: Severe Epidemic / Plague outbreak (+0.35%/mo — excludes minor endemic illnesses)
+			if = {
+				limit = {
+					has_any_disease_present = yes
+					OR = {
+						"disease_presence(disease:bubonic_plague)" >= 0.05
+						"disease_presence(disease:egyptian_plague)" >= 0.05
+						"disease_presence(disease:smallpox)" >= 0.15
+						"disease_presence(disease:measles)" >= 0.15
+						"disease_presence(disease:typhus)" >= 0.15
+					}
+				}
+				set_local_variable = { name = mnt_stk_r_plague value = 0.0035 }
+				change_local_variable = { name = mnt_stk_r_code add = 32 }
+			}
+			# #4: Economic downturn / trade contraction (>15% below trailing EMA, ema >= 150g, 36-mo cooldown -> 3%-8% one-shot)
+			if = {
+				limit = {
+					local_var:mnt_stk_m_ema >= 150
+					local_var:mnt_stk_m_val < { value = local_var:mnt_stk_m_ema multiply = 0.85 }
+					OR = {
+						NOT = { has_variable = mnt_bank_stake_mkt_slump_cd }
+						var:mnt_bank_stake_mkt_slump_cd <= 0
+					}
+				}
+				set_local_variable = {
+					name = mnt_stk_slump_drop
+					value = {
+						value = local_var:mnt_stk_m_ema
+						subtract = local_var:mnt_stk_m_val
+						divide = { value = local_var:mnt_stk_m_ema min = 1 }
+						min = 0.15
+						max = 1
+					}
+				}
+				set_local_variable = {
+					name = mnt_stk_r_slump
+					value = {
+						value = local_var:mnt_stk_slump_drop
+						subtract = 0.15
+						multiply = 0.20
+						add = 0.03
+						min = 0.03
+						max = 0.08
+					}
+				}
+				set_variable = { name = mnt_bank_stake_mkt_slump_cd value = 36 }
+				change_local_variable = { name = mnt_stk_r_code add = 64 }
+				change_global_variable = { name = mnt_bank_stake_dbg_slumps add = 1 }
+				if = {
+					limit = { mnt_bank_ai_debug_enabled = yes }
+					set_local_variable = { name = mnt_stk_dbg_drop_pct value = { value = local_var:mnt_stk_slump_drop multiply = 100 } }
+					set_local_variable = { name = mnt_stk_dbg_sl_pct value = { value = local_var:mnt_stk_r_slump multiply = 100 } }
+					debug_log = "MNT-BankStake [GetCurrentYear] STAKE-SLUMP mkt=[THIS.GetLocation.GetNameWithNoTooltip] val=[SCOPE.GetLocalVariable('mnt_stk_m_val').GetValue|1] ema=[SCOPE.GetLocalVariable('mnt_stk_m_ema').GetValue|1] drop_pct=[SCOPE.GetLocalVariable('mnt_stk_dbg_drop_pct').GetValue|1] write_down_pct=[SCOPE.GetLocalVariable('mnt_stk_dbg_sl_pct').GetValue|2] staked=[SCOPE.GetLocalVariable('mnt_stk_m_sgold').GetValue|1]"
+				}
+			}
+		}
+
+		# #4b: Reach-for-yield subprime default risk in glutted cheap-credit hubs (u < 35% AND r_M < 4.5%, up to +0.10%/mo):
+		#   r_subprime = 0.0010 * ((0.35 - u) / 0.35) * min(1.0, (0.045 - r_M) / 0.035)
+		if = {
+			limit = {
+				local_var:mnt_stk_m_util < 0.35
+				local_var:mnt_stk_m_rate < 0.045
+			}
+			set_local_variable = {
+				name = mnt_stk_rfy_u
+				value = {
+					value = 0.35
+					subtract = local_var:mnt_stk_m_util
+					divide = 0.35
+					min = 0
+					max = 1
+				}
+			}
+			set_local_variable = {
+				name = mnt_stk_rfy_r
+				value = {
+					value = 0.045
+					subtract = local_var:mnt_stk_m_rate
+					divide = 0.035
+					min = 0
+					max = 1
+				}
+			}
+			set_local_variable = {
+				name = mnt_stk_r_subprime
+				value = {
+					value = local_var:mnt_stk_rfy_u
+					multiply = local_var:mnt_stk_rfy_r
+					multiply = 0.0010
+					min = 0
+					max = 0.0010
+				}
+			}
+			if = {
+				limit = { local_var:mnt_stk_r_subprime > 0.00001 }
+				change_local_variable = { name = mnt_stk_r_code add = 128 }
+			}
+		}
+
+		set_local_variable = {
+			name = mnt_stk_r_ongoing
+			value = {
+				value = local_var:mnt_stk_r_bankrupt
+				add = local_var:mnt_stk_r_siege
+				add = local_var:mnt_stk_r_war
+				add = local_var:mnt_stk_r_devast
+				add = local_var:mnt_stk_r_famine
+				add = local_var:mnt_stk_r_plague
+				add = local_var:mnt_stk_r_subprime
+				min = 0
+				max = 0.0150
+			}
+		}
+		set_local_variable = {
+			name = mnt_stk_r_total
+			value = {
+				value = local_var:mnt_stk_r_ongoing
+				add = local_var:mnt_stk_r_slump
+				min = 0
+				max = 0.15
+			}
+		}
+		if = {
+			limit = { local_var:mnt_stk_r_total > 0 }
+			change_global_variable = { name = mnt_bank_stake_dbg_risk_mkts add = 1 }
+			if = {
+				limit = { mnt_bank_ai_debug_enabled = yes }
+				set_local_variable = { name = mnt_stk_dbg_rtot value = { value = local_var:mnt_stk_r_total multiply = 100 } }
+				set_local_variable = { name = mnt_stk_dbg_rong value = { value = local_var:mnt_stk_r_ongoing multiply = 100 } }
+				debug_log = "MNT-BankStake [GetCurrentYear] MKT-RISK mkt=[THIS.GetMarket.GetNameWithNoTooltip] code=[SCOPE.GetLocalVariable('mnt_stk_r_code').GetValue|0] total_pct=[SCOPE.GetLocalVariable('mnt_stk_dbg_rtot').GetValue|2] ongoing_pct=[SCOPE.GetLocalVariable('mnt_stk_dbg_rong').GetValue|2] bkr=[SCOPE.GetLocalVariable('mnt_stk_r_bankrupt').GetValue|4] siege=[SCOPE.GetLocalVariable('mnt_stk_r_siege').GetValue|4] war=[SCOPE.GetLocalVariable('mnt_stk_r_war').GetValue|4] dev=[SCOPE.GetLocalVariable('mnt_stk_r_devast').GetValue|4] fam=[SCOPE.GetLocalVariable('mnt_stk_r_famine').GetValue|4] plg=[SCOPE.GetLocalVariable('mnt_stk_r_plague').GetValue|4] slump=[SCOPE.GetLocalVariable('mnt_stk_r_slump').GetValue|4] val=[SCOPE.GetLocalVariable('mnt_stk_m_val').GetValue|1] ema=[SCOPE.GetLocalVariable('mnt_stk_m_ema').GetValue|1]"
+			}
+		}
+
+		scope:mnt_stk_mloc = {
+			set_variable = { name = mnt_bank_stake_mkt_eff_supply value = local_var:mnt_stk_m_eff_sup }
+			set_variable = { name = mnt_bank_stake_mkt_pct_of_supply value = local_var:mnt_stk_m_pct_of_sup }
+			set_variable = { name = mnt_bank_stake_mkt_injected value = local_var:mnt_stk_m_inject }
+			set_variable = { name = mnt_bank_stake_mkt_rate value = local_var:mnt_stk_m_rate }
+			set_variable = { name = mnt_bank_stake_mkt_rate_pct value = local_var:mnt_stk_m_rate_pct }
+			set_variable = { name = mnt_bank_stake_mkt_util value = local_var:mnt_stk_m_util }
+			set_variable = { name = mnt_bank_stake_mkt_util_pct value = local_var:mnt_stk_m_util_pct }
+			# Smooth utilization EMA (0.70 old + 0.30 current) to damp high-leverage vault reallocation across ticks.
+			if = {
+				limit = { has_variable = mnt_bank_stake_mkt_util_ema }
+				set_variable = {
+					name = mnt_bank_stake_mkt_util_ema
+					value = {
+						value = var:mnt_bank_stake_mkt_util_ema
+						multiply = 0.70
+						add = { value = local_var:mnt_stk_m_util multiply = 0.30 }
+						min = 0
+						max = 1
+					}
+				}
+			}
+			else = {
+				set_variable = { name = mnt_bank_stake_mkt_util_ema value = local_var:mnt_stk_m_util }
+			}
+			# Smooth interest-rate EMA (0.70 old + 0.30 current) alongside utilization EMA for Pass 1 allocation.
+			if = {
+				limit = { has_variable = mnt_bank_stake_mkt_rate_ema }
+				set_variable = {
+					name = mnt_bank_stake_mkt_rate_ema
+					value = {
+						value = var:mnt_bank_stake_mkt_rate_ema
+						multiply = 0.70
+						add = { value = local_var:mnt_stk_m_rate multiply = 0.30 }
+						min = 0.01
+						max = 0.50
+					}
+				}
+			}
+			else = {
+				set_variable = { name = mnt_bank_stake_mkt_rate_ema value = local_var:mnt_stk_m_rate }
+			}
+			set_variable = { name = mnt_bank_stake_mkt_risk_rate value = local_var:mnt_stk_r_total }
+			set_variable = { name = mnt_bank_stake_mkt_risk_code value = local_var:mnt_stk_r_code }
+			set_variable = { name = mnt_bank_stake_mkt_risk_ongoing value = local_var:mnt_stk_r_ongoing }
+			set_variable = { name = mnt_bank_stake_mkt_risk_slump value = local_var:mnt_stk_r_slump }
+			# Scale per-category ongoing rates proportionally if the 1.50%/mo ongoing cap bound,
+			# so bank category subtotals always sum exactly to mnt_bank_stake_ongoing_loss.
+			set_local_variable = {
+				name = mnt_stk_r_raw_ong
+				value = {
+					value = local_var:mnt_stk_r_bankrupt
+					add = local_var:mnt_stk_r_siege
+					add = local_var:mnt_stk_r_war
+					add = local_var:mnt_stk_r_devast
+					add = local_var:mnt_stk_r_famine
+					add = local_var:mnt_stk_r_plague
+					add = local_var:mnt_stk_r_subprime
+				}
+			}
+			set_local_variable = { name = mnt_stk_r_cap_scale value = 1 }
+			if = {
+				limit = {
+					local_var:mnt_stk_r_raw_ong > local_var:mnt_stk_r_ongoing
+					local_var:mnt_stk_r_raw_ong > 0.0001
+				}
+				set_local_variable = {
+					name = mnt_stk_r_cap_scale
+					value = { value = local_var:mnt_stk_r_ongoing divide = local_var:mnt_stk_r_raw_ong }
+				}
+			}
+			set_variable = { name = mnt_bank_stake_mkt_r_bkr value = { value = local_var:mnt_stk_r_bankrupt multiply = local_var:mnt_stk_r_cap_scale } }
+			set_variable = { name = mnt_bank_stake_mkt_r_siege value = { value = local_var:mnt_stk_r_siege multiply = local_var:mnt_stk_r_cap_scale } }
+			set_variable = { name = mnt_bank_stake_mkt_r_war value = { value = local_var:mnt_stk_r_war multiply = local_var:mnt_stk_r_cap_scale } }
+			set_variable = { name = mnt_bank_stake_mkt_r_devast value = { value = local_var:mnt_stk_r_devast multiply = local_var:mnt_stk_r_cap_scale } }
+			set_variable = { name = mnt_bank_stake_mkt_r_famine value = { value = local_var:mnt_stk_r_famine multiply = local_var:mnt_stk_r_cap_scale } }
+			set_variable = { name = mnt_bank_stake_mkt_r_plague value = { value = local_var:mnt_stk_r_plague multiply = local_var:mnt_stk_r_cap_scale } }
+			set_variable = { name = mnt_bank_stake_mkt_r_subprime value = { value = local_var:mnt_stk_r_subprime multiply = local_var:mnt_stk_r_cap_scale } }
+			set_variable = { name = mnt_bank_stake_mkt_r_slump value = local_var:mnt_stk_r_slump }
+
+			# Compute each bank's % share of this market's total staked Credit for tooltip display.
+			every_in_list = {
+				variable = mnt_bank_stake_banks
+				save_temporary_scope_as = mnt_stk_b
+				scope:mnt_stk_mloc = {
+					set_local_variable = {
+						name = mnt_stk_b_mkt_pct
+						value = {
+							value = "variable_map(mnt_bank_stake_mkt_credit_map|scope:mnt_stk_b)"
+							divide = { value = local_var:mnt_stk_m_scred min = 0.0001 }
+							multiply = 100
+						}
+					}
+					add_to_variable_map = { name = mnt_bank_stake_mkt_share_map key = scope:mnt_stk_b value = local_var:mnt_stk_b_mkt_pct }
+				}
+			}
+			# Sort mnt_bank_stake_banks descending by LOCAL stake in this market so top providers appear first.
+			clear_variable_list = mnt_bank_stake_banks_tmp
+			ordered_in_list = {
+				variable = mnt_bank_stake_banks
+				order_by = mnt_bank_stake_local_sort_val
+				max = 200
+				check_range_bounds = no
+				save_temporary_scope_as = mnt_stk_sb
+				scope:mnt_stk_mloc = {
+					add_to_variable_list = { name = mnt_bank_stake_banks_tmp target = scope:mnt_stk_sb }
+				}
+			}
+			clear_variable_list = mnt_bank_stake_banks
+			every_in_list = {
+				variable = mnt_bank_stake_banks_tmp
+				save_temporary_scope_as = mnt_stk_sb
+				scope:mnt_stk_mloc = {
+					add_to_variable_list = { name = mnt_bank_stake_banks target = scope:mnt_stk_sb }
+				}
+			}
+			clear_variable_list = mnt_bank_stake_banks_tmp
+		}
+
+		if = {
+			limit = { mnt_bank_ai_debug_enabled = yes }
+			set_local_variable = { name = mnt_stk_dbg_bcnt value = scope:mnt_stk_mloc.var:mnt_bank_stake_mkt_bank_count }
+			set_local_variable = { name = mnt_stk_dbg_brtot value = scope:mnt_stk_mloc.var:mnt_bank_stake_mkt_total_branches }
+			debug_log = "MNT-BankStake [GetCurrentYear] MKT-SUPPLY mkt=[THIS.GetMarket.GetNameWithNoTooltip] mkt_val=[SCOPE.GetLocalVariable('mnt_stk_m_val').GetValue|1] val_scale=[SCOPE.GetLocalVariable('mnt_stk_m_vscale').GetValue|3] banks=[SCOPE.GetLocalVariable('mnt_stk_dbg_bcnt').GetValue|0] branches=[SCOPE.GetLocalVariable('mnt_stk_dbg_brtot').GetValue|0] staked=[SCOPE.GetLocalVariable('mnt_stk_m_sgold').GetValue|1] native_sup=[SCOPE.GetLocalVariable('mnt_stk_m_native').GetValue|3] stake_credit=[SCOPE.GetLocalVariable('mnt_stk_m_scred').GetValue|3] eff_sup=[SCOPE.GetLocalVariable('mnt_stk_m_eff_sup').GetValue|3] raw_dem=[SCOPE.GetLocalVariable('mnt_stk_m_demand').GetValue|3] prev_neg=[SCOPE.GetLocalVariable('mnt_stk_m_prev_neg').GetValue|3] neg_dem=[SCOPE.GetLocalVariable('mnt_stk_m_neg_dem').GetValue|3] dem_net=[SCOPE.GetLocalVariable('mnt_stk_m_dem_bef').GetValue|3]->[SCOPE.GetLocalVariable('mnt_stk_m_dem_aft').GetValue|3] slot=[SCOPE.GetLocalVariable('mnt_stk_m_neg_slot').GetValue|0] swap=[SCOPE.GetLocalVariable('mnt_stk_m_neg_swap').GetValue|0] stock=[SCOPE.GetLocalVariable('mnt_stk_m_stock_before').GetValue|3]->[SCOPE.GetLocalVariable('mnt_stk_m_stock_after').GetValue|3] injected=[SCOPE.GetLocalVariable('mnt_stk_m_inject').GetValue|3] rate_pct=[SCOPE.GetLocalVariable('mnt_stk_m_rate_pct').GetValue|2] util_pct=[SCOPE.GetLocalVariable('mnt_stk_m_util_pct').GetValue|1] attr_pct=[SCOPE.GetLocalVariable('mnt_stk_m_attr_pct').GetValue|2] price=[SCOPE.GetLocalVariable('mnt_stk_m_price').GetValue|2]"
+		}
+
+		# --- Pass 3 per market: price each bank's stake here and add the results to the bank's sums ---
+		scope:mnt_stk_mloc = {
+		set_local_variable = { name = mnt_stk_m_rate value = var:mnt_bank_stake_mkt_rate }
+		set_local_variable = { name = mnt_stk_m_rate_pct value = var:mnt_bank_stake_mkt_rate_pct }
+		set_local_variable = { name = mnt_stk_m_util value = var:mnt_bank_stake_mkt_util }
+		set_local_variable = { name = mnt_stk_m_util_pct value = var:mnt_bank_stake_mkt_util_pct }
+		set_local_variable = { name = mnt_stk_loss_rate value = var:mnt_bank_stake_mkt_risk_rate }
+		set_local_variable = { name = mnt_stk_loss_code value = var:mnt_bank_stake_mkt_risk_code }
+		set_local_variable = { name = mnt_stk_m_r_ong value = var:mnt_bank_stake_mkt_risk_ongoing }
+		set_local_variable = { name = mnt_stk_m_r_slump value = var:mnt_bank_stake_mkt_risk_slump }
+		set_local_variable = { name = mnt_stk_m_r_bkr value = var:mnt_bank_stake_mkt_r_bkr }
+		set_local_variable = { name = mnt_stk_m_r_siege value = var:mnt_bank_stake_mkt_r_siege }
+		set_local_variable = { name = mnt_stk_m_r_war value = var:mnt_bank_stake_mkt_r_war }
+		set_local_variable = { name = mnt_stk_m_r_devast value = var:mnt_bank_stake_mkt_r_devast }
+		set_local_variable = { name = mnt_stk_m_r_famine value = var:mnt_bank_stake_mkt_r_famine }
+		set_local_variable = { name = mnt_stk_m_r_plague value = var:mnt_bank_stake_mkt_r_plague }
+		set_local_variable = { name = mnt_stk_m_r_subprime value = 0 }
+		if = {
+			limit = { has_variable = mnt_bank_stake_mkt_r_subprime }
+			set_local_variable = { name = mnt_stk_m_r_subprime value = var:mnt_bank_stake_mkt_r_subprime }
+		}
+			every_in_list = {
+				variable = mnt_bank_stake_banks
+				save_temporary_scope_as = mnt_stk_bank
+				set_local_variable = { name = mnt_stk_bm_br value = "variable_map(mnt_bank_stake_co_branches_map|scope:mnt_stk_mloc)" }
+				set_local_variable = { name = mnt_stk_bm_sh value = "variable_map(mnt_bank_stake_co_share_map|scope:mnt_stk_mloc)" }
+				set_local_variable = { name = mnt_stk_bm_gold value = "variable_map(mnt_bank_stake_co_gold_map|scope:mnt_stk_mloc)" }
+				set_local_variable = { name = mnt_stk_bm_cred value = "variable_map(mnt_bank_stake_co_credit_map|scope:mnt_stk_mloc)" }
+				set_local_variable = { name = mnt_stk_b_lev value = 0.70 }
+				if = {
+					limit = { has_variable = mnt_bank_stake_leverage }
+					set_local_variable = { name = mnt_stk_b_lev value = var:mnt_bank_stake_leverage }
+				}
+				# Leveraged Net Interest Margin (0.28 * leverage) + Linear Utilization + 14% Prudential APR Cap:
+				#   eff_util = util                          (linear: no low-utilization subsidy in glutted hubs)
+				#   eff_rate = max(r_M, 0.01)                (1% floor matching market rate lower bound)
+				#   apr      = min(0.14, eff_rate * eff_util * 0.28 * leverage)  (full uncapped leverage stays on Credit supply!)
+				#   yearly_yield = staked_gold * apr
+				set_local_variable = {
+					name = mnt_stk_eff_util
+					value = {
+						value = local_var:mnt_stk_m_util
+						min = 0
+						max = 1
+					}
+				}
+				set_local_variable = {
+					name = mnt_stk_eff_rate
+					value = {
+						value = local_var:mnt_stk_m_rate
+						min = 0.01
+					}
+				}
+				set_local_variable = {
+					name = mnt_stk_bm_apr
+					value = {
+						value = local_var:mnt_stk_eff_rate
+						multiply = local_var:mnt_stk_eff_util
+						multiply = 0.28
+						multiply = local_var:mnt_stk_b_lev
+						min = 0
+						max = 0.14
+					}
+				}
+				set_local_variable = {
+					name = mnt_stk_bm_yr
+					value = {
+						value = local_var:mnt_stk_bm_gold
+						multiply = local_var:mnt_stk_bm_apr
+						min = 0
+					}
+				}
+				set_local_variable = {
+					name = mnt_stk_bm_mo
+					value = {
+						value = local_var:mnt_stk_bm_yr
+						divide = 12
+						min = 0
+					}
+				}
+				# Ongoing crisis drain scales with utilization (0.50 + 0.50 * util) and bounded leverage risk
+				# (0.65 + 0.15 * leverage, clamped [0.70, 1.40]) so conservative T1 specie banks take smaller
+				# crisis hits while highly levered T5 clearing banks carry fair proportional exposure.
+				set_local_variable = {
+					name = mnt_stk_lev_risk
+					value = {
+						value = local_var:mnt_stk_b_lev
+						multiply = 0.15
+						add = 0.65
+						min = 0.70
+						max = 1.40
+					}
+				}
+				set_local_variable = {
+					name = mnt_stk_ong_util_mult
+					value = {
+						value = local_var:mnt_stk_m_util
+						multiply = 0.50
+						add = 0.50
+						min = 0.50
+						max = 1.00
+					}
+				}
+				set_local_variable = {
+					name = mnt_stk_bm_ong
+					value = {
+						value = local_var:mnt_stk_bm_gold
+						multiply = local_var:mnt_stk_m_r_ong
+						multiply = local_var:mnt_stk_ong_util_mult
+						multiply = local_var:mnt_stk_lev_risk
+						min = 0
+					}
+				}
+				set_local_variable = {
+					name = mnt_stk_bm_slump
+					value = {
+						value = local_var:mnt_stk_bm_gold
+						multiply = local_var:mnt_stk_m_r_slump
+						multiply = local_var:mnt_stk_lev_risk
+						min = 0
+					}
+				}
+				set_local_variable = { name = mnt_stk_bm_run value = 0 }
+				if = {
+					limit = {
+						has_variable_map = mnt_bank_stake_pending_run_map
+						is_key_in_variable_map = { name = mnt_bank_stake_pending_run_map target = scope:mnt_stk_mloc }
+					}
+					set_local_variable = { name = mnt_stk_bm_run value = "variable_map(mnt_bank_stake_pending_run_map|scope:mnt_stk_mloc)" }
+					remove_from_variable_map = { name = mnt_bank_stake_pending_run_map key = scope:mnt_stk_mloc }
+				}
+				set_local_variable = {
+					name = mnt_stk_bm_shock
+					value = { value = local_var:mnt_stk_bm_slump add = local_var:mnt_stk_bm_run min = 0 }
+				}
+				set_local_variable = {
+					name = mnt_stk_bm_loss
+					value = {
+						value = local_var:mnt_stk_bm_ong
+						add = local_var:mnt_stk_bm_slump
+						min = 0
+					}
+				}
+				set_local_variable = {
+					name = mnt_stk_bm_loss_all
+					value = {
+						value = local_var:mnt_stk_bm_loss
+						add = local_var:mnt_stk_bm_run
+						min = 0
+					}
+				}
+				set_local_variable = {
+					name = mnt_stk_bm_loss_pct
+					value = {
+						value = local_var:mnt_stk_bm_loss_all
+						divide = { value = local_var:mnt_stk_bm_gold min = 1 }
+						multiply = 100
+						min = 0
+					}
+				}
+				set_local_variable = {
+					name = mnt_stk_bm_net
+					value = {
+						value = local_var:mnt_stk_bm_mo
+						subtract = local_var:mnt_stk_bm_loss_all
+					}
+				}
+
+				add_to_variable_map = { name = mnt_bank_stake_co_rate_map key = scope:mnt_stk_mloc value = local_var:mnt_stk_m_rate_pct }
+				add_to_variable_map = { name = mnt_bank_stake_co_util_map key = scope:mnt_stk_mloc value = local_var:mnt_stk_m_util_pct }
+				add_to_variable_map = { name = mnt_bank_stake_co_yield_map key = scope:mnt_stk_mloc value = local_var:mnt_stk_bm_mo }
+				add_to_variable_map = { name = mnt_bank_stake_co_yearly_map key = scope:mnt_stk_mloc value = local_var:mnt_stk_bm_yr }
+				add_to_variable_map = { name = mnt_bank_stake_co_loss_map key = scope:mnt_stk_mloc value = local_var:mnt_stk_bm_loss_all }
+				add_to_variable_map = { name = mnt_bank_stake_co_loss_pct_map key = scope:mnt_stk_mloc value = local_var:mnt_stk_bm_loss_pct }
+				add_to_variable_map = { name = mnt_bank_stake_co_loss_ongoing_map key = scope:mnt_stk_mloc value = local_var:mnt_stk_bm_ong }
+				add_to_variable_map = { name = mnt_bank_stake_co_loss_shock_map key = scope:mnt_stk_mloc value = local_var:mnt_stk_bm_shock }
+				add_to_variable_map = { name = mnt_bank_stake_co_run_loss_map key = scope:mnt_stk_mloc value = local_var:mnt_stk_bm_run }
+				add_to_variable_map = { name = mnt_bank_stake_co_net_map key = scope:mnt_stk_mloc value = local_var:mnt_stk_bm_net }
+
+				change_variable = { name = mnt_bank_stake_sum_yield add = local_var:mnt_stk_bm_mo }
+				change_variable = { name = mnt_bank_stake_sum_loss add = local_var:mnt_stk_bm_loss }
+				change_variable = { name = mnt_bank_stake_sum_ongoing add = local_var:mnt_stk_bm_ong }
+				change_variable = { name = mnt_bank_stake_sum_slump add = local_var:mnt_stk_bm_slump }
+				change_variable = { name = mnt_bank_stake_sum_run add = local_var:mnt_stk_bm_run }
+				change_variable = { name = mnt_bank_stake_sum_cat_bkr add = { value = local_var:mnt_stk_bm_gold multiply = local_var:mnt_stk_m_r_bkr multiply = local_var:mnt_stk_ong_util_mult min = 0 } }
+				change_variable = { name = mnt_bank_stake_sum_cat_siege add = { value = local_var:mnt_stk_bm_gold multiply = local_var:mnt_stk_m_r_siege multiply = local_var:mnt_stk_ong_util_mult min = 0 } }
+				change_variable = { name = mnt_bank_stake_sum_cat_war add = { value = local_var:mnt_stk_bm_gold multiply = local_var:mnt_stk_m_r_war multiply = local_var:mnt_stk_ong_util_mult min = 0 } }
+				change_variable = { name = mnt_bank_stake_sum_cat_devast add = { value = local_var:mnt_stk_bm_gold multiply = local_var:mnt_stk_m_r_devast multiply = local_var:mnt_stk_ong_util_mult min = 0 } }
+				change_variable = { name = mnt_bank_stake_sum_cat_famine add = { value = local_var:mnt_stk_bm_gold multiply = local_var:mnt_stk_m_r_famine multiply = local_var:mnt_stk_ong_util_mult min = 0 } }
+				change_variable = { name = mnt_bank_stake_sum_cat_plague add = { value = local_var:mnt_stk_bm_gold multiply = local_var:mnt_stk_m_r_plague multiply = local_var:mnt_stk_ong_util_mult min = 0 } }
+				change_variable = { name = mnt_bank_stake_sum_cat_subprime add = { value = local_var:mnt_stk_bm_gold multiply = local_var:mnt_stk_m_r_subprime multiply = local_var:mnt_stk_ong_util_mult multiply = local_var:mnt_stk_lev_risk min = 0 } }
+				change_variable = {
+					name = mnt_bank_stake_sum_util_weight
+					add = { value = local_var:mnt_stk_bm_gold multiply = local_var:mnt_stk_m_util }
+				}
+
+				if = {
+					limit = {
+						mnt_bank_ai_debug_enabled = yes
+						current_month = 4
+						local_var:mnt_stk_bm_gold >= 10
+					}
+					debug_log = "MNT-BankStake [GetCurrentYear] BANK-MARKET bank=[THIS.GetCountry.GetTag] mkt=[PREV.GetLocation.GetNameWithNoTooltip] branches=[SCOPE.GetLocalVariable('mnt_stk_bm_br').GetValue|0]/[SCOPE.GetLocalVariable('mnt_stk_b_tot_br').GetValue|0] share_pct=[SCOPE.GetLocalVariable('mnt_stk_bm_sh').GetValue|1] staked=[SCOPE.GetLocalVariable('mnt_stk_bm_gold').GetValue|1] rate_pct=[SCOPE.GetLocalVariable('mnt_stk_m_rate_pct').GetValue|2] util_pct=[SCOPE.GetLocalVariable('mnt_stk_m_util_pct').GetValue|1] credit=[SCOPE.GetLocalVariable('mnt_stk_bm_cred').GetValue|3] yield_mo=[SCOPE.GetLocalVariable('mnt_stk_bm_mo').GetValue|2] yield_yr=[SCOPE.GetLocalVariable('mnt_stk_bm_yr').GetValue|1] loss_mo=[SCOPE.GetLocalVariable('mnt_stk_bm_loss_all').GetValue|2]"
+				}
+				if = {
+					limit = {
+						mnt_bank_ai_debug_enabled = yes
+						local_var:mnt_stk_bm_loss >= 0.5
+					}
+					set_local_variable = { name = mnt_stk_dbg_lrpct value = { value = local_var:mnt_stk_loss_rate multiply = 100 } }
+					debug_log = "MNT-BankStake [GetCurrentYear] STAKE-LOSS bank=[THIS.GetCountry.GetTag] mkt=[PREV.GetLocation.GetNameWithNoTooltip] code=[SCOPE.GetLocalVariable('mnt_stk_loss_code').GetValue|0] rate_pct=[SCOPE.GetLocalVariable('mnt_stk_dbg_lrpct').GetValue|2] staked=[SCOPE.GetLocalVariable('mnt_stk_bm_gold').GetValue|1] loss=[SCOPE.GetLocalVariable('mnt_stk_bm_loss').GetValue|2]"
+				}
+				scope:mnt_stk_mloc = {
+					add_to_variable_map = { name = mnt_bank_stake_mkt_yield_map key = scope:mnt_stk_bank value = local_var:mnt_stk_bm_mo }
+					if = {
+						limit = { local_var:mnt_stk_bm_loss_all > 0.01 }
+						add_to_variable_map = { name = mnt_bank_stake_mkt_loss_map key = scope:mnt_stk_bank value = local_var:mnt_stk_bm_loss_all }
+					}
+				}
+			}
+		}
+	}
+	else_if = {
+		limit = { local_var:mnt_stk_m_bank_market = 1 }
+		# The banks left this market, so its staking values return to their defaults once.
+		location = {
+			if = {
+				limit = { has_variable = mnt_bank_stake_mkt_staked }
+				remove_variable = mnt_bank_stake_mkt_staked
+				if = { limit = { has_variable_map = mnt_bank_stake_mkt_gold_map } clear_variable_map = mnt_bank_stake_mkt_gold_map }
+				if = { limit = { has_variable_map = mnt_bank_stake_mkt_credit_map } clear_variable_map = mnt_bank_stake_mkt_credit_map }
+				if = { limit = { has_variable_map = mnt_bank_stake_mkt_branches_map } clear_variable_map = mnt_bank_stake_mkt_branches_map }
+				if = { limit = { has_variable_map = mnt_bank_stake_mkt_share_map } clear_variable_map = mnt_bank_stake_mkt_share_map }
+				if = { limit = { has_variable_map = mnt_bank_stake_mkt_yield_map } clear_variable_map = mnt_bank_stake_mkt_yield_map }
+				if = { limit = { has_variable_map = mnt_bank_stake_mkt_loss_map } clear_variable_map = mnt_bank_stake_mkt_loss_map }
+				clear_variable_list = mnt_bank_stake_banks
+				set_variable = { name = mnt_bank_stake_mkt_total_gold value = 0 }
+				set_variable = { name = mnt_bank_stake_mkt_total_credit value = 0 }
+				set_variable = { name = mnt_bank_stake_mkt_total_branches value = 0 }
+				set_variable = { name = mnt_bank_stake_mkt_pct_of_supply value = 0 }
+				set_variable = { name = mnt_bank_stake_mkt_injected value = 0 }
+				set_variable = { name = mnt_bank_stake_mkt_rate value = 0.10 }
+				set_variable = { name = mnt_bank_stake_mkt_rate_pct value = 10 }
+				set_variable = { name = mnt_bank_stake_mkt_util value = 0 }
+				set_variable = { name = mnt_bank_stake_mkt_util_pct value = 0 }
+				set_variable = { name = mnt_bank_stake_mkt_bank_count value = 0 }
+				set_variable = { name = mnt_bank_stake_mkt_risk_rate value = 0 }
+				set_variable = { name = mnt_bank_stake_mkt_risk_code value = 0 }
+				set_variable = { name = mnt_bank_stake_mkt_risk_ongoing value = 0 }
+				set_variable = { name = mnt_bank_stake_mkt_risk_slump value = 0 }
+				set_variable = { name = mnt_bank_stake_mkt_r_bkr value = 0 }
+				set_variable = { name = mnt_bank_stake_mkt_r_siege value = 0 }
+				set_variable = { name = mnt_bank_stake_mkt_r_war value = 0 }
+				set_variable = { name = mnt_bank_stake_mkt_r_devast value = 0 }
+				set_variable = { name = mnt_bank_stake_mkt_r_famine value = 0 }
+				set_variable = { name = mnt_bank_stake_mkt_r_plague value = 0 }
+				set_variable = { name = mnt_bank_stake_mkt_r_subprime value = 0 }
+				set_variable = { name = mnt_bank_stake_mkt_r_slump value = 0 }
+			}
+		}
+		# --- Pass 2b: Clean stale negative temporary demand from a market that no longer has staked liquidity ---
+		if = {
+			limit = {
+				OR = {
+					has_temporary_demand = demand:mnt_bank_liquidity_supply1
+					has_temporary_demand = demand:mnt_bank_liquidity_supply2
+				}
+			}
+			remove_temporary_demand = demand:mnt_bank_liquidity_supply1
+			remove_temporary_demand = demand:mnt_bank_liquidity_supply2
+			location = { set_variable = { name = mnt_bank_stake_mkt_neg_dem value = 0 } }
+			if = {
+				limit = { mnt_bank_ai_debug_enabled = yes }
+				debug_log = "MNT-BankStake [GetCurrentYear] NEG-DEM-CLEAR mkt=[THIS.GetMarket.GetNameWithNoTooltip]"
+			}
+		}
+	}
+
+	# One write of the attraction bonus: the staked value from Pass 2, or the baseline from Pass 0.
+	location = {
+		set_variable = { name = mnt_credit_market_attraction_bonus value = local_var:mnt_stk_m_attr }
+		set_variable = { name = mnt_credit_market_attraction_pct value = local_var:mnt_stk_m_attr_pct }
+		mnt_wealth_apply_credit_market_attraction = yes
+	}
+	if = {
+		limit = { local_var:mnt_stk_m_attr > 0 }
+		change_global_variable = { name = mnt_bank_stake_dbg_attr_mkts add = 1 }
 	}
 }
 

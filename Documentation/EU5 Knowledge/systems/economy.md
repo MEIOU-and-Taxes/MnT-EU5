@@ -2,7 +2,7 @@
 
 ## Building Prices, Prices, and Goods Demands
 
-Keywords: prices, construction cost, construction demand, goods demand, building price
+Keywords: prices, construction cost, construction demand, goods demand, building price, PRICE_COST_GOODS_IMPACT, actual_currency_spent, construction progress
 Related: [Prices, Demand and Markets](#prices-demand-and-markets), [Markets and trade](#markets-and-trade), [Buildings](#buildings), [Production Methods](#production-methods), [Building obsolete](#building-obsolete), [AI building choice](../ai/building-choice.md#ai-building-choice), [Estate buildings](government-and-estates.md#estate-buildings)
 
 These are separate systems. They do not replace each other. A building type can use all of them at once.
@@ -76,13 +76,23 @@ Vanilla has reusable blocks in `in_game/common/goods_demand/building_constructio
 
 `in_game/common/goods_demand_category/00_default.txt` lists the categories: `ship_maintenance`, `ship_construction`, `ship_repair`, `regiment_maintenance`, `regiment_construction`, `building_maintenance`, `guild_input`, `workshop_input`, `manufactory_input`, `mills_input`, `building_construction`, `government_activities`, `pop_needs`, `special_demands`.
 
+### Construction goods: money and time (exe 1.4.9 and save, 2026-12-10)
+
+- A price object's gold cost is multiplied by (1 + the market price impact of a goods demand) in the market of the paying location. The tooltip shows it as "<goods> cost at <market>" (decoded 0x14257e260, loc `PRICE_COST_GOODS_IMPACT`). The goods demand price impact is the weighted average described in "Market price of a good".
+- For a building, that goods demand is its `construction_demand`. Save check (MnT 1537): `actual_currency_spent` gold divided by the base price follows 1 + the saved impact of the construction demand. In one country, impact 1.72 gave 2.08 to 2.35 x base, and impact 0.18 gave 0.98 to 1.11 x base. The rest comes from cost modifiers and price changes since the start.
+- The builder pays the whole gold when the construction starts. Constructions at 1.5% progress had already spent the same gold as ones at 94% (save read).
+- Vanilla also uses goods demands only as price modifiers. `special_construction_demands.txt` has the comment "these dont put demands out, they are just price modifiers" above `embrace_institution`, `grant_privilege`, `create_supply_depot` and others, which share their key with a price in `prices/00_hardcoded.txt`. How the engine links such a price to its goods demand was not decoded.
+- Time: a construction stores `progress` and `total` in days (save). It needs its goods each month, and a missing good stops progress (see "Prices, Demand and Markets"). The save also lists the `missing` goods and an `input` fill per construction.
+
 ### Not verified
 
-- How the goods of a construction demand turn into money or time.
+- Whether the country pays gold each month for the goods a construction takes from the market, or only the price at the start.
+- The order in which demand sources take goods from a market, other than temporary demand last and building access priority.
+- The profit formula of one merchant trade, and how merchant power orders exports when supply is short.
 
 ## Markets and trade
 
-Keywords: markets, trade, trade capacity, burghers, transport cost, tax base
+Keywords: markets, trade, trade capacity, burghers, transport cost, tax base, merchant power, trade advantage, merchant capacity, local_merchant_power, global_merchant_power, local_merchant_capacity, local_trade_center_power, tariff, max_tariff, max_trade_subventions, subvention, trade order, merchant AI, trade AI, ADJUST_TRADE_ROUTE_CHANCE, AI_STEAL_MERCHANT_CAPACITY_PROFIT_MARGIN, exportable amount
 Related: [Building Prices, Prices, and Goods Demands](#building-prices-prices-and-goods-demands), [Prices, Demand and Markets](#prices-demand-and-markets), [Buildings](#buildings), [Production Methods](#production-methods), [Building obsolete](#building-obsolete), [AI building choice](../ai/building-choice.md#ai-building-choice), [Estate buildings](government-and-estates.md#estate-buildings)
 
 User explanation, 2026-10-28. Exact formulas are not relevant for design work.
@@ -107,6 +117,7 @@ User explanation, 2026-10-28. Exact formulas are not relevant for design work.
 - Midgame (user's 1573 Byzantium save, vanilla values): trade range advances raise range to about 1050, so only about 20% of goods move past range. The world uses 76% to 89% of its merchant capacity. Early game and midgame need separate tests for any trade capacity change.
 - The save stores the path and cost of every market pair (trade_path_manager, market_pair_costs: path, trade_port_cost, trade_sea_cost, trade_land_cost, cost). The game builds this table at game start. Loading a save keeps the old table, so TRADE_PORT_COST and the TRADE_PATH_* defines change nothing in an existing save (tested: port cost 30, 60, 100 and 150 gave identical route costs on a 1573 save). create_market does not rebuild the old pairs. Test path defines only in a new game.
 - Route cost = (trade_port_cost + trade_sea_cost / (1 + trade_sea_efficiency) + trade_land_cost) x MERCHANT_ROUTE_COST_MULTIPLIER (5). trade_port_cost is TRADE_PORT_COST per change between land and boat. The pair "cost" field is the same sum x TRADE_PATH_TRAVEL_COST_MULT (10), without sea efficiency.
+- The trade path search is not an exact shortest-path search, and it is not symmetric. In an MnT 1337 save, 203 of 939 land-only market pairs had a different path back than out, at a different cost (save, 1.4.10). Land step costs are the same in both directions; sea step costs are not.
 - New game path tables (15006 pairs): at TRADE_PORT_COST 5, 17% of pairs have 3+ sea legs and 54% cross land between two sea legs. At 30: 0% and 35%, route cost x1.20. At 60: 28%, x1.45. At 100: 17%, x1.75. Suez is about two thirds of the crossings left at 30; Tehuantepec stays even at 100.
 - The flat trade_range of advances uses INJECT add semantics: INJECT trade_range = -125 on a 250 advance gives 125 (measured: BYZ 1050 vanilla, 525 with all three age advances halved).
 
@@ -120,9 +131,21 @@ Each fact names how it was confirmed.
 - Burgher profit = `TRADE_BURGHER_PROFIT_SCALE` (0.1) x (price gap x volume - export and import tariffs), when positive (decoded; not checked against one trade in game).
 - Burgher trades pay no transport cost. Frida, 2 months in 1345: 0 of 144,809 transport cost calls ran during the burgher trade function, on any thread. Control: 2,936 burgher payouts counted in the same window.
 - The payout goes to the location whose burghers supplied the capacity (decoded).
+- Burgher capacity base per location = the burgher pop size there (decoded, 1.4.9 0x143241a70).
+- Burgher trade runs once per importing market, in PostTrades after all merchant trades. A market imports only goods in deficit: demand - (supply + merchant exports) above 0.01 (decoded).
+- Burgher trade sources only neighbor markets of the importing market. A source offers min(its unused supply this month, its stockpile). Bans on exports or imports of the good stop it. A food good needs the source's food stockpile ratio at or above `MARKET_MIN_FOOD_STOCKPILE_RATIO_FOR_BURGHER_TRADE` (0.25) (decoded).
+- Deficit goods are served in order of the number of demand events in the importing market, highest first. Each location spends its capacity on them in that order. An embargo or isolation between the location owner and the source market owner blocks the source (decoded, 0x1434e8770).
+- Merchants cannot export burgher imports in the next month: burgher imports do not count toward the next month's export limit (decoded).
+- In MnT the food rule blocks burgher trade in provisions everywhere: no source market holds 24 months of food consumption. In a 1338 save, provisions was short in 62 markets and imported by burghers in none (save, 1.4.10).
 
 **Merchant trade transport cost**
-- Transport cost = `MERCHANT_MAINTENANCE_COST` x the trade's capacity / (1 + an owner modifier clamped at -95%) (decoded, 0x1434e6550). The modifier ID is not decoded. This function is the only reader of the define.
+- Transport cost = `MERCHANT_MAINTENANCE_COST` x the capacity the trade used / (1 + owner `merchant_maintenance_efficiency`, floored at -0.95) (decoded, 0x1434e6550). This function is the only reader of the define.
+- Merchant trade profit = sell value - buy cost - transport + `selling_efficiency` x the margin when the margin is positive - sound toll + tariffs. A foreign trader buys at price / (1 + market owner `foreign_export_from_market_efficiency`, floored at -0.5). The buy cost is reduced by `export_efficiency` when the source market is the capacity market, else by `import_efficiency` (decoded, 1.4.9 0x14286d9e0).
+- Sound toll = `SOUND_TOLL_FACTOR` (0.1) x the profit before toll, when the path passes a toll location of another country. The toll location's controller receives it (decoded, 0x1434de610).
+- A foreign trader pays the import tariff of the target market owner and the export tariff of the source market owner, each on volume x the local price. A tariff exemption from a relation or subject type skips a positive rate. A negative rate (a subvention) adds to profit (decoded, 0x1434e7c50). The market center owner pays a subvention each month as volume x local price x rate, with no exemption check (decoded).
+- No tariff applies when the source and target markets have the same owner. The source market owner's own exporters do not pay its export tariff, against the vanilla text (decoded, 0x143248900).
+- The trade owner keeps profit x `trade_income`; the rest goes to estate 3, probably the burghers (decoded, 0x14274d1e0; estate not checked). A loss stays with the owner in full.
+- The market owner keeps tariff income x `tariff_income`; the rest goes to estates (decoded, 0x14275f7b0).
 - `trade_profit` is profit, so it is already net of transport cost *(user)*.
 - Per market in script: `every_market_in_world` > `every_export`, keyed by `capacity_market`. Each trade is exactly one market's export.
 
@@ -133,18 +156,99 @@ Each fact names how it was confirmed.
 - Burgher trade was about 1% of potential tax base in the 1487 save (countries with 150+ locations). 425 of 3,926 locations earned more than 0.05. It reached 60% to 74% of potential tax base in small trade posts (Manigango, Onyuu, Batang).
 - Burgher trade per location in script = potential tax base - last month's cached `building_profit` sum. Not tested: whether a monthly on_action reads `building_profit` before or after the engine update.
 
+### Merchant power, merchant capacity and tariffs (exe 1.4.9 and save, 2026-12-10)
+
+Each fact names how it was confirmed. The localization calls merchant power "Trade Advantage" and merchant capacity "Trade Capacity".
+
+- Each month the market adds, for each of its locations, power and capacity to the location owner's entry in that market (decoded, MarketMonthly 0x1425d8750).
+- Power from a location = `local_merchant_power` x (1 + owner `global_merchant_power`) (decoded).
+- Capacity from a location = `local_merchant_capacity` x (1 + `local_merchant_capacity_modifier` + owner `global_merchant_capacity_modifier`) (decoded).
+- Buildings add `merchant_power_from_building` and `merchant_capacity_from_building`, also in foreign locations. Maritime presence, temporary entries such as a trade focus, other countries and an overlord share also appear in the power tooltip (decoded tooltip 0x1432127b0, keys `MERCHANT_*_ENTRY`). Their formulas were not decoded.
+- No split happens between countries. Each country keeps the capacity its own sources give. The market `capacity` is the sum of the country entries (save, MnT 1537: 5 of 6 markets matched exactly, the sixth within 1.4%).
+- Capacity is not proportional to power. In one market, the capacity to power ratio ranged from 0.007 to 2.05 between countries (save).
+- The save stores per country and market: `power`, `original_power`, `capacity`, `original_capacity`, `used`, and `add` for temporary power. A trade focus gave `add` 25 for 45 months.
+- `local_trade_center_power` does not give merchant power. It scales the market attraction of the market center (decoded 0x143176c10, `MARKET_ATTRACTION_*`; matches the modifier description).
+- Execution order: each market sorts its exports by the owner's power + temporary power, highest first. Each trade moves min(stockpile, remaining export limit, planned volume) in that order. No sharing in proportion happens (decoded 0x1425ddfd0; save, 1.4.10: 638 of 647 source groups fit).
+- A country's merchant capacity in a market serves trades that import into that market or export from it. An import does not need the trader to have any merchant presence in the source market: 743 of 1,106 import trades came from markets where the trader had no merchant entry (save, 1.4.10) *(user)*.
+- Planned volume = size / capacity per unit x min(1, the owner's capacity / used capacity in the capacity market). So a country over its capacity scales all its trades there by the same factor (decoded 0x14286e3b0, 0x1434df260).
+- The export limit of a good in a month = last month's net surplus (supply - demand, without burgher imports) + the stockpile release. It can be negative; merchants then export nothing (decoded; save, 1.4.10: 4,107 of 4,478 entries). The save key is `allowed_export_amount`.
+- Subject relations pass power and capacity to the overlord: the fraction `merchants_to_overlord_fraction` of each source goes to the overlord's entry (decoded, MarketMonthly).
+- Maritime presence gives power in the market of each sea location: presence x min(1, a size value / `MARITIME_PRESENCE_POWER_ON_POP_SCALE`) x `merchant_power_from_maritime` x (1 + `global_merchant_power` + `merchant_power_from_maritime_modifier`) (decoded structure; the size value is not named).
+- Merchant power decides whose exports are filled first when supply is short. For one country, the exportable amount of a good in a market = possible supply + stockpile release - the volume of every trade there with more power, and of equal-power trades of higher rank (decoded 0x14324a460).
+- The AI sets only export tariffs. Target = (base + 12 x domestic demand / lowest stockpile in the country's own markets) x strategy factor (Mercantilist 1.25, Balanced 1.0, FreeTrade 0.5), floored at 0 and capped by `max_tariff`. The base is +0.40 for food at war, -0.10 for goods the country exports a lot of, else 0. The AI changes a rate only when it is 0.05 or more off target (decoded, 0x147f0df70; save: 7,287 of 7,700 rates exact).
+- In an MnT 1337 save nearly every AI export tariff sits at the `max_tariff` cap of 0.20, and no country sets import tariffs. So almost every foreign export pays 20% of its value, and tariffs do not move prices (save, 1.4.10).
+- The `TRADE_POLICY_TARIFF_*` presets and the import-side auto defines are never read by game code (decoded).
+- A tariff rate above 0 is capped at min(owner `max_tariff`, 1). A rate below 0 (a subvention) is capped at -min(owner `max_trade_subventions`, 1) (decoded 0x14275a1a0). The owner is the country of the market center.
+- Vanilla text: the market owner charges tariffs on foreign merchants and receives the gold each month. An import tariff raises the trade expense of foreign importers. An export tariff raises the expense of the owner's own exporters. A subvention costs the owner gold. The payment code was not decoded.
+- The import tariff also raises the market price (see "Market price of a good").
+- The `TRADE_ORDER_*` defines and `AI_TRADE_ORDER_MAX_MONTHLY_CAPACITY_INCREASE` are read only in the trade order code (0x1480a7420), which the AI economy monthly runs. In an MnT observer game, 0 of 32,035 trades over 14 monthly saves came from a trade order (save, 1.4.10). So these defines do not change AI trade.
+
+### Merchant trade AI (exe 1.4.9 and save, 2026-12-11)
+
+Facts are decoded from the 1.4.9 exe. Save checks ran on 1.4.10.
+
+- Each month the parallel trade update (0x14409e580) cancels a trade when its goods are blocked at the source or target, the owner cannot reach either market, no path exists, or the trade is a food good and a source market field (+0x60, meaning not decoded) is under 1.0 (decoded).
+- Then the monthly trade update (0x1434d78e0) cuts trades when a country has assigned more than its capacity in a market, in list order, and removes trades of size 0 (decoded).
+- The AI visits each market where it has capacity about once a month, spread over the days by `TRADE_MARKETS_PER_DAY` (decoded, 0x144100470).
+- Countries start their monthly visits in order of a size score (country +0x3060, meaning not decoded), largest first, about 1/30 of the list a day. Each visits one market a day. At each month start the list is rebuilt, and a country drops the markets it did not reach (decoded; save-checked).
+- When a country has under 1.0 free capacity and under 0.1 spare in a market, its visit there goes ahead only with a chance about equal to the free capacity (decoded, 0x147f14aa0).
+- At a visit, the AI first cuts its least profitable trades per unit of capacity until it is under capacity. Then it cancels trades that moved nothing or lost money last month, and shrinks trades to the capacity they really used (decoded, 0x147f14aa0 and 0x1480bc150).
+- The AI keeps at most one candidate route per good: the best export from the market and the best import into it. It ranks them by score per unit of capacity (decoded, 0x1480b8e60).
+- The pop need in the score counts only the unmet needs of the country's own pops in its own locations. The input goods bonus counts the input shortfall of the country's own open buildings: what each building lacked against the market stockpile at its turn last month. The needs map that saves a trade from cancel holds only goods still missing for the country's own building constructions (decoded, 7.1 of the sim spec).
+- Score = profit + pop need bonus + input goods bonus - export pop shortage penalty, plus `AI_COLONIAL_EXPORT_SCORE_BONUS`, `AI_IMPORT_INSTITUTION_SCORE_BONUS` and a surplus cushion term; the `AI_*_PROFIT_CUTOFF` defines reject weak routes (decoded in structure, 0x1480b6ba0).
+- Each candidate passes only with chance `ADJUST_TRADE_ROUTE_CHANCE`. The AI creates a new trade at 1.0 capacity at most, and grows a trade by 1.0 at most per visit (save: 6,280 of 6,280 new trades and 1,469 of 1,469 increases, from the second month on).
+- When capacity is short, the AI takes capacity from its weakest own trade if the candidate beats it by `AI_STEAL_MERCHANT_CAPACITY_PROFIT_MARGIN` (decoded).
+- Player automation runs the same code without the random gates, with growth steps of max(5.0, spare capacity / 10), and with no 1.0 cap on new trades (decoded).
+- Because of the random gates, a simulator can match the AI trade list only in totals and distributions, not trade by trade.
+- In an MnT observer game (1337 to 1338, 1.4.10), the AI created about 500 trades and removed about 470 each month, and grew about 120 and shrank about 210. About 64% of losing or empty trades survived the next month. The small-capacity visit gate explains it: when a visit clearly happened, 0 of 856 such trades survived (save, 2,583 trades).
+
 ## Building obsolete
 
 Keywords: obsolete, building upgrade, replacement, on_built
-Related: [Building Prices, Prices, and Goods Demands](#building-prices-prices-and-goods-demands), [Prices, Demand and Markets](#prices-demand-and-markets), [Markets and trade](#markets-and-trade), [Buildings](#buildings), [Production Methods](#production-methods), [AI building choice](../ai/building-choice.md#ai-building-choice), [Estate buildings](government-and-estates.md#estate-buildings)
+Related: [Building Prices, Prices, and Goods Demands](#building-prices-prices-and-goods-demands), [Prices, Demand and Markets](#prices-demand-and-markets), [Markets and trade](#markets-and-trade), [Buildings](#buildings), [Production Methods](#production-methods), [AI building choice](../ai/building-choice.md#ai-building-choice), [Estate buildings](government-and-estates.md#estate-buildings), [Building establishment](#building-establishment)
 
 - A building with `obsolete = X` replaces one level of X when one of its levels is built. Do not add script that removes the X level again. (The user, 2026-11-25. A test with `construct_building = { instant = yes }` gave misleading results.)
 - The engine applies the obsolete replacement after `on_built`, and it reads the new building. If `on_built` destroys the building (`destroy_building = root`), the replacement does nothing. All construction paths go through it: player, AI, `construct_estate_building` and script `construct_building` (tested 2026-11-29 with `mnt_wealth_clear_rubble`). A building that must remove itself after it is built uses `remove_if = { building_level > 0 building_levels_under_construction = 0 }`. `remove_if = { always = yes }` also removes a level under construction, so that level never finishes.
 
+## Building establishment
+
+Keywords: establishment, ESTABLISHMENT_SYSTEM_ENABLED, startup_ramp_target, startup ramp, throughput, production efficiency bonus, STARTUP_MAX_PE_BONUS, STARTUP_DECAY_RATE, local_building_establishment_speed, global_building_establishment_speed, local_building_establishment_reduction, Crowded Establishment, unestablished_buildings, disabled system, building experience, skill over time
+Related: [Buildings](#buildings), [Building obsolete](#building-obsolete), [Production Methods](#production-methods), [Markets and trade](#markets-and-trade), [AI building choice](../ai/building-choice.md#ai-building-choice)
+
+Exe 1.4.9, vanilla files and a save, 2026-12-10. Each fact names how it was confirmed. Nothing here was run in a game with the system on.
+
+- Vanilla ships the system off: `NEconomy` `ESTABLISHMENT_SYSTEM_ENABLED = no`. The define comment says that with `no`, buildings open at 100% throughput, with no production efficiency bonus, no Crowded Establishment penalty and no AI cap per location.
+- Each building stores one establishment progress value (building +0x50). It runs from 0 to the `startup_ramp_target` of its building type (type +0x1b8). The building level scales neither number (decoded).
+- Vanilla sets the targets as script values in `default_values.txt`: guild 240, workshop 240, manufactory 120, mills 60, rural 100. 110 vanilla building types set `startup_ramp_target`. A type with no target has no ramp (GUI `Building.GetHasEstablishmentRamp`).
+- Establishment fraction = progress / target, capped at 1.
+- Throughput = fraction / `ESTABLISHMENT_THROUGHPUT_THRESHOLD` (0.5) below the threshold, and 1 at or above it (decoded 0x142427f40). The vanilla concept text says throughput scales both the inputs and the output. A new building at progress 0 has throughput 0.
+- Production efficiency bonus = (fraction - threshold) x `STARTUP_MAX_PE_BONUS` (0.30), and 0 below the threshold. The vanilla maximum is +15% (decoded 0x142427b40).
+- Each month the location update changes the progress of each building with a level above 0 (decoded 0x143238550). An open building adds the monthly gain. A closed building loses `STARTUP_DECAY_RATE` (1.0) plus the location's `local_building_establishment_reduction`. The result is clamped to 0..target.
+- Monthly gain = (max(0.01, A x (1 + `local_building_establishment_speed` + `global_building_establishment_speed`)) - `local_building_establishment_reduction`) x (1 + `local_<good>_establishment_speed` + `global_<good>_establishment_speed`) x (1 + P x `ESTABLISHMENT_MAX_PROFIT_BONUS` (1.0)) (decoded 0x142442850).
+- A is the market access of the location, clamped to 0.01..1. So the base gain is at most 1 per month.
+- P = building profit / (`ESTABLISHMENT_PROFIT_CAP_PER_LEVEL` (3.0) x level), clamped to 0..1. A building that earns 3 gold per level each month gains at double speed.
+- `<good>` is the good that the building produces. Every good has a local and a global establishment speed modifier.
+- Time to full establishment with no modifiers at full market access: guild and workshop 20 years, manufactory 10 years, rural 100 months, mills 5 years. Full profit halves each time. A reduction above the gain makes the progress fall (gain below 0).
+- A finished construction sets progress only for a new building. If the new building type makes a building in the location obsolete, it starts at the old building's fraction x `ESTABLISHMENT_UPGRADE_TRANSFER_FRACTION` (0.5) x its own target. Any other new building starts at 0 (decoded 0x1425c90d0).
+- A level added to a building that exists does not change its progress. No write was found in the construction code (decoded, not tested). So a fully established level 1 building stays fully established at any later level.
+- A building read from the setup files (`building_manager` in `main_menu/setup/1337/`) starts at its full target. The setup reader copies `startup_ramp_target` into the progress of each building it creates, and it does not test the define (decoded 0x142414810).
+- The save stores the value per building as `establishment_progress`, also with the system off. Save check (MnT, 1437, system off, 164,363 buildings): every value was 0, 100 or 240. 23,225 buildings held their full target and 25,405 buildings of the same 37 types held 0. No manufactory or mill held a value, because none exists in 1337.
+- So with the system off, the value never changes after the start: a setup building keeps its full target and a building built in play keeps 0. A save that gets the define turned on later starts from those values.
+- A location counts its open buildings whose progress is below the target (decoded 0x1431b07c0). This count is the likely input of Crowded Establishment and of `Location.GetBuildingsLackingEstablishmentCount`.
+- The static modifier `unestablished_buildings` ("Crowded Establishment") gives `local_building_establishment_speed = -0.3`. The construction warning text says only one building at a time gains establishment at full speed. When the engine applies the modifier was not decoded.
+- Vanilla script already sets the speed in a few places: burghers pop type +0.25 local, `negative_stability_impact` -0.25, `capital_economy_vs_traditional_economy` +0.2 and -0.25, and the burgher privileges `formal_guilds` -0.33, `trade_monopolies` -0.1, `market_fairs` -0.1.
+- Script cannot read or set establishment: 1.4.9 has no effect, trigger or link for it. The GUI can read it: `Building.GetEstablishmentProgressFraction`, `GetEstablishmentPEBonus`, `GetEstablishmentThroughput`, `GetMonthlyEstablishmentGainValue`, `GetMonthsToFullEstablishment`, `GetIsFullyEstablished`, and `BuildingType.IsEstablishmentSystemEnabled`. `building_view.gui` already shows a piechart and tooltip for a building with a ramp.
+
+### Not verified
+
+- Whether a building that a script creates starts at 0. The setup reader and the construction code are the only places found that set the progress.
+- How the AI cap per location works.
+- The modifier descriptions say that higher literacy of the employed pops speeds establishment up. The gain function has no literacy term. The term may arrive through `local_building_establishment_speed` on the pop type.
+
 ## Buildings
 
 Keywords: buildings, levels, building modifier, raw_modifier, max_levels, employment, allow, location_potential, construction cost, construct_building, estate buildings, setup buildings
-Related: [Token Notes](../script/language.md#token-notes), [When Modifiers Take Effect](../script/modifiers.md#when-modifiers-take-effect), [Proximity and Roads](map-and-setup.md#proximity-and-roads), [Moving Pops Between Countries: add_pop Merges, Destroy Before Copy](pops.md#moving-pops-between-countries-add_pop-merges-destroy-before-copy), [INJECT Adds Values and Merges Only Modifier Blocks](../script/files-and-overrides.md#inject-adds-values-and-merges-only-modifier-blocks), [One Override per Block per Mod](../script/files-and-overrides.md#one-override-per-block-per-mod), [Which Override to Use](../script/files-and-overrides.md#which-override-to-use), [Production Methods](#production-methods), [Building Prices, Prices, and Goods Demands](#building-prices-prices-and-goods-demands), [Prices, Demand and Markets](#prices-demand-and-markets), [Markets and trade](#markets-and-trade), [Building obsolete](#building-obsolete), [AI building choice](../ai/building-choice.md#ai-building-choice), [Estate buildings](government-and-estates.md#estate-buildings)
+Related: [Token Notes](../script/language.md#token-notes), [When Modifiers Take Effect](../script/modifiers.md#when-modifiers-take-effect), [Proximity and Roads](map-and-setup.md#proximity-and-roads), [Moving Pops Between Countries: add_pop Merges, Destroy Before Copy](pops.md#moving-pops-between-countries-add_pop-merges-destroy-before-copy), [INJECT Adds Values and Merges Only Modifier Blocks](../script/files-and-overrides.md#inject-adds-values-and-merges-only-modifier-blocks), [One Override per Block per Mod](../script/files-and-overrides.md#one-override-per-block-per-mod), [Which Override to Use](../script/files-and-overrides.md#which-override-to-use), [Production Methods](#production-methods), [Building Prices, Prices, and Goods Demands](#building-prices-prices-and-goods-demands), [Prices, Demand and Markets](#prices-demand-and-markets), [Markets and trade](#markets-and-trade), [Building obsolete](#building-obsolete), [AI building choice](../ai/building-choice.md#ai-building-choice), [Estate buildings](government-and-estates.md#estate-buildings), [Building establishment](#building-establishment)
 
 - A building's `modifier` block applies once per built level *(user)*. Levels still under construction do not apply it yet *(user)*.
 - `raw_modifier` is not a plain level count: it scales with staffing or input access (see the INJECT notes on the script language page). A one-level production building gave 0.85 or 0 of its `raw_modifier` line (tested 2026-10-03). For an exact level count, read `"location_building_level(building_type:X)"` in a script value.
@@ -176,7 +280,7 @@ Related: [INJECT Adds Values and Merges Only Modifier Blocks](../script/files-an
 
 ## Prices, Demand and Markets
 
-Keywords: prices, construction price, price object, demand, temporary demand, stockpile, goods prices, markets, regional demand, artists, minting, inflation
+Keywords: prices, construction price, price object, demand, temporary demand, negative demand, add_goods_supply, STOCKPILE_TRADE_IMPACT_ON_SUPPLY_SCALE, stockpile, goods prices, markets, regional demand, artists, minting, inflation, market price formula, target price, price_stability, min_price, max_price, MONTHLY_PRICE_CHANGE, relative_raw_material_price, stockpile cap, maximum_stockpile_capacity, tariff_impact_on_price, export_impact_on_demand, price impact
 Related: [Markets Cannot Hold Variables](../script/language.md#markets-cannot-hold-variables), [Variables and Scopes](../script/language.md#variables-and-scopes), [Building Prices, Prices, and Goods Demands](#building-prices-prices-and-goods-demands), [Markets and trade](#markets-and-trade), [Buildings](#buildings), [Production Methods](#production-methods), [Building obsolete](#building-obsolete), [AI building choice](../ai/building-choice.md#ai-building-choice), [Estate buildings](government-and-estates.md#estate-buildings), [More Pop Facts](pops.md#more-pop-facts)
 
 - A building's construction price comes only from its `price` object. Without one, it is the price of the age that unlocks the building (`p_building_age_N`, with gold from `build_price_age_of_<age>`). That price is fixed *(user)*: a later age does not raise it. `construction_demand` is a separate goods demand during construction and does not change the price.
@@ -185,6 +289,9 @@ Related: [Markets Cannot Hold Variables](../script/language.md#markets-cannot-ho
 - The engine weights each construction good by its amount in the construction demand. A plain average of the goods' price ratios is exact only for one-good demands or equal amounts. For five multi-good demands, such as `manufactory_construction` and `mill_construction`, the plain average came out 25% to 59% too high. Script cannot read the amounts of a construction demand, so an exact estimate needs the amounts copied into one script value per demand.
 - Construction demands its whole goods basket every month. The market stockpile lets parallel constructions use more than the market makes. In a shortfall the stockpile cannot refill, so once it runs dry, construction gets only the surplus of those goods counted before temporary demand *(user)*. To explain slow construction in a shortage, check the production surplus and the stockpile of the construction goods.
 - Temporary demand is filled last, after building inputs, pop needs and every other demand (developer statement) *(user)*. Do not infer the fill order from the taken and demanded ratios in a save. Buildings buy through their location's market access, so a building can be short while temporary demand in the same market is full. A save lists each market's demanded and taken goods by source (Pops, Temporary, Building, Trade) under `market_manager`.
+- A market's goods demand and prices change only in the monthly market update on the 1st of the month *(user)*. So a temporary demand that script adds later in the month moves the price only at the next month's update. Waiting a day after the write does not let script read its effect.
+- A good's demand never goes below zero *(user)*. A price falls below its base only when supply is higher than demand. So negative demand, such as a goods demand with a negative amount, can cancel other demand but cannot lower a price below base without supply. A test confirmed it (2026-12-11): a large negative demand took markets without supply to exactly the base price, and markets with supply well below it. The negative demand added nothing to the stockpile.
+- `add_goods_supply` puts goods into a market's stockpile at once, and the market panel shows them as supply *(user)*. Whether a stockpile lowers the price depends on the define `STOCKPILE_TRADE_IMPACT_ON_SUPPLY_SCALE`: the share of the stockpile's extra-trade supply (above `MARKET_MIN_STOCKPILE_TO_ALLOW_EXTRA_TRADE`) that counts toward the price. Vanilla sets it to 0, so a stockpile does not lower the price while that holds *(user)*. In a test with the define at 0 (2026-12-11), a market without supply used its demand from 100 added goods each month, and its target price stayed above base.
 - Vanilla goods `default_market_price` values are round steps of 0.25, such as 0.75, 1.0, 1.25 and 3.25; 0.25 is the smallest step *(user)*.
 - Vanilla keeps ore and refined metal as separate goods with separate icons: `iron` is ore in host rock, and `refined_iron` is a bar. So a raw metal's icon shows only the ore, never an ingot.
 - `destroy_market` must run inside `market = { }`, for example `location:X.market = { destroy_market = {} }`. Called from location scope, it logs "Wrong scope". It acts at once: 162 market centers were gone within the same effect. In 1.4 it takes no `price` or `instant`; both log "Unknown effect" (tested 2026-10-06).
@@ -192,3 +299,56 @@ Related: [Markets Cannot Hold Variables](../script/language.md#markets-cannot-ho
 - For regional demand, cultures, culture groups and religions take a `goods_demand_modifier = { <good> = <factor> }` block, and religions also take `clergy_goods_demand_modifier`. This block is neither a modifier nor a script value. Goods themselves take continent, sub_continent, region and climate demand modifiers.
 - Each artist earns 0.025 (`ARTIST_SALARY_BASE_FACTOR`) x country tax base / possible artists x (1 + `artist_salary_modifier` + `artist_salary_modifier_on_character`) per month (verified 2026-07-24). The divisor is the artist limit, not the number employed, so the total grows linearly with employed artists. Script reads the limit as `modifier:num_possible_artists`. The two salary modifiers add, not multiply. The value is monthly, although the loc calls it a yearly salary, and no breakdown tooltip shows in game.
 - `minting_income_factor`, `minting_inflation_threshold` and `monthly_inflation` exist and did not change between 1.2.5 and 1.3.2.
+
+### Monthly supply and demand build (exe 1.4.9, 2026-12-11)
+
+Facts are decoded from the 1.4.9 exe. Save checks ran on 1.4.10 MnT saves.
+
+- One function per market (MarketMonthly, 0x1425d8750) builds all supply and demand except trade. MarketMonthlyPreProcess reassigns locations to markets and runs market withering; MarketMonthlyRecalcRGO writes no supply or demand (decoded).
+- Order: reset the goods entries, then Base production, then each location in descending market access. Per location: minting, buildings (produce, then take inputs), units, constructions, roads, other consumption, pops. Temporary demand of the market runs last (decoded).
+- The stockpile is not reset each month. Every consumer takes min(need, stockpile) at its turn, and demand records the full need. Production goes into the stockpile at once, so a later consumer can use it. No proportional rationing happens (decoded).
+- Base production of a good = its `base_production` x the unemployed peasants of the market (decoded; save: 118 of 121 markets within 2%).
+- A building's input need and output scale with market access (clamped 0 to 1) x employed / `employment_size`. A building type with `always_add_demands` scales with level x access instead (decoded).
+- A producing building fills every input at its lowest input fill. An upkeep-only building fills at the mean of its input fills (decoded).
+- Building output = `output` x level x employment share x (1 + production efficiency) x fill x access. Production efficiency = local + owner global production efficiency + raw material in province share + `PRODUCTION_EFFIENCY_BONUS_PER_LEVEL` x (level - 1) (decoded; save: building demand within 1% in 93% of 2,499 pairs with stable employment).
+- Each month the profit check moves a building's hiring target by `UNPROFITABLE_BUILDING_WORKERS_LAID_OFF_PERCENTAGE` or `PROFITABLE_BUILDING_WORKERS_REHIRED_PERCENTAGE` (decoded). The daily hiring step is not decoded.
+- Temporary demand: each market entry is a goods demand x scale, with a month counter. In MnT it was 44% of all demand in 1338, mostly provisions (save).
+- Units, constructions, roads and consumption (minting, slave demand) were 3.6% of demand in 1338 (save).
+
+### Market price of a good (exe 1.4.9, 2026-12-10)
+
+Each fact names how it was confirmed. "Emulated" means the engine function ran on test inputs and matched a written port.
+
+- Each month a market moves the price of each good part of the way to a target price: new price = price + `MONTHLY_PRICE_CHANGE` (0.05) x (target - price) (decoded, 0x14324b110).
+- The price step runs in the monthly PostTrades task. It comes after merchant trades, burgher trades and the stockpile cap, so the step uses this month's trade flows (decoded, task body 0x1432646c0).
+- Target price = `default_market_price` x ratio. Ratio = (D + k x S) / (S + k x D). S is supply, D is demand, k is the current age's `price_stability`, capped at 1 (decoded 0x14325cb60; emulated, 11 cases matched).
+- Save check (1.4.9, MnT 1537 save, age 4: k 0.06, `max_price` 5): last month's price from the price history plus one step with this formula gave the saved price in 950 of 972 non-food goods entries, within 0.01%. The misses were mod goods (credit), slaves with no supply or demand, and one masonry entry.
+- The engine adds `SUPPLY_AND_DEMAND_STABILITY_OFFSET_CONSTANT` (1) to S and to D before the ratio. S or D below 0 counts as 0. When S and D are both 0 or less, the target is the default price (emulated).
+- The ratio is clamped to the current age's `min_price` and `max_price` (decoded; emulated). The game shows this range in the tooltip key `PRICE_RANGE_IN_AGE` (vanilla loc).
+- Vanilla ages set `price_stability` 0.1, 0.1, 0.08, 0.06, 0.04, 0.02 and `max_price` 3, 3, 4, 5, 5, 5. No vanilla age sets `min_price` (read from `in_game/common/age/00_default.txt`).
+- So the ratio runs from about k (supply far above demand) to 1/k (demand far above supply), cut at `max_price`. A lower `price_stability` widens both ends. Example (emulated, k 0.1): S 100 and D 50 give 0.58; S 50 and D 100 give 1.74; S 100 and D 0 give 0.11.
+- Some goods get their demand multiplied by 1 + `FOOD_PRICE_IMPACT_ON_PRICES` (0.25) when the market food price (market +0x88) is above `FOOD_PRICE` (0.05). The goods test reads goods field +0x3f0 > 0 (decoded; emulated). That field is not the `food` value: in a 1537 save no food good showed the boost, although every market food price was above 0.05 (save read, 54 cases).
+- Tariffs add to the ratio after the clamp: ratio + tariff x `TARIFF_PRICE_IMPACT` (0.25) x (1 + `tariff_impact_on_price`). A tariff of 0.4 gave ratio 1.1, and 1.15 with `tariff_impact_on_price` 0.5 (emulated). Because the term comes after the clamp, a tariff can push the price above `max_price`.
+- The country for the tariff and for `tariff_impact_on_price` is the owner of the market center location (decoded). The engine caps that country's import tariff rate with `max_tariff` and `max_trade_subventions` (see "Merchant power, merchant capacity and tariffs"). Where the raw rate is stored was not decoded.
+- The supply S in the formula is not the plain market supply. S = supply - burgher imports - merchant imports + `BURGHER_TRADE_IMPACT_ON_SUPPLY_SCALE` (0.25) x max(0, burgher imports - burgher exports) + `TRADE_IMPACT_ON_SUPPLY_SCALE` (0.75) x max(0, merchant imports - merchant exports), floored at 0 (decoded 0x14324ac30; emulated).
+- The demand D works the same way with exports. D = demand - burgher exports - merchant exports + 0.25 x max(0, burgher exports - burgher imports) + 0.75 x max(0, merchant exports - merchant imports), floored at 0 (decoded 0x1432570d0; emulated). The two scales are `BURGHER_TRADE_IMPACT_ON_DEMAND_SCALE` and `TRADE_IMPACT_ON_DEMAND_SCALE`.
+- So only the net trade flow of a good moves its price, and burgher trade moves it a third as much as merchant trade.
+- The country modifier `export_impact_on_demand` multiplies both demand scales by (1 + value), each clamped to 0..1. The engine reads it from the owner of the market center location (decoded, not checked).
+- S also gets `STOCKPILE_TRADE_IMPACT_ON_SUPPLY_SCALE` x the stockpile release (see "Market stockpile"). Vanilla sets that scale to 0, so a full stockpile does not lower the price (emulated with 0.5: a release of 10 added 5 to S).
+- A merchant trade adds its planned volume to the exporting market's demand, but moves only the amount the stockpile can give. The importing market gets the moved amount as supply and stockpile (decoded 0x1425ddfd0). With `TRADE_IMPACT_ON_SUPPLY_AND_DEMAND = no`, trades do not add to supply or demand.
+- After the step, each market goods entry stores a price impact = (price - default price) / default price, clamped to `MIN_PRICE_IMPACT` (-0.33) and `MAX_PRICE_IMPACT` (3.0). The market also keeps the last 120 monthly prices of each good (decoded 0x143249bd0). Goods demand impacts read it (next lines).
+- The save stores this value per goods entry as `impact`. Example: clay at price 0.58179 and base 0.25 has `impact=1.32716` (save read, 1537).
+- A goods demand (a `goods_demand` block) has a price impact in each market: the sum over its goods of (amount / total amount) x that good's clamped price impact. The save lists these per market under `impacts` (decoded 0x14315cbb0 and 0x1428a37d0; save read: `mill_construction` = (0.5 tools at 0.92514 + 4 masonry at 0.22173) / 4.5 = 0.29989, saved 0.29988).
+- So no goods demand impact can go below -0.33 or above 3.0. Single-good demands such as gold sit at exactly 3 when the good is very expensive (save read).
+- `relative_raw_material_price` = (price of the location's raw material in its market - `default_market_price`) / `default_market_price`. It is a fraction, not a percent: -0.5 means half the base price. It has no clamp, and it returns 0 when the location has no market or no raw material (decoded, trigger value function 0x14317c2e0).
+- The script docs list the market links `target_price` (the target) and `market_price` (the current price).
+
+### Market stockpile (exe 1.4.9, 2026-12-10)
+
+- Each good in a market has its own stockpile. The cap is the same for every good: the `maximum_stockpile_capacity` modifier of the market center location (decoded 0x1425dec40). Vanilla GUI reads the same value (`Market.GetCenterLocation.GetModifierValueFixed('maximum_stockpile_capacity')`).
+- Vanilla sources of the cap: the static modifier `market_center` gives 25, `development` gives 5 (scaled by development), and market buildings give 20 to 100 (entrepot 20, market_warehouse 25, trading_hub 30, customs_house 50, funduq 50, stock_exchange 75, clearing_house 100) (read from vanilla files).
+- Once a month, in PostTrades after burgher trade, the engine clamps each stockpile to 0..cap. Goods above the cap are deleted, with no payment (decoded 0x1425dec40). Within the month a stockpile can go above the cap.
+- Merchant trades take goods out of the exporting stockpile and put them into the importing stockpile in the same pass (decoded 0x1425ddfd0). A merchant trade moves at most the exporting stockpile, at most a per-good export amount (entry +0x70, not decoded) and at most its planned volume.
+- Stockpile release ("extra trade" supply): when a stockpile is at least `MARKET_MIN_STOCKPILE_TO_ALLOW_EXTRA_TRADE` (0.5) of the cap, the market offers stockpile x `MARKET_STOCKPILE_PERCENTAGE_FOR_EXTRA_TRADE` (0.05) x ramp as extra supply for trade. The ramp rises from 0 at fill 0.5 to 1 at `MARKET_STOCKPILE_FULL_EXTRA_TRADE_THRESHOLD` (0.75) (decoded 0x14325d690; emulated).
+- A release that ran last month continues below 0.5. Then the ramp goes from 0 at fill 0.4 to 1 at fill 0.5. The 0.1 band is fixed in the engine (emulated: fill 0.45 gives 1.125 of a 100 cap with last month's release, 0 without).
+- The release only feeds trade routing. It changes the price only through `STOCKPILE_TRADE_IMPACT_ON_SUPPLY_SCALE`, which is 0 in vanilla.
