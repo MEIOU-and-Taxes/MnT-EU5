@@ -820,7 +820,7 @@ SLOT_NAMES_FILE = MOD_FOLDER / "main_menu" / "localization" / "english" / "repla
 RGO_PREFIX = "RGO_building_"
 
 
-def slot_name(building, names, provisions_methods):
+def slot_name(is_farm, names, provisions_methods):
     """The name of one method slot, from the methods in it. None leaves the name as written by hand."""
     if any(name == "mnt_no_credit_financing" or name.startswith("mnt_fin_") for name in names):
         return "$mnt_credit_financing_slot$"
@@ -829,7 +829,7 @@ def slot_name(building, names, provisions_methods):
         return "Preservation"
     if any(name in provisions_methods for name in names):
         return "Provisions"
-    if building.startswith(RGO_PREFIX):
+    if is_farm:
         return "Base Extraction" if any(name.endswith("_basic") for name in names) else "Advanced Production"
     return None
 
@@ -844,6 +844,9 @@ def slot_names(buildings, methods):
     print()
     print(title("slot names"))
     for building in owners:
+        # A farm tier replaces the RGO building it lists as obsolete, so it names its slots the same way
+        is_farm = building.startswith(RGO_PREFIX) or any(
+            key == "obsolete" and str(value).startswith(RGO_PREFIX) for key, _, value in buildings[building][0])
         slots = [[name for name, _, _ in value] for key, _, value in buildings[building][0]
                  if key in ("unique_production_methods", "possible_production_methods") and isinstance(value, list)]
         key_line = re.compile(r"^ " + re.escape(building) + r"_slot_(\d+):")
@@ -851,11 +854,11 @@ def slot_names(buildings, methods):
         old = {int(key_line.match(lines[index]).group(1)): lines[index] for index in places}
         new = dict(old)
         for number, names in enumerate(slots):
-            name = slot_name(building, names, methods)
+            name = slot_name(is_farm, names, methods)
             if name:
                 new[number] = f' {building}_slot_{number}: "{name}"'
         # A farm's slots are all named here, so a name past its last slot is left over from an older layout
-        if building.startswith(RGO_PREFIX):
+        if is_farm:
             new = {number: line for number, line in new.items() if number < len(slots)}
         shown = ", ".join(re.search(r'"(.*)"', new[number]).group(1) if number in new else "?" for number in range(len(slots)))
         line = f"{pad(building_name(building), 28)} {shown}"
