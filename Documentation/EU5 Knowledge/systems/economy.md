@@ -204,11 +204,12 @@ Facts are decoded from the 1.4.9 exe. Save checks ran on 1.4.10.
 
 ## Building obsolete
 
-Keywords: obsolete, building upgrade, replacement, on_built
+Keywords: obsolete, building upgrade, replacement, on_built, upgrade path, chain, tier
 Related: [Building Prices, Prices, and Goods Demands](#building-prices-prices-and-goods-demands), [Prices, Demand and Markets](#prices-demand-and-markets), [Markets and trade](#markets-and-trade), [Buildings](#buildings), [Production Methods](#production-methods), [AI building choice](../ai/building-choice.md#ai-building-choice), [Estate buildings](government-and-estates.md#estate-buildings), [Building establishment](#building-establishment)
 
 - A building with `obsolete = X` replaces one level of X when one of its levels is built. Do not add script that removes the X level again. (The user, 2026-11-25. A test with `construct_building = { instant = yes }` gave misleading results.)
 - The engine applies the obsolete replacement after `on_built`, and it reads the new building. If `on_built` destroys the building (`destroy_building = root`), the replacement does nothing. All construction paths go through it: player, AI, `construct_estate_building` and script `construct_building` (tested 2026-11-29 with `mnt_wealth_clear_rubble`). A building that must remove itself after it is built uses `remove_if = { building_level > 0 building_levels_under_construction = 0 }`. `remove_if = { always = yes }` also removes a level under construction, so that level never finishes.
+- A building in a chain names only the building directly below it. Two `obsolete` lines merge two chains into one, as vanilla `armory` does for `provincial_garrison` and `korean_barracks`; they do not skip a tier. The Upgrade Path panel draws one path for each `obsolete` line, so a tier 3 that also names tier 1 shows twice. A level added by `change_building_level_in_location` does not replace the building below; only construction does. (The user and a test, 2026-12-12.)
 
 ## Building establishment
 
