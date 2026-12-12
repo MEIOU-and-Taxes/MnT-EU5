@@ -107,6 +107,10 @@ HELP = {
                    "added to the base level, before the multipliers. Minimum: the level is at least this.",
     "level_floor": "The lowest level, after every other setting.",
     "level_ceiling": "The highest level, after every other setting.",
+    "max_level_from_rgo_levels": "Max level from the levels of these RGO buildings in the location at the start.",
+    "max_level_base": "Max level before the RGO levels add theirs.",
+    "max_level_per_rgo_level": "Max levels each RGO building level adds.",
+    "place_only_with_raw_material": "Placed only where the location's raw material is one of these goods.",
     "distribution_group": "Building types that share this level.",
     "food_per_unit": "Food in one unit of each good.",
     "milk_food": "Food in one unit of each milk type. Recipes use milk as an input with no good and no cost.",
@@ -126,6 +130,8 @@ HELP = {
 YES_NO = {"kind": "choice", "choices": ["yes", "no"]}
 BUILDING_FIELDS = {
     "report_building_types": {"kind": "list", "names": "buildings"},
+    "max_level_from_rgo_levels": {"kind": "list", "names": "buildings"},
+    "place_only_with_raw_material": {"kind": "list", "names": "goods"},
     "pop_types_counted_for_levels": {"kind": "list", "names": "pop_types"},
     "respect_technology": YES_NO,
     "place_secondary_rgos": YES_NO,

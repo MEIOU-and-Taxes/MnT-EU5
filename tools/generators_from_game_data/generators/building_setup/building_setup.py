@@ -95,7 +95,7 @@ POP_STEP_SETTINGS = (BASE_LEVEL_SETTINGS + ["final_level_multiplier", "additive_
 LEVEL_SETTINGS = POP_STEP_SETTINGS + ["fixed_level", "level_floor", "level_ceiling"]
 # Which settings are valid in each kind of section, used to catch typos and misplaced settings
 RGO_BUILDING_SETTINGS = ["place", "place_as_secondary", "secondary_rgo_priority", "main_rgo_multiplier", "destroy_vanilla_building_levels_before_counting"] + LEVEL_SETTINGS
-OTHER_BUILDING_SETTINGS = ["place", "destroy_vanilla_building_levels_before_counting"] + LEVEL_SETTINGS
+OTHER_BUILDING_SETTINGS = ["place", "destroy_vanilla_building_levels_before_counting"] + LEVEL_SETTINGS + ["max_level_from_rgo_levels", "max_level_base", "max_level_per_rgo_level", "place_only_with_raw_material"]
 # A building in a distribution group gets its level from the group, so it can only set its own limits
 GROUP_SETTING = "distribution_group"
 GROUP_SETTINGS = [GROUP_SETTING] + OTHER_BUILDING_SETTINGS
@@ -315,7 +315,7 @@ def name_sections(sections, building_types, for_rgo_buildings):
         elif not for_rgo_buildings and GROUP_SETTING in section:
             named[name] = section
         else:
-            example = "[RGO_building_lumber]" if for_rgo_buildings else "[victualling_house]"
+            example = "[RGO_building_lumber]" if for_rgo_buildings else "[provisions_market]"
             group = "" if for_rgo_buildings else f", or is a distribution group with a {GROUP_SETTING} list"
             raise Problem(f"[{name}] is not a building type in the mod or the game. A section is named with a building type's key, "
                           f"like {example}, or is [general] or [{shown(default_section)}]{group}.")
@@ -502,11 +502,18 @@ def building_rules(sections, placeable, default_section, group_of=None):
             "fixed_level_mode": chain.fixed_level_mode(),
             "level_floor": chain.number("level_floor", whole=True),
             "level_ceiling": chain.number("level_ceiling", whole=True),
+            "max_level_from_rgo_levels": read_name_list(shown(chain.where("max_level_from_rgo_levels")), "max_level_from_rgo_levels",
+                                                        chain.text("max_level_from_rgo_levels")),
+            "max_level_base": chain.number("max_level_base") or 0,
+            "max_level_per_rgo_level": chain.number("max_level_per_rgo_level") or 1,
+            "place_only_with_raw_material": read_name_list(shown(chain.where("place_only_with_raw_material")), "place_only_with_raw_material",
+                                                           chain.text("place_only_with_raw_material")),
         }
         # A building type in a distribution group gets its level from the group
-        if (uses_pop_steps and rules["place"] and building not in group_of and rules["thousand_pops_per_level"] is None
-                and rules["development_per_level"] is None and rules["fixed_level"] is None):
-            raise Problem(f"[{building}] has no base level. Fill in thousand_pops_per_level, development_per_level or fixed_level.")
+        if (uses_pop_steps and rules["place"] and building not in group_of and no_base_level(rules)
+                and rules["percentage_of_building_max_level"] is None):
+            raise Problem(f"[{building}] has no base level. Fill in thousand_pops_per_level, development_per_level, fixed_level "
+                          "or percentage_of_building_max_level.")
         if default_section == RGO_DEFAULT_SECTION:
             rules["place_as_secondary"] = chain.yes_no("place_as_secondary")
             rules["secondary_rgo_priority"] = chain.number("secondary_rgo_priority") or 0
@@ -697,14 +704,14 @@ def write_script_file(path, text):
 
 
 def clear_setup_for_new_game_data():
-    """Takes away the three files this script writes, so the dump reports a game start without them."""
+    """Takes away the files this script writes, so the dump reports a game start without them."""
     for path in (RGO_OUTPUT_FILE, BUILDING_OUTPUT_FILE, REMOVALS_EFFECT_FILE):
         if path.is_file():
             path.unlink()
             print(f"Deleted {shown_path(path)}")
     print(f"\nThe dump in {shown_path(DUMP_EFFECT_FILE)} is on and now runs at game start.\n"
           "Deploy the mod, start a new game, and close it once the country selection screen shows.\n"
-          "Then run this script again. It reads the dump, writes the three files back and turns the dump off.")
+          "Then run this script again. It reads the dump, writes the files back and turns the dump off.")
 
 
 # ----------------------------------------------------------------- game data
@@ -960,9 +967,18 @@ def base_level(rules, pops, facts):
     return base
 
 
+def no_base_level(rules):
+    return rules["thousand_pops_per_level"] is None and rules["development_per_level"] is None and rules["fixed_level"] is None
+
+
 def building_level(rules, pops, facts, multiplier, game_max_level, existing):
-    """How many levels to add on top of the levels already in the location. 0 means none."""
+    """How many levels to add on top of the levels already in the location. 0 means none.
+    With no other base level, percentage_of_building_max_level sets the level itself."""
     fixed = fixed_level_at(rules, facts)
+    if no_base_level(rules) and rules["percentage_of_building_max_level"] is not None:
+        if game_max_level is None:
+            return 0
+        return max(round_level(rules, game_max_level * rules["percentage_of_building_max_level"] / 100) - existing, 0)
     if final_fixed_level(rules):
         # A rank the list leaves out gets no building, whatever the floor says
         if fixed is None:
@@ -1015,6 +1031,7 @@ class Placement:
         self.counts = collections.Counter()
         self.removals = {}
         self.settled = set()
+        self.levels = {}
 
     def counted_levels(self, facts, building):
         """The starting levels that count toward the limits. None of them count when they are about to be removed."""
@@ -1034,6 +1051,8 @@ class Placement:
         else:
             added = level
             self.counts["placed on top of levels already there"] += existing > 0
+        self.levels[(location, building)] = (level if self.rules[building]["destroy_vanilla_building_levels_before_counting"]
+                                             else existing + added)
         if added >= 1:
             self.lines.append(f"\t{building} = {{ tag = {owner} level = {added} location = {location} }}\n")
 
@@ -1092,7 +1111,7 @@ def place_rgo_buildings(game_data, general, rules, cannot_build):
         for building, level, _ in candidates[:general["max_secondary_rgos_per_location"]]:
             setup.settle(facts, owner, location, building, level)
             setup.counts["secondary buildings"] += 1
-    return setup.strip_untouched_locations(game_data, general, cannot_build)
+    return (*setup.strip_untouched_locations(game_data, general, cannot_build), setup.levels)
 
 
 def group_member_room(rules, game_max_level, counted):
@@ -1105,9 +1124,22 @@ def group_member_room(rules, game_max_level, counted):
     return max(min(limits) - counted, 0) if limits else None
 
 
-def place_other_buildings(game_data, general, rules, groups, cannot_build):
+def rgo_levels_at_start(game_data, rgo_rules, rgo_placed):
+    """{(location, RGO building): its level once setup is done}: the level placed, or the starting level the setup keeps."""
+    levels = {}
+    for location, facts in game_data["locations"].items():
+        for building, found in facts["buildings"].items():
+            if building in rgo_rules and not rgo_rules[building]["destroy_vanilla_building_levels_before_counting"]:
+                levels[(location, building)] = int(found["level"] or 0)
+    levels.update(rgo_placed)
+    return levels
+
+
+def place_other_buildings(game_data, general, rules, groups, cannot_build, rgo_levels=None):
     """Places non-RGO buildings. Distribution groups are handled first: the group's level is split
-    round-robin among its members. Standalone building types are placed individually after."""
+    round-robin among its members. Standalone building types are placed individually after.
+    A building type with max_level_from_rgo_levels takes its max level from the RGO levels the setup places,
+    which the dump cannot see because it runs before the RGO setup does."""
     setup = Placement(rules)
     grouped = {member for members in groups.values() for member in members}
     for location, facts, owner, pops, blocked in owned_locations(game_data, general, cannot_build):
@@ -1149,8 +1181,15 @@ def place_other_buildings(game_data, general, rules, groups, cannot_build):
             found = facts["buildings"].get(building)
             if not building_rules_here["place"] or not found or not found["can_build"]:
                 continue
+            raw_materials = building_rules_here["place_only_with_raw_material"]
+            if raw_materials and str(facts["raw_material"]) not in raw_materials:
+                continue
+            max_level = found["max_level"]
+            if building_rules_here["max_level_from_rgo_levels"]:
+                rgo_level = sum((rgo_levels or {}).get((location, rgo), 0) for rgo in building_rules_here["max_level_from_rgo_levels"])
+                max_level = building_rules_here["max_level_base"] + rgo_level * building_rules_here["max_level_per_rgo_level"]
             level = building_level(building_rules_here, pops, facts, location_multiplier(building_rules_here, facts, pops),
-                                   found["max_level"], setup.counted_levels(facts, building))
+                                   max_level, setup.counted_levels(facts, building))
             if level < 1:
                 continue
             if building in blocked:
@@ -1402,15 +1441,20 @@ def main(making_game_data=False, dry_run=False, preview_folder=None):
         check_named_locations(game_data["locations"])
         cannot_build = {tag: set(buildings) for tag, buildings in game_data["cannot_build"].items()}
 
-        rgo_lines, rgo_counts, rgo_removals = place_rgo_buildings(game_data, rgo.general, rgo.rules, cannot_build)
-        other_lines, other_counts, other_removals = place_other_buildings(game_data, other.general, other.rules, other.groups, cannot_build)
+        for building, rules in other.rules.items():
+            unknown_rgos = [name for name in rules.get("max_level_from_rgo_levels", []) if name not in rgo.rules]
+            if unknown_rgos:
+                raise Problem(f"[{building}] max_level_from_rgo_levels has " + ", ".join(unknown_rgos) + ", which is not an RGO building type.")
+        rgo_lines, rgo_counts, rgo_removals, rgo_placed = place_rgo_buildings(game_data, rgo.general, rgo.rules, cannot_build)
+        other_lines, other_counts, other_removals = place_other_buildings(game_data, other.general, other.rules, other.groups, cannot_build,
+                                                                          rgo_levels_at_start(game_data, rgo.rules, rgo_placed))
     except Problem:
         # The next dump needs the new effect, so it is written even when the setup files cannot be
         if dump_note and not dry_run:
             write_script_file(DUMP_EFFECT_FILE, dump_text)
         raise
 
-    # Write the three output files and the settings the window passed, then print a summary
+    # Write the output files and the settings the window passed, then print a summary
     removals = {**rgo_removals, **other_removals}
     contents = {
         RGO_OUTPUT_FILE: setup_file_bytes(RGO_SETTINGS_FILE, rgo_lines),
