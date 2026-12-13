@@ -109,6 +109,9 @@ User explanation, 2026-10-28. Exact formulas are not relevant for design work.
 ### Trade capacity cost (measured in game, 1.4.5, 2026-10-28)
 
 - Capacity used by a trade = amount x goods transport weight x (1 + max(0, route cost - trade_range) / MERCHANT_DISTANCE_COST_DIVISOR). 654 of 665 trades matched the tooltip route cost within 3%.
+- A country's trade range = `trade_range` x (1 + `trade_range_modifier`), with no clamp or define. It refreshes with the country's modifiers (decoded 0x143adf480; save check: Castile 1000 x 1.10 from the maritime law `protect_trade_routes`, Genoa 1000 x 1.25, both exact).
+- The route cost of a trade = `MERCHANT_ROUTE_COST_MULTIPLIER` x (port cost + sea cost / (1 + sea eff) + land cost / (1 + land eff) + mixed cost / (1 + (sea eff + land eff) / 2)). Sea eff and land eff are the owner's `trade_sea_efficiency` and `trade_land_efficiency`, each floored at -0.95. Port cost is not scaled. The four costs are the save's `market_pair_costs` between the trade's from and to markets (decoded 0x143250430; save check: 730 of 795 countries fit one range).
+- The societal value `land_vs_naval` is the main source of those efficiencies: at the left end sea -0.66 and land +0.20, at the right end sea +0.20 and land -0.40, in proportion to the slider (decoded; Genoa at +65 fits sea +0.130 and land -0.260).
 - Script can measure it per trade: trade_capacity / (trade_volume x Goods.GetTransportWeight) gives the distance multiplier.
 - The route cost depends on the owner country (its trade efficiency modifiers), not only on the two markets.
 - Each change between land and boat adds TRADE_PORT_COST x 5 to the route cost. Harbors lower it.
@@ -162,7 +165,10 @@ Each fact names how it was confirmed. The localization calls merchant power "Tra
 
 - Each month the market adds, for each of its locations, power and capacity to the location owner's entry in that market (decoded, MarketMonthly 0x1425d8750).
 - Power from a location = `local_merchant_power` x (1 + owner `global_merchant_power`) (decoded).
-- Capacity from a location = `local_merchant_capacity` x (1 + `local_merchant_capacity_modifier` + owner `global_merchant_capacity_modifier`) (decoded).
+- Capacity from a location = `local_merchant_capacity` x (1 + `local_merchant_capacity_modifier` + owner `global_merchant_capacity_modifier`), to the location owner, not the controller. Sea locations give none (decoded).
+- A building's capacity scales with level x mean input fill of its production lines x employment share (employed / (level x `employment_size`)). One more per-country value of the owner multiplies it; it is not identified, and buildings have no maintenance slider (user). This holds for `merchant_capacity_from_building` and for the building's `local_merchant_capacity`, since the location modifier refresh applies the building's `modifier` block with the same scale. Only open buildings count, and only when the owner is not at war with the location's controller (decoded 0x14243ed40, 0x1431b07c0; save check: saved over predicted median 1.05 in 1338, 1.13 in 1637, the rest is capacity modifiers).
+- `merchant_capacity_from_building` x (1 + building owner `global_merchant_capacity_modifier`) goes to the building owner, with no local modifier (decoded).
+- Save `original_capacity` is the country's own sources. `capacity` is that x (1 - `merchants_to_overlord_fraction`) plus the shares received from subjects. Colonial subjects in the 1637 save keep exactly 0.670 (decoded, save).
 - Buildings add `merchant_power_from_building` and `merchant_capacity_from_building`, also in foreign locations. Maritime presence, temporary entries such as a trade focus, other countries and an overlord share also appear in the power tooltip (decoded tooltip 0x1432127b0, keys `MERCHANT_*_ENTRY`). Their formulas were not decoded.
 - No split happens between countries. Each country keeps the capacity its own sources give. The market `capacity` is the sum of the country entries (save, MnT 1537: 5 of 6 markets matched exactly, the sixth within 1.4%).
 - Capacity is not proportional to power. In one market, the capacity to power ratio ranged from 0.007 to 2.05 between countries (save).

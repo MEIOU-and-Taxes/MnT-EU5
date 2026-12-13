@@ -183,3 +183,11 @@ Related: [Estate spending (engine, 1.4.9)](#estate-spending-engine-149), [Estate
 - Estate privileges take an undocumented `ai_weight`, a script value that vanilla `dhimmi_estate.txt` uses *(user)*. A negative value stops the AI from granting the privilege, but it never makes the AI revoke one it already has. For revocation, use the AI-only modifier `revoke_privileges_importance_modifier`.
 - `every_estate` > `every_building_owned_by_estate` gives the buildings an estate owns. The engine tracks estate ownership itself, so a mod needs no map of its own for it.
 - Complacency is a 0 to 100 engine value (`add_complacency`, `set_complacency`). `complacency_percentage` reads it as a fraction: vanilla `decline_of_empire` starts at `complacency_percentage >= 0.75`.
+
+## Government reform phase-in (tested 1.4.9, 2026-12-12)
+
+Keywords: government reform, years, country_modifier, phase-in, modifier strength
+Related: [Estates](#estates), [More Estate Facts](#more-estate-facts)
+
+- A reform's `country_modifier` does not apply in full at once. It grows over the reform's `years` value. With `years = 2`, `agricultural_cultivation` gave 10% of its values two days into a new game, 42% in another country one year in, and full values after two years.
+- Every line of the reform scales by the same share, so a test of a reform modifier must read it after `years` have passed, or compare it to another line of the same reform.
