@@ -9,21 +9,80 @@ mnt_refresh_burgher_trade_credit_demand_market = {
 		clear_variable_list = mnt_credit_burgher_trade_locations
 	}
 	set_local_variable = { name = mnt_credit_trade_capacity_total value = 0 }
-	# Perf: compute total capacity with an unsorted single pass over all locations in the market;
-	# only build the sorted top-25 GUI tooltip list for markets where a human player is present.
-	every_location_in_market = {
-		limit = { num_pop_type:burghers > 0 }
-		change_local_variable = {
-			name = mnt_credit_trade_capacity_total
-			add = {
-				value = 1
-				add = modifier:local_trades_per_burgher
-				if = {
-					limit = { exists = owner }
-					add = owner.modifier:global_trades_per_burgher
+	# Perf Pack 12: When called from monthly_market_balanced_pulse_MnT (mnt_mkt_fuse_provisions), fuse the
+	# provisions food demand scan into this same single every_location_in_market pass.
+	if = {
+		limit = { has_local_variable = mnt_mkt_fuse_provisions }
+		set_local_variable = { name = mnt_food value = 0 }
+		every_location_in_market = {
+			if = {
+				limit = { num_pop_type:burghers > 0 }
+				change_local_variable = {
+					name = mnt_credit_trade_capacity_total
+					add = {
+						value = 1
+						add = modifier:local_trades_per_burgher
+						if = {
+							limit = { exists = owner }
+							add = owner.modifier:global_trades_per_burgher
+						}
+						min = 0
+						multiply = num_pop_type:burghers
+					}
 				}
-				min = 0
-				multiply = num_pop_type:burghers
+			}
+			if = {
+				limit = { has_owner = yes }
+				# The engine reports consumption as a negative number
+				change_local_variable = { name = mnt_food subtract = food_consumption }
+				# Decay on the province stockpile, counted only at the province capital and includes
+				# the country's decay rate plus the location's, reduced by the location's food preservation
+				if = {
+					limit = { is_province_capital = yes }
+					set_local_variable = { name = mnt_prov_food value = province.province_food }
+					if = {
+						limit = { local_var:mnt_prov_food > 0 }
+						set_local_variable = {
+							name = mnt_food_pres_mult
+							value = {
+								value = 1
+								subtract = modifier:local_food_preservation_efficiency_modifier
+								min = 0
+							}
+						}
+						change_local_variable = {
+							name = mnt_food
+							add = {
+								value = owner.modifier:global_food_decay
+								add = modifier:local_food_decay
+								min = 0
+								multiply = local_var:mnt_food_pres_mult
+								multiply = local_var:mnt_prov_food
+							}
+						}
+					}
+				}
+			}
+		}
+		mnt_provisions_apply_food_demand_market = yes
+	}
+	else = {
+		# Perf: compute total capacity with an unsorted single pass over all locations in the market;
+		# only build the sorted top-25 GUI tooltip list for markets where a human player is present.
+		every_location_in_market = {
+			limit = { num_pop_type:burghers > 0 }
+			change_local_variable = {
+				name = mnt_credit_trade_capacity_total
+				add = {
+					value = 1
+					add = modifier:local_trades_per_burgher
+					if = {
+						limit = { exists = owner }
+						add = owner.modifier:global_trades_per_burgher
+					}
+					min = 0
+					multiply = num_pop_type:burghers
+				}
 			}
 		}
 	}
@@ -90,23 +149,61 @@ mnt_refresh_burgher_trade_credit_demand_market = {
 		}
 	}
 
+	# Perf Pack 12: 0.5% relative deadband before churning temporary_demand in engine market tables.
 	if = {
 		limit = { local_var:mnt_credit_trade_financing > 0 }
+		set_local_variable = { name = mnt_credit_trade_need_update value = 1 }
 		if = {
-			limit = { has_temporary_demand = demand:mnt_credit_merchant_trade_demand1 }
-			remove_temporary_demand = demand:mnt_credit_merchant_trade_demand1
-			add_temporary_demand = {
-				type = demand:mnt_credit_merchant_trade_demand2
-				months = -1
-				scale = local_var:mnt_credit_trade_financing
+			limit = {
+				OR = {
+					has_temporary_demand = demand:mnt_credit_merchant_trade_demand1
+					has_temporary_demand = demand:mnt_credit_merchant_trade_demand2
+				}
+				location = {
+					has_variable = mnt_credit_burgher_trade_demand_live
+					var:mnt_credit_burgher_trade_demand_live > 0
+				}
+			}
+			set_local_variable = { name = mnt_credit_trade_live value = location.var:mnt_credit_burgher_trade_demand_live }
+			set_local_variable = {
+				name = mnt_credit_trade_delta
+				value = { value = local_var:mnt_credit_trade_financing subtract = local_var:mnt_credit_trade_live }
+			}
+			if = {
+				limit = { local_var:mnt_credit_trade_delta < 0 }
+				change_local_variable = { name = mnt_credit_trade_delta multiply = -1 }
+			}
+			if = {
+				limit = {
+					local_var:mnt_credit_trade_delta <= { value = local_var:mnt_credit_trade_live multiply = 0.005 }
+				}
+				set_local_variable = { name = mnt_credit_trade_need_update value = 0 }
 			}
 		}
-		else = {
-			remove_temporary_demand = demand:mnt_credit_merchant_trade_demand2
-			add_temporary_demand = {
-				type = demand:mnt_credit_merchant_trade_demand1
-				months = -1
-				scale = local_var:mnt_credit_trade_financing
+		if = {
+			limit = { local_var:mnt_credit_trade_need_update = 1 }
+			if = {
+				limit = { has_temporary_demand = demand:mnt_credit_merchant_trade_demand1 }
+				remove_temporary_demand = demand:mnt_credit_merchant_trade_demand1
+				add_temporary_demand = {
+					type = demand:mnt_credit_merchant_trade_demand2
+					months = -1
+					scale = local_var:mnt_credit_trade_financing
+				}
+			}
+			else = {
+				remove_temporary_demand = demand:mnt_credit_merchant_trade_demand2
+				add_temporary_demand = {
+					type = demand:mnt_credit_merchant_trade_demand1
+					months = -1
+					scale = local_var:mnt_credit_trade_financing
+				}
+			}
+			location = {
+				set_variable = {
+					name = mnt_credit_burgher_trade_demand_live
+					value = local_var:mnt_credit_trade_financing
+				}
 			}
 		}
 	}
@@ -119,6 +216,9 @@ mnt_refresh_burgher_trade_credit_demand_market = {
 		}
 		remove_temporary_demand = demand:mnt_credit_merchant_trade_demand1
 		remove_temporary_demand = demand:mnt_credit_merchant_trade_demand2
+		location = {
+			set_variable = { name = mnt_credit_burgher_trade_demand_live value = 0 }
+		}
 	}
 }
 

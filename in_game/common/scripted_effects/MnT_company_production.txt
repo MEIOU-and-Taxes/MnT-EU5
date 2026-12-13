@@ -2557,6 +2557,15 @@ mnt_company_fprod_quarterly_repatriation = {
 		limit = { NOT = { has_global_variable = mnt_co_fprod_next_day } }
 		set_global_variable = { name = mnt_co_fprod_next_day value = 1 }
 	}
+	# Perf Pack 12: Fix gcd(3, 15) = 3 aliasing (which collapsed 15 slots into 5 days per bucket).
+	# Rebalance existing saves once onto a 16-day coprime cycle (gcd(3, 16) = 1).
+	set_local_variable = { name = mnt_co_fprod_rebalance_slots value = 0 }
+	if = {
+		limit = { NOT = { has_global_variable = mnt_co_fprod_day_slot_v2 } }
+		set_global_variable = { name = mnt_co_fprod_day_slot_v2 value = 1 }
+		set_global_variable = { name = mnt_co_fprod_next_day value = 1 }
+		set_local_variable = { name = mnt_co_fprod_rebalance_slots value = 1 }
+	}
 
 	every_in_global_list = {
 		variable = mnt_stock_all_companies
@@ -2620,16 +2629,21 @@ mnt_company_fprod_quarterly_repatriation = {
 			}
 		}
 		if = {
-			limit = { NOT = { has_variable = mnt_co_fprod_day_slot } }
+			limit = {
+				OR = {
+					NOT = { has_variable = mnt_co_fprod_day_slot }
+					local_var:mnt_co_fprod_rebalance_slots = 1
+				}
+			}
 			set_variable = { name = mnt_co_fprod_day_slot value = global_var:mnt_co_fprod_next_day }
 			change_global_variable = { name = mnt_co_fprod_next_day add = 1 }
 			if = {
-				limit = { global_var:mnt_co_fprod_next_day > 15 }
+				limit = { global_var:mnt_co_fprod_next_day > 16 }
 				set_global_variable = { name = mnt_co_fprod_next_day value = 1 }
 			}
 		}
 
-		# Perf Pack 11: Spread active monthly bucket across 15 days (1-2 companies/day) instead of one synchronous burst.
+		# Perf Pack 12: Spread active monthly bucket evenly across 16 coprime days instead of 5 aliased days.
 		if = {
 			limit = { var:mnt_co_fprod_bucket = global_var:mnt_co_fprod_month_mod }
 			set_local_variable = { name = mnt_co_fprod_dispatch_day value = var:mnt_co_fprod_day_slot }
@@ -2665,6 +2679,14 @@ mnt_company_fprod_run_single_company = {
 			if = {
 				limit = { is_subject = yes exists = overlord }
 				set_local_variable = { name = mnt_fprod_co_has_ovl value = 1 }
+			}
+			# Perf Pack 12: COGS & Factory Wages are purely UI financial-statement display breakdowns (0 gameplay impact).
+			# Compute them during quarterly repatriation only when human-played or currently selected in a player's UI;
+			# any other company computes them on-demand when clicked via mnt_company_fprod_refresh_cogs_wages.
+			set_local_variable = { name = mnt_fprod_calc_ui_cogs value = 0 }
+			if = {
+				limit = { mnt_stock_is_human_watched = yes }
+				set_local_variable = { name = mnt_fprod_calc_ui_cogs value = 1 }
 			}
 			# Distance / factor-agency remittance friction damping from commercial/financial advances (zero-sum: leakage stays in host city wealth pool).
 			set_local_variable = { name = mnt_fprod_dist_damp value = 1.0 }
@@ -2705,43 +2727,47 @@ mnt_company_fprod_run_single_company = {
 
 					# Exact quarterly Input Materials (COGS) & M&T Local Factory Wages for accounting-clean P&L.
 					# Disjoint from EPBM Buildings upkeep (skips maintenance/credit PMs).
-					set_local_variable = { name = mnt_fprod_b_mat value = 0 }
+					# Perf Pack 12: only scanned on human-played / UI-selected companies here; other companies refresh on-demand on click.
 					if = {
-						limit = { scope:mnt_fprod_loc = { exists = market } }
-						scope:mnt_fprod_loc.market = { save_temporary_scope_as = mnt_fprod_mkt }
-						clear_local_variable_list = mnt_fprod_seen_goods
-						every_production_method_of_building = {
-							limit = {
-								exists = produced_goods
-								NOT = { produced_goods = goods:credit }
-								any_required_goods = { count >= 1 }
-							}
-							every_required_goods = {
-								limit = { NOT = { is_target_in_local_variable_list = { name = mnt_fprod_seen_goods target = this } } }
-								add_to_local_variable_list = { name = mnt_fprod_seen_goods target = this }
-								save_temporary_scope_as = mnt_fprod_good
-								change_local_variable = {
-									name = mnt_fprod_b_mat
-									add = {
-										value = "price_in_market(scope:mnt_fprod_mkt)"
-										multiply = "scope:mnt_fprod_bldg.building_goods_input(scope:mnt_fprod_good)"
-										min = 0
+						limit = { local_var:mnt_fprod_calc_ui_cogs = 1 }
+						set_local_variable = { name = mnt_fprod_b_mat value = 0 }
+						if = {
+							limit = { scope:mnt_fprod_loc = { exists = market } }
+							scope:mnt_fprod_loc.market = { save_temporary_scope_as = mnt_fprod_mkt }
+							clear_local_variable_list = mnt_fprod_seen_goods
+							every_production_method_of_building = {
+								limit = {
+									exists = produced_goods
+									NOT = { produced_goods = goods:credit }
+									any_required_goods = { count >= 1 }
+								}
+								every_required_goods = {
+									limit = { NOT = { is_target_in_local_variable_list = { name = mnt_fprod_seen_goods target = this } } }
+									add_to_local_variable_list = { name = mnt_fprod_seen_goods target = this }
+									save_temporary_scope_as = mnt_fprod_good
+									change_local_variable = {
+										name = mnt_fprod_b_mat
+										add = {
+											value = "price_in_market(scope:mnt_fprod_mkt)"
+											multiply = "scope:mnt_fprod_bldg.building_goods_input(scope:mnt_fprod_good)"
+											min = 0
+										}
 									}
 								}
 							}
+							clear_local_variable_list = mnt_fprod_seen_goods
 						}
-						clear_local_variable_list = mnt_fprod_seen_goods
-					}
-					change_local_variable = { name = mnt_fprod_mat_mo add = local_var:mnt_fprod_b_mat }
-					if = {
-						limit = { scope:mnt_fprod_loc = { has_variable = mnt_wealth_current_wage_rate var:mnt_wealth_current_wage_rate > 0 } }
-						change_local_variable = {
-							name = mnt_fprod_wage_mo
-							add = {
-								value = local_var:mnt_fprod_b_prof
-								add = local_var:mnt_fprod_b_mat
-								multiply = { value = scope:mnt_fprod_loc.var:mnt_wealth_current_wage_rate min = 0 max = 1 }
-								min = 0
+						change_local_variable = { name = mnt_fprod_mat_mo add = local_var:mnt_fprod_b_mat }
+						if = {
+							limit = { scope:mnt_fprod_loc = { has_variable = mnt_wealth_current_wage_rate var:mnt_wealth_current_wage_rate > 0 } }
+							change_local_variable = {
+								name = mnt_fprod_wage_mo
+								add = {
+									value = local_var:mnt_fprod_b_prof
+									add = local_var:mnt_fprod_b_mat
+									multiply = { value = scope:mnt_fprod_loc.var:mnt_wealth_current_wage_rate min = 0 max = 1 }
+									min = 0
+								}
 							}
 						}
 					}
@@ -2946,8 +2972,11 @@ mnt_company_fprod_run_single_company = {
 			set_variable = { name = mnt_remit_live_war_block value = local_var:mnt_fprod_live_war }
 			set_variable = { name = mnt_remit_live_pool_cap value = local_var:mnt_fprod_live_cap }
 			set_variable = { name = mnt_remit_live_total value = local_var:mnt_fprod_tot_drag }
-			set_variable = { name = mnt_co_live_mat_cost value = local_var:mnt_fprod_mat_mo }
-			set_variable = { name = mnt_co_live_wage_cost value = local_var:mnt_fprod_wage_mo }
+			if = {
+				limit = { local_var:mnt_fprod_calc_ui_cogs = 1 }
+				set_variable = { name = mnt_co_live_mat_cost value = local_var:mnt_fprod_mat_mo }
+				set_variable = { name = mnt_co_live_wage_cost value = local_var:mnt_fprod_wage_mo }
+			}
 			# Quarterly staggered capital deployment: depots/Entrepots first (when >= 350/500g & solvent), then factories (>= 200g).
 			mnt_company_expand_depots = yes
 			mnt_company_ai_manage_foreign_factories = yes
@@ -2961,6 +2990,76 @@ mnt_company_fprod_run_single_company = {
 				set_local_variable = { name = mnt_fprod_dbg_bal value = monthly_balance }
 				debug_log = "MNT-Company [GetCurrentYear] FPROD-REPAT company=[THIS.GetCountry.GetTag] lvls=[SCOPE.GetLocalVariable('mnt_fprod_lvls').GetValue|0] gross_mo=[SCOPE.GetLocalVariable('mnt_fprod_gross_mo').GetValue|2] repat_mo=[SCOPE.GetLocalVariable('mnt_fprod_repat_mo').GetValue|2] bal=[SCOPE.GetLocalVariable('mnt_fprod_dbg_bal').GetValue|2] eng_inc=[SCOPE.GetLocalVariable('mnt_fprod_dbg_inc').GetValue|2] collected_3mo=[SCOPE.GetLocalVariable('mnt_fprod_collected_3mo').GetValue|2] capped=[SCOPE.GetLocalVariable('mnt_fprod_co_capped').GetValue|0] war_blk=[SCOPE.GetLocalVariable('mnt_fprod_co_war_blk').GetValue|0]"
 			}
+	}
+}
+
+# Perf Pack 12: On-demand exact COGS & Factory Wages calculation for a single inspected commercial company.
+# Called by mnt_stock_select_company / mnt_stock_refresh_revenue_breakdown / mnt_stock_sync_now so UI P&L is exact
+# without scanning every AI company's production methods in background ticks.
+mnt_company_fprod_refresh_cogs_wages = {
+	if = {
+		limit = {
+			country_exists = this
+			mnt_stock_market_is_commercial_company = yes
+		}
+		set_local_variable = { name = mnt_fprod_ui_mat_mo value = 0 }
+		set_local_variable = { name = mnt_fprod_ui_wage_mo value = 0 }
+		every_owned_foreign_building = {
+			limit = {
+				building_level > 0
+				building_type = { has_tag = mnt_foreign_prod_building }
+				exists = location
+				location = { exists = owner }
+			}
+			set_local_variable = { name = mnt_fprod_ui_b_prof value = building_profit }
+			if = {
+				limit = { local_var:mnt_fprod_ui_b_prof > 0 }
+				save_temporary_scope_as = mnt_fprod_ui_bldg
+				location = { save_temporary_scope_as = mnt_fprod_ui_loc }
+				set_local_variable = { name = mnt_fprod_ui_b_mat value = 0 }
+				if = {
+					limit = { scope:mnt_fprod_ui_loc = { exists = market } }
+					scope:mnt_fprod_ui_loc.market = { save_temporary_scope_as = mnt_fprod_ui_mkt }
+					clear_local_variable_list = mnt_fprod_ui_seen_goods
+					every_production_method_of_building = {
+						limit = {
+							exists = produced_goods
+							NOT = { produced_goods = goods:credit }
+							any_required_goods = { count >= 1 }
+						}
+						every_required_goods = {
+							limit = { NOT = { is_target_in_local_variable_list = { name = mnt_fprod_ui_seen_goods target = this } } }
+							add_to_local_variable_list = { name = mnt_fprod_ui_seen_goods target = this }
+							save_temporary_scope_as = mnt_fprod_ui_good
+							change_local_variable = {
+								name = mnt_fprod_ui_b_mat
+								add = {
+									value = "price_in_market(scope:mnt_fprod_ui_mkt)"
+									multiply = "scope:mnt_fprod_ui_bldg.building_goods_input(scope:mnt_fprod_ui_good)"
+									min = 0
+								}
+							}
+						}
+					}
+					clear_local_variable_list = mnt_fprod_ui_seen_goods
+				}
+				change_local_variable = { name = mnt_fprod_ui_mat_mo add = local_var:mnt_fprod_ui_b_mat }
+				if = {
+					limit = { scope:mnt_fprod_ui_loc = { has_variable = mnt_wealth_current_wage_rate var:mnt_wealth_current_wage_rate > 0 } }
+					change_local_variable = {
+						name = mnt_fprod_ui_wage_mo
+						add = {
+							value = local_var:mnt_fprod_ui_b_prof
+							add = local_var:mnt_fprod_ui_b_mat
+							multiply = { value = scope:mnt_fprod_ui_loc.var:mnt_wealth_current_wage_rate min = 0 max = 1 }
+							min = 0
+						}
+					}
+				}
+			}
+		}
+		set_variable = { name = mnt_co_live_mat_cost value = local_var:mnt_fprod_ui_mat_mo }
+		set_variable = { name = mnt_co_live_wage_cost value = local_var:mnt_fprod_ui_wage_mo }
 	}
 }
 
