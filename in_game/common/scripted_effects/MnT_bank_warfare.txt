@@ -1142,14 +1142,9 @@ mnt_bank_patronage_sync_core = {
 		mnt_bank_refresh_patron_slot_count = yes
 	}
 
-	# Pass D: Run AI matching if requested (yearly pulse) OR if no private patrons exist yet (e.g. first Sync on loaded save).
+	# Pass D: Run AI matching strictly when requested (yearly pulse), never on paused UI Sync/tab clicks.
 	if = {
-		limit = {
-			OR = {
-				local_var:mnt_bw_run_ai_match = 1
-				local_var:mnt_bw_priv_pat = 0
-			}
-		}
+		limit = { local_var:mnt_bw_run_ai_match = 1 }
 		mnt_bank_patronage_ai_match_cycle = yes
 	}
 
@@ -3905,17 +3900,47 @@ mnt_bank_war_extract_real_gold = {
 			}
 			if = {
 				limit = { local_var:mnt_bw_take_vault > 0 }
+				set_local_variable = { name = mnt_bw_ext_old_v value = var:mnt_bank_staked_capital }
 				change_variable = { name = mnt_bank_staked_capital subtract = local_var:mnt_bw_take_vault }
 				if = {
 					limit = { var:mnt_bank_staked_capital < 0 }
 					set_variable = { name = mnt_bank_staked_capital value = 0 }
 				}
 				if = {
-					limit = {
-						has_variable = mnt_bank_stake_total_gold
-						var:mnt_bank_stake_total_gold > var:mnt_bank_staked_capital
+					limit = { var:mnt_bank_staked_capital <= 0.05 }
+					set_variable = { name = mnt_bank_stake_monthly_income value = 0 }
+					set_variable = { name = mnt_bank_stake_yearly_income value = 0 }
+					set_variable = { name = mnt_bank_stake_total_gold value = 0 }
+					set_local_variable = { name = mnt_bw_ext_loss_now value = 0 }
+					if = { limit = { has_variable = mnt_bank_stake_monthly_loss } set_local_variable = { name = mnt_bw_ext_loss_now value = var:mnt_bank_stake_monthly_loss } }
+					set_variable = { name = mnt_bank_stake_net_monthly value = { value = 0 subtract = local_var:mnt_bw_ext_loss_now } }
+				}
+				else_if = {
+					limit = { local_var:mnt_bw_ext_old_v > 0.05 }
+					set_local_variable = {
+						name = mnt_bw_ext_v_scale
+						value = { value = var:mnt_bank_staked_capital divide = local_var:mnt_bw_ext_old_v min = 0 max = 1 }
 					}
-					set_variable = { name = mnt_bank_stake_total_gold value = var:mnt_bank_staked_capital }
+					if = {
+						limit = { has_variable = mnt_bank_stake_monthly_income var:mnt_bank_stake_monthly_income > 0 }
+						set_variable = { name = mnt_bank_stake_monthly_income value = { value = var:mnt_bank_stake_monthly_income multiply = local_var:mnt_bw_ext_v_scale min = 0 } }
+					}
+					if = {
+						limit = { has_variable = mnt_bank_stake_yearly_income var:mnt_bank_stake_yearly_income > 0 }
+						set_variable = { name = mnt_bank_stake_yearly_income value = { value = var:mnt_bank_stake_yearly_income multiply = local_var:mnt_bw_ext_v_scale min = 0 } }
+					}
+					set_local_variable = { name = mnt_bw_ext_inc_now value = 0 }
+					set_local_variable = { name = mnt_bw_ext_loss_now value = 0 }
+					if = { limit = { has_variable = mnt_bank_stake_monthly_income } set_local_variable = { name = mnt_bw_ext_inc_now value = var:mnt_bank_stake_monthly_income } }
+					if = { limit = { has_variable = mnt_bank_stake_monthly_loss } set_local_variable = { name = mnt_bw_ext_loss_now value = var:mnt_bank_stake_monthly_loss } }
+					set_variable = { name = mnt_bank_stake_net_monthly value = { value = local_var:mnt_bw_ext_inc_now subtract = local_var:mnt_bw_ext_loss_now } }
+					if = {
+						limit = {
+							has_variable = mnt_bank_stake_total_gold
+							var:mnt_bank_stake_total_gold > var:mnt_bank_staked_capital
+						}
+						set_variable = { name = mnt_bank_stake_total_gold value = var:mnt_bank_staked_capital }
+					}
 				}
 			}
 		}
@@ -4270,7 +4295,7 @@ mnt_bank_war_transfer_one_branch = {
 								}
 							}
 						}
-						set_local_variable = { name = mnt_bc_skip_offer_cb value = 1 }
+						scope:mnt_bw_recv_bank = { set_variable = { name = mnt_bc_skip_offer_cb value = 1 } }
 						scope:mnt_bw_loc_host = {
 							create_relation = {
 								first = scope:mnt_bw_loc_host
@@ -4278,7 +4303,7 @@ mnt_bank_war_transfer_one_branch = {
 								type = relation_type:mnt_banking_charter
 							}
 						}
-						remove_local_variable = mnt_bc_skip_offer_cb
+						scope:mnt_bw_recv_bank = { remove_variable = mnt_bc_skip_offer_cb }
 					}
 					change_building_level_in_location = {
 						building = building_type:banking_office
@@ -4768,10 +4793,27 @@ mnt_bank_war_exec_branch_transfer = {
 	}
 
 	# Target cap: up to 10 branch levels for Generous/Balanced/Bank winner; up to 3 levels (+10% vault split) for 80/20 Crown Keeps Gold.
-	set_local_variable = { name = mnt_bw_bt_max value = 10 }
+	# Never strip a bank's final branch level worldwide (prevents accidental country dissolution under non-liquidation treaty).
+	set_local_variable = { name = mnt_bw_bt_world_lvls value = 0 }
+	every_owned_foreign_building = {
+		limit = {
+			building_level > 0
+			building_type = { has_tag = mnt_foreign_bank_building }
+		}
+		change_local_variable = { name = mnt_bw_bt_world_lvls add = building_level }
+	}
+	set_local_variable = {
+		name = mnt_bw_bt_safe_cap
+		value = {
+			value = local_var:mnt_bw_bt_world_lvls
+			subtract = 1
+			min = 0
+		}
+	}
+	set_local_variable = { name = mnt_bw_bt_max value = { value = 10 max = local_var:mnt_bw_bt_safe_cap min = 0 } }
 	if = {
 		limit = { local_var:mnt_bw_has_ally = 1 local_var:mnt_bw_ally_compact = 3 }
-		set_local_variable = { name = mnt_bw_bt_max value = 3 }
+		set_local_variable = { name = mnt_bw_bt_max value = { value = 3 max = local_var:mnt_bw_bt_safe_cap min = 0 } }
 	}
 	set_local_variable = { name = mnt_bw_bt_removed value = 0 }
 	set_local_variable = { name = mnt_bw_bt_moved value = 0 }
@@ -5205,10 +5247,15 @@ mnt_bank_war_exec_hostile_liquidation = {
 	set_local_variable = { name = mnt_bw_crown_share value = local_var:mnt_bw_hl_crown_tot }
 	set_local_variable = { name = mnt_bw_bank_share value = local_var:mnt_bw_hl_ally_tot }
 
+	# Dismiss target bank's mercenary stacks & mark Seizure Compact honored BEFORE stripping branches
+	# (removing the last foreign branch can auto-dissolve a building-based country immediately).
+	set_local_variable = { name = mnt_bw_clean_reason value = 1 }
+	mnt_bank_war_cleanup = yes
+	mnt_bank_war_mark_compact_honored = yes
+
 	# Transfer active loan book & up to 15 branch levels to allied Tier-2 bank (zero fake gold!)
 	if = {
 		limit = { local_var:mnt_bw_has_ally = 1 exists = scope:mnt_bw_ally_bank }
-		# Transfer active loan book & up to 15 branch levels to allied Tier-2 bank (zero fake gold!)
 		# Execute change_loan_owner FIRST so mnt_bank_register_active_creditor caches the newly transferred principal.
 		save_temporary_scope_as = mnt_hl_old_bank
 		every_lent_loan = {
@@ -5331,11 +5378,6 @@ mnt_bank_war_exec_hostile_liquidation = {
 			}
 		}
 	}
-
-	# Dismiss target bank's mercenary stacks before country destruction
-	set_local_variable = { name = mnt_bw_clean_reason value = 1 }
-	mnt_bank_war_cleanup = yes
-	mnt_bank_war_mark_compact_honored = yes
 
 	if = {
 		limit = { mnt_bank_war_debug_enabled = yes }
