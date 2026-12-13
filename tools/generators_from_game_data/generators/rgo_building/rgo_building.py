@@ -70,6 +70,8 @@ def generate_max_levels():
 		method_fill = dict(METHOD=method, METHOD_UPPER=method.upper(), METHOD_TITLE=method.title(), KEY=method)
 		types.append(fill(read_template('modifier_type.txt'), **method_fill))
 		icons.append(fill(read_template('modifier_icon.txt'), **method_fill))
+		types.append(fill(read_template('modifier_type_method_percent.txt'), **method_fill))
+		icons.append(fill(read_template('modifier_icon_method_percent.txt'), **method_fill))
 		modifier_loc.append(fill(read_template('modifier_loc_method.txt'), **method_fill))
 		row_loc.append(fill(read_template('level_rows_loc_method.txt'), **method_fill))
 
