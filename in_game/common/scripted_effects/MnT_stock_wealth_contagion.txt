@@ -605,68 +605,11 @@ mnt_stock_on_sovereign_default_crash = {
 			}
 		}
 		set_local_variable = { name = mnt_sw_sd_new_sent value = var:mnt_stock_sentiment }
-		# Regional Exchange Bear-Market Contagion: fires AT MOST ONCE per sovereign default (and per market per 365 days)
-		# so K exposed creditor banks never stack Kx sentiment hits on the same exchange hub.
+		# Track worst default severity across all exposed creditor banks so regional exchange bear-market
+		# contagion runs ONCE after the exposed-bank loop (independent of arbitrary creditor list order).
 		if = {
-			limit = {
-				NOT = { has_local_variable = mnt_sw_sd_hub_fired }
-				exists = scope:mnt_defaulter
-				scope:mnt_defaulter = {
-					country_exists = this
-					NOT = { country_type = building }
-					monthly_income_trade_and_tax >= 10
-					exists = capital
-					exists = capital.market
-					exists = capital.market.location
-					capital.market.location = { NOT = { has_variable = mnt_sw_sd_hub_cd } }
-				}
-			}
-			set_local_variable = { name = mnt_sw_sd_hub_fired value = 1 }
-			save_temporary_scope_as = mnt_sw_sd_src_bank
-			scope:mnt_defaulter.capital.market = { save_temporary_scope_as = mnt_sw_sd_mkt }
-			scope:mnt_defaulter.capital.market.location = {
-				set_variable = { name = mnt_sw_sd_hub_cd value = 1 days = 365 }
-			}
-			set_local_variable = { name = mnt_sw_sd_hub_drop value = 0.08 }
-			if = {
-				limit = { local_var:mnt_sw_default_severe = 1 }
-				set_local_variable = { name = mnt_sw_sd_hub_drop value = 0.14 }
-			}
-			every_in_global_list = {
-				variable = mnt_stock_all_companies
-				limit = {
-					country_exists = this
-					NOT = { this = scope:mnt_sw_sd_src_bank }
-					NOT = {
-						scope:mnt_defaulter = {
-							is_target_in_variable_list = { name = mnt_tmp_exposed_banks target = prev }
-						}
-					}
-					has_variable = mnt_stock_is_listed
-					var:mnt_stock_is_listed = 1
-					exists = capital
-					capital.market ?= scope:mnt_sw_sd_mkt
-				}
-				if = {
-					limit = {
-						has_variable = mnt_stock_sentiment
-						var:mnt_stock_sentiment > 0.55
-					}
-					set_variable = {
-						name = mnt_stock_sentiment
-						value = { value = var:mnt_stock_sentiment subtract = local_var:mnt_sw_sd_hub_drop min = 0.55 }
-					}
-				}
-				if = {
-					limit = {
-						OR = {
-							NOT = { has_variable = mnt_stock_crash_hangover }
-							var:mnt_stock_crash_hangover < 18
-						}
-					}
-					set_variable = { name = mnt_stock_crash_hangover value = 18 }
-				}
-			}
+			limit = { local_var:mnt_sw_default_severe = 1 }
+			set_local_variable = { name = mnt_sw_max_severe value = 1 }
 		}
 		if = {
 			limit = { mnt_stock_market_debug_logging = yes }
@@ -709,6 +652,74 @@ mnt_stock_on_sovereign_default_crash = {
 					var:mnt_stock_last_trade_price > 0
 				}
 				set_variable = { name = mnt_stock_last_trade_price value = local_var:mnt_sw_post_price }
+			}
+		}
+	}
+}
+
+# Defaulter scope (scope:mnt_defaulter). Called ONCE after evaluating all exposed creditor banks in mnt_bank_handle_bankruptcy.
+# Applies regional exchange bear-market sentiment contagion using the worst severity (local_var:mnt_sw_max_severe),
+# and only consumes the 365-day market cooldown when at least 1 listed company in that market was actually affected.
+mnt_stock_apply_sovereign_default_hub_contagion = {
+	if = {
+		limit = {
+			exists = scope:mnt_defaulter
+			scope:mnt_defaulter = {
+				country_exists = this
+				NOT = { country_type = building }
+				monthly_income_trade_and_tax >= 10
+				exists = capital
+				exists = capital.market
+				exists = capital.market.location
+				capital.market.location = { NOT = { has_variable = mnt_sw_sd_hub_cd } }
+			}
+		}
+		scope:mnt_defaulter.capital.market = { save_temporary_scope_as = mnt_sw_sd_mkt }
+		set_local_variable = { name = mnt_sw_sd_hub_drop value = 0.08 }
+		if = {
+			limit = { has_local_variable = mnt_sw_max_severe local_var:mnt_sw_max_severe = 1 }
+			set_local_variable = { name = mnt_sw_sd_hub_drop value = 0.14 }
+		}
+		set_local_variable = { name = mnt_sw_sd_hub_hits value = 0 }
+		every_in_global_list = {
+			variable = mnt_stock_all_companies
+			limit = {
+				country_exists = this
+				NOT = {
+					scope:mnt_defaulter = {
+						is_target_in_variable_list = { name = mnt_tmp_exposed_banks target = prev }
+					}
+				}
+				has_variable = mnt_stock_is_listed
+				var:mnt_stock_is_listed = 1
+				exists = capital
+				capital.market ?= scope:mnt_sw_sd_mkt
+			}
+			change_local_variable = { name = mnt_sw_sd_hub_hits add = 1 }
+			if = {
+				limit = {
+					has_variable = mnt_stock_sentiment
+					var:mnt_stock_sentiment > 0.55
+				}
+				set_variable = {
+					name = mnt_stock_sentiment
+					value = { value = var:mnt_stock_sentiment subtract = local_var:mnt_sw_sd_hub_drop min = 0.55 }
+				}
+			}
+			if = {
+				limit = {
+					OR = {
+						NOT = { has_variable = mnt_stock_crash_hangover }
+						var:mnt_stock_crash_hangover < 18
+					}
+				}
+				set_variable = { name = mnt_stock_crash_hangover value = 18 }
+			}
+		}
+		if = {
+			limit = { local_var:mnt_sw_sd_hub_hits > 0 }
+			scope:mnt_defaulter.capital.market.location = {
+				set_variable = { name = mnt_sw_sd_hub_cd value = 1 days = 365 }
 			}
 		}
 	}
@@ -802,6 +813,28 @@ mnt_stock_loot_company_vaults = {
 					limit = { mnt_stock_market_debug_logging = yes }
 					scope:mnt_wealth_loot_location = {
 						debug_log = "MNT-StockWealth [GetCurrentYear] VAULT-LOOT-SKIP loc=[THIS.GetLocation.GetNameWithNoTooltip] company=[PREV.GetCountry.GetTag] reason=subject"
+					}
+				}
+			}
+			else_if = {
+				limit = {
+					OR = {
+						AND = {
+							has_variable = mnt_bank_patron
+							var:mnt_bank_patron ?= scope:mnt_wealth_loot_current_looter
+						}
+						scope:mnt_wealth_loot_current_looter = {
+							giving_scripted_relation = {
+								type = relation_type:mnt_bank_patronage
+								target = scope:mnt_sw_loot_co
+							}
+						}
+					}
+				}
+				if = {
+					limit = { mnt_stock_market_debug_logging = yes }
+					scope:mnt_wealth_loot_location = {
+						debug_log = "MNT-StockWealth [GetCurrentYear] VAULT-LOOT-SKIP loc=[THIS.GetLocation.GetNameWithNoTooltip] company=[PREV.GetCountry.GetTag] reason=patron"
 					}
 				}
 			}
@@ -1144,6 +1177,10 @@ mnt_stock_loot_company_vaults = {
 						if = {
 							limit = { local_var:mnt_sw_rubble_added > 0 }
 							set_variable = { name = mnt_stock_bldg_nav_dirty value = 1 }
+							if = {
+								limit = { has_reform = government_reform:banking_country }
+								set_variable = { name = mnt_bank_bprof_dirty value = 1 }
+							}
 						}
 					}
 				}
