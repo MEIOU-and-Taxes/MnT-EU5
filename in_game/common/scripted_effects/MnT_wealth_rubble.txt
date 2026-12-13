@@ -1,0 +1,380 @@
+﻿# Organic rubble quarrying, unconditional wreckage penalties, and manual clearance Stone salvage.
+# Looting spawns mnt_wealth_rubble (MnT_wealth_looting.txt and MnT_stock_wealth_contagion.txt); while Stone is
+# profitable (or subsidized) and laborers are available, rubble acts as a fast-depleting Stone salvage quarry that
+# clears itself level by level without clogging build queues.
+# Unconditional rubble penalties live on the sized static modifier mnt_wealth_rubble_wreckage so they stay at 100%
+# even at 0% employment or when Stone is unprofitable.
+
+mnt_wealth_rubble_cleanup_location = {
+	# Location scope. Removes rubble modifiers, progress variable, and global tracker entry.
+	# Caller may set local_var:mnt_rubble_defer_list_remove = 1 when iterating mnt_wealth_rubble_locations.
+	mnt_wealth_remove_sized_modifier = { MODIFIER = mnt_wealth_rubble_wreckage }
+	mnt_wealth_remove_sized_modifier = { MODIFIER = mnt_wealth_rubble_salvaging }
+	if = {
+		limit = { has_variable = mnt_rubble_stone_mined }
+		remove_variable = mnt_rubble_stone_mined
+	}
+	if = {
+		limit = {
+			NAND = {
+				has_local_variable = mnt_rubble_defer_list_remove
+				local_var:mnt_rubble_defer_list_remove = 1
+			}
+			has_global_variable_list = mnt_wealth_rubble_locations
+			is_target_in_global_variable_list = { name = mnt_wealth_rubble_locations target = this }
+		}
+		remove_list_global_variable = { name = mnt_wealth_rubble_locations target = this }
+	}
+}
+
+mnt_wealth_rubble_refresh_unoffered_laborers = {
+	# Location scope. Recomputes mnt_pop_cap_laborer_jobs_not_offered when rubble levels are removed so an
+	# unprofitable rubble stack's old cap offset never lingers and demotes real laborers until the yearly survey.
+	# Caller sets local_var:mnt_rubble_obsolete_pending = 1 inside on_built (before obsolete removes 1 rubble level).
+	if = {
+		limit = { has_location_modifier = mnt_pop_cap_laborer_jobs_not_offered }
+		set_local_variable = { name = mnt_rubble_unoffered_laborers value = 0 }
+		every_buildings_in_location = {
+			limit = { building_level >= 1 }
+			switch = {
+				trigger = building_pop_type
+				laborers = {
+					set_local_variable = { name = mnt_rubble_eff_lvl value = building_level }
+					if = {
+						limit = {
+							building_type = building_type:mnt_wealth_rubble
+							has_local_variable = mnt_rubble_obsolete_pending
+							local_var:mnt_rubble_obsolete_pending > 0
+						}
+						change_local_variable = { name = mnt_rubble_eff_lvl subtract = local_var:mnt_rubble_obsolete_pending }
+					}
+					if = {
+						limit = { local_var:mnt_rubble_eff_lvl > 0 }
+						set_local_variable = {
+							name = mnt_rubble_full_jobs
+							value = { value = building_type.employment_size multiply = local_var:mnt_rubble_eff_lvl }
+						}
+						if = {
+							limit = { is_opened = yes }
+							change_local_variable = {
+								name = mnt_rubble_unoffered_laborers
+								add = {
+									value = local_var:mnt_rubble_full_jobs
+									subtract = { value = building_employment_size_amount max = local_var:mnt_rubble_full_jobs }
+									min = 0
+								}
+							}
+						}
+						else = {
+							change_local_variable = { name = mnt_rubble_unoffered_laborers add = local_var:mnt_rubble_full_jobs }
+						}
+					}
+				}
+			}
+		}
+		every_foreign_buildings_in_location = {
+			limit = { building_level >= 1 }
+			switch = {
+				trigger = building_pop_type
+				laborers = {
+					if = {
+						limit = { is_opened = yes }
+						change_local_variable = {
+							name = mnt_rubble_unoffered_laborers
+							add = {
+								value = building_type.employment_size
+								multiply = building_level
+								subtract = building_employment_size_amount
+								min = 0
+							}
+						}
+					}
+					else = {
+						change_local_variable = {
+							name = mnt_rubble_unoffered_laborers
+							add = { value = building_type.employment_size multiply = building_level }
+						}
+					}
+				}
+			}
+		}
+		if = {
+			limit = { local_var:mnt_rubble_unoffered_laborers > 0 }
+			mnt_wealth_apply_sized_modifier = {
+				MODIFIER = mnt_pop_cap_laborer_jobs_not_offered
+				SIZE = local_var:mnt_rubble_unoffered_laborers
+			}
+		}
+		else = {
+			mnt_wealth_remove_sized_modifier = { MODIFIER = mnt_pop_cap_laborer_jobs_not_offered }
+		}
+	}
+}
+
+mnt_wealth_rubble_sync_after_change = {
+	# Location scope. Registers a rubble-bearing location and syncs mnt_wealth_rubble_wreckage to current rubble levels.
+	set_local_variable = {
+		name = mnt_rubble_lvl
+		value = "location_building_level(building_type:mnt_wealth_rubble)"
+	}
+	if = {
+		limit = {
+			has_owner = yes
+			local_var:mnt_rubble_lvl > 0
+		}
+		if = {
+			limit = {
+				OR = {
+					NOT = { has_global_variable_list = mnt_wealth_rubble_locations }
+					NOT = { is_target_in_global_variable_list = { name = mnt_wealth_rubble_locations target = this } }
+				}
+			}
+			add_to_global_variable_list = { name = mnt_wealth_rubble_locations target = this }
+		}
+		mnt_wealth_apply_sized_modifier = {
+			MODIFIER = mnt_wealth_rubble_wreckage
+			SIZE = local_var:mnt_rubble_lvl
+		}
+	}
+	else = {
+		mnt_wealth_rubble_cleanup_location = yes
+	}
+}
+
+mnt_wealth_rubble_on_manual_clear = {
+	# Location scope. Runs from mnt_wealth_clear_rubble's on_built, right before obsolete removes one rubble level.
+	# Only awards salvaged Stone when a rubble level actually exists to be cleared (prevents free Stone if organic
+	# depletion already finished the last rubble level while Clear Rubble was under construction).
+	set_local_variable = {
+		name = mnt_rubble_lvl_before
+		value = "location_building_level(building_type:mnt_wealth_rubble)"
+	}
+	if = {
+		limit = { local_var:mnt_rubble_lvl_before > 0 }
+		set_local_variable = { name = mnt_rubble_already_mined value = 0 }
+		if = {
+			limit = { has_variable = mnt_rubble_stone_mined }
+			set_local_variable = { name = mnt_rubble_already_mined value = var:mnt_rubble_stone_mined }
+		}
+		set_local_variable = {
+			name = mnt_rubble_lump_stone
+			value = {
+				value = mnt_wealth_rubble_stone_per_level
+				subtract = local_var:mnt_rubble_already_mined
+				min = 0
+				divide = mnt_wealth_rubble_stone_per_level
+				multiply = mnt_wealth_rubble_manual_stone_lump_sum
+				min = mnt_wealth_rubble_manual_stone_min
+				max = mnt_wealth_rubble_manual_stone_lump_sum
+			}
+		}
+		if = {
+			limit = {
+				exists = market
+				local_var:mnt_rubble_lump_stone > 0
+			}
+			market = {
+				add_goods_supply = {
+					goods = goods:stone
+					amount = local_var:mnt_rubble_lump_stone
+				}
+			}
+		}
+
+		# Reset partial organic progress on the cleared level; obsolete will decrement mnt_wealth_rubble by 1 right after.
+		if = {
+			limit = { has_variable = mnt_rubble_stone_mined }
+			set_variable = { name = mnt_rubble_stone_mined value = 0 }
+		}
+		mnt_wealth_remove_sized_modifier = { MODIFIER = mnt_wealth_rubble_salvaging }
+
+		set_local_variable = { name = mnt_rubble_obsolete_pending value = 1 }
+		mnt_wealth_rubble_refresh_unoffered_laborers = yes
+		set_local_variable = { name = mnt_rubble_obsolete_pending value = 0 }
+
+		set_local_variable = {
+			name = mnt_rubble_remaining
+			value = {
+				value = local_var:mnt_rubble_lvl_before
+				subtract = 1
+			}
+		}
+		if = {
+			limit = {
+				has_owner = yes
+				local_var:mnt_rubble_remaining > 0
+			}
+			if = {
+				limit = {
+					OR = {
+						NOT = { has_global_variable_list = mnt_wealth_rubble_locations }
+						NOT = { is_target_in_global_variable_list = { name = mnt_wealth_rubble_locations target = this } }
+					}
+				}
+				add_to_global_variable_list = { name = mnt_wealth_rubble_locations target = this }
+			}
+			mnt_wealth_apply_sized_modifier = {
+				MODIFIER = mnt_wealth_rubble_wreckage
+				SIZE = local_var:mnt_rubble_remaining
+			}
+		}
+		else = {
+			mnt_wealth_rubble_cleanup_location = yes
+		}
+	}
+	else = {
+		mnt_wealth_rubble_cleanup_location = yes
+	}
+}
+
+mnt_wealth_rubble_monthly_deplete = {
+	# Global scope. Runs once a month from mnt_on_weather_monthly_pulse (after engine market & hiring pass).
+	# Visits only locations currently carrying rubble (~1-2% of the map).
+	if = {
+		limit = { has_global_variable_list = mnt_wealth_rubble_locations }
+		clear_local_variable_list = mnt_rubble_cleanup_queue
+		set_local_variable = { name = mnt_rubble_defer_list_remove value = 1 }
+
+		every_in_global_list = {
+			variable = mnt_wealth_rubble_locations
+
+			if = {
+				limit = {
+					OR = {
+						has_owner = no
+						NOT = { has_building = building_type:mnt_wealth_rubble }
+					}
+				}
+				mnt_wealth_rubble_cleanup_location = yes
+				add_to_local_variable_list = { name = mnt_rubble_cleanup_queue target = this }
+			}
+			else = {
+				set_local_variable = {
+					name = mnt_rubble_lvl
+					value = "location_building_level(building_type:mnt_wealth_rubble)"
+				}
+				if = {
+					limit = { local_var:mnt_rubble_lvl <= 0 }
+					mnt_wealth_rubble_cleanup_location = yes
+					add_to_local_variable_list = { name = mnt_rubble_cleanup_queue target = this }
+				}
+				else = {
+					set_local_variable = { name = mnt_rubble_tools_used value = 0 }
+					if = {
+						limit = { exists = "building(building_type:mnt_wealth_rubble|owner)" }
+						"building(building_type:mnt_wealth_rubble|owner)" = {
+							# Count any actively producing quarry (profitable, subsidized, or winding down during layoff),
+							# while skipping idle / 0-employment / 0-access / 0-fill buildings (profit == 0).
+							if = {
+								limit = {
+									is_opened = yes
+									OR = {
+										building_profit > 0
+										building_profit < 0
+									}
+								}
+								set_local_variable = {
+									name = mnt_rubble_tools_used
+									value = "building_goods_input(goods:tools)"
+								}
+							}
+						}
+					}
+
+					if = {
+						limit = { local_var:mnt_rubble_tools_used > 0 }
+						set_local_variable = {
+							name = mnt_rubble_stone_this_month
+							value = {
+								value = local_var:mnt_rubble_tools_used
+								multiply = mnt_wealth_rubble_stone_per_tool
+							}
+						}
+						if = {
+							limit = { has_variable = mnt_rubble_stone_mined }
+							change_variable = { name = mnt_rubble_stone_mined add = local_var:mnt_rubble_stone_this_month }
+						}
+						else = {
+							set_variable = { name = mnt_rubble_stone_mined value = local_var:mnt_rubble_stone_this_month }
+						}
+
+						if = {
+							limit = { var:mnt_rubble_stone_mined >= mnt_wealth_rubble_stone_per_level }
+							set_local_variable = {
+								name = mnt_rubble_levels_cleared
+								value = {
+									value = var:mnt_rubble_stone_mined
+									divide = mnt_wealth_rubble_stone_per_level
+									floor = yes
+									max = local_var:mnt_rubble_lvl
+								}
+							}
+							if = {
+								limit = { local_var:mnt_rubble_levels_cleared > 0 }
+								change_building_level_in_location = {
+									building = building_type:mnt_wealth_rubble
+									value = { value = local_var:mnt_rubble_levels_cleared multiply = -1 }
+									owner = owner
+								}
+								change_variable = {
+									name = mnt_rubble_stone_mined
+									subtract = {
+										value = local_var:mnt_rubble_levels_cleared
+										multiply = mnt_wealth_rubble_stone_per_level
+									}
+								}
+								if = {
+									limit = { var:mnt_rubble_stone_mined < 0 }
+									set_variable = { name = mnt_rubble_stone_mined value = 0 }
+								}
+								change_local_variable = { name = mnt_rubble_lvl subtract = local_var:mnt_rubble_levels_cleared }
+								set_local_variable = { name = mnt_rubble_obsolete_pending value = 0 }
+								mnt_wealth_rubble_refresh_unoffered_laborers = yes
+							}
+						}
+					}
+
+					if = {
+						limit = { local_var:mnt_rubble_lvl <= 0 }
+						mnt_wealth_rubble_cleanup_location = yes
+						add_to_local_variable_list = { name = mnt_rubble_cleanup_queue target = this }
+					}
+					else = {
+						mnt_wealth_apply_sized_modifier = {
+							MODIFIER = mnt_wealth_rubble_wreckage
+							SIZE = local_var:mnt_rubble_lvl
+						}
+						if = {
+							limit = { local_var:mnt_rubble_tools_used > 0 }
+							set_local_variable = {
+								name = mnt_rubble_salvage_pct
+								value = {
+									value = var:mnt_rubble_stone_mined
+									divide = mnt_wealth_rubble_stone_per_level
+									multiply = 100
+									round = yes
+									min = 1
+									max = 99
+								}
+							}
+							mnt_wealth_apply_sized_modifier = {
+								MODIFIER = mnt_wealth_rubble_salvaging
+								SIZE = local_var:mnt_rubble_salvage_pct
+							}
+						}
+						else = {
+							mnt_wealth_remove_sized_modifier = { MODIFIER = mnt_wealth_rubble_salvaging }
+						}
+					}
+				}
+			}
+		}
+
+		set_local_variable = { name = mnt_rubble_defer_list_remove value = 0 }
+		every_in_local_list = {
+			variable = mnt_rubble_cleanup_queue
+			remove_list_global_variable = { name = mnt_wealth_rubble_locations target = this }
+		}
+		clear_local_variable_list = mnt_rubble_cleanup_queue
+	}
+}
