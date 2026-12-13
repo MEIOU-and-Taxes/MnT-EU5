@@ -2593,11 +2593,34 @@ mnt_bank_apply_war_tier_2 = {
 			set_variable = { name = mnt_bank_war_occ_branch_count value = 0 }
 			set_variable = { name = mnt_bank_war_seized_gold value = 0 }
 			set_variable = { name = mnt_bank_war_saw_enemy_bank value = 0 }
+			# Clear stale occupied-branch markers from earlier wars, while keeping cities currently occupied by an enemy
+			# so a patronized bank pre-seized in this same war isn't double-seized upon joining Tier 2 mid-war.
+			clear_local_variable_list = mnt_bw_keep_occ
 			every_in_list = {
 				variable = mnt_bank_war_occupied_branches
-				remove_list_variable = { name = mnt_bw_occ_seized_banks target = scope:mnt_bw_joiner }
+				if = {
+					limit = {
+						exists = controller
+						exists = owner
+						NOT = { controller = owner }
+						controller = { is_at_war_with = scope:mnt_bw_joiner }
+					}
+					add_to_local_variable_list = { name = mnt_bw_keep_occ target = this }
+				}
+				else = {
+					remove_list_variable = { name = mnt_bw_occ_seized_banks target = scope:mnt_bw_joiner }
+				}
 			}
 			clear_variable_list = mnt_bank_war_occupied_branches
+			every_in_local_list = {
+				variable = mnt_bw_keep_occ
+				save_temporary_scope_as = mnt_bw_keep_loc
+				scope:mnt_bw_joiner = {
+					add_to_variable_list = { name = mnt_bank_war_occupied_branches target = scope:mnt_bw_keep_loc }
+					change_variable = { name = mnt_bank_war_occ_branch_count add = 1 }
+				}
+			}
+			clear_local_variable_list = mnt_bw_keep_occ
 
 			# Track whether an opposing Tier-2 co-belligerent bank is active in this war (both directions)
 			scope:mnt_bw_war = {
@@ -3040,6 +3063,37 @@ mnt_bank_war_monthly_update = {
 			save_temporary_scope_as = mnt_bw_init_b
 			add_to_global_variable_list = { name = mnt_all_banks target = scope:mnt_bw_init_b }
 		}
+	}
+	# Clean up occupation-seizure markers for Tier-0 banks once neither the bank, its Patron, nor its overlord is at war.
+	every_in_global_list = {
+		variable = mnt_all_banks
+		limit = {
+			country_exists = this
+			has_reform = government_reform:banking_country
+			has_variable_list = mnt_bank_war_occupied_branches
+			OR = {
+				NOT = { has_variable = mnt_bank_war_tier }
+				var:mnt_bank_war_tier = 0
+			}
+			at_war = no
+			NAND = {
+				has_variable = mnt_bank_patron
+				var:mnt_bank_patron = { country_exists = this at_war = yes }
+			}
+			NAND = {
+				is_subject = yes
+				exists = overlord
+				overlord = { country_exists = this at_war = yes }
+			}
+		}
+		save_temporary_scope_as = mnt_bw_t0_clean
+		every_in_list = {
+			variable = mnt_bank_war_occupied_branches
+			remove_list_variable = { name = mnt_bw_occ_seized_banks target = scope:mnt_bw_t0_clean }
+		}
+		clear_variable_list = mnt_bank_war_occupied_branches
+		set_variable = { name = mnt_bank_war_occ_branch_count value = 0 }
+		set_variable = { name = mnt_bank_war_seized_gold value = 0 }
 	}
 	every_in_global_list = {
 		variable = mnt_all_banks
@@ -4159,6 +4213,9 @@ mnt_bank_war_transfer_one_branch = {
 					if = {
 						limit = {
 							scope:mnt_bw_loc_host = {
+								NOT = { is_at_war_with = scope:mnt_bw_recv_bank }
+								NOT = { is_at_war_with = scope:mnt_bw_winner }
+								NOT = { has_country_modifier = mnt_bank_credit_blacklist }
 								NOT = {
 									giving_scripted_relation = {
 										type = relation_type:mnt_banking_charter
@@ -4272,8 +4329,10 @@ mnt_bank_war_prune_exclusions = {
 }
 
 # Location scope (hooked from `mnt_on_location_became_occupied`):
-# Records occupied branches and executes real-gold till seizures STRICTLY against
-# active Tier-2 co-belligerent enemy banks (neutral & Tier-1 banks are completely immune!).
+# Location scope: called from on_location_occupied & on_siege_won (via MnT_wealth_occupation / mnt_wealth_economy_on_actions).
+# Records occupied branches, immediately converts/dismantles up to 2 enemy-aligned branch levels (to the occupier's
+# patronized/state bank when present, or sacks them otherwise), and executes real-gold till seizures.
+# Targets Tier-2 co-belligerent banks OR banks patronized by / subjects of an enemy in the war; neutral unaligned banks stay immune.
 mnt_bank_war_on_location_occupied = {
 	if = {
 		limit = {
@@ -4297,11 +4356,93 @@ mnt_bank_war_on_location_occupied = {
 					exists = overlord
 					overlord = {
 						country_exists = this
-						at_war = yes
+						is_at_war_with = scope:mnt_bw_occ_loc.owner
 					}
 				}
 			}
 			scope:mnt_bw_occ_ctrl.overlord = { save_temporary_scope_as = mnt_bw_winner }
+		}
+
+		# Resolve occupier's receiving bank (occupier itself if bank, else its Patronized Bank or State Bank subject).
+		set_local_variable = { name = mnt_bw_occ_has_recv value = 0 }
+		if = {
+			limit = { scope:mnt_bw_winner = { has_reform = government_reform:banking_country } }
+			scope:mnt_bw_winner = { save_temporary_scope_as = mnt_bw_occ_recv_bank }
+			set_local_variable = { name = mnt_bw_occ_has_recv value = 1 }
+		}
+		else = {
+			scope:mnt_bw_winner = {
+				if = {
+					limit = {
+						any_related_country = {
+							type = mnt_bank_patronage
+							country_exists = this
+							has_reform = government_reform:banking_country
+							NOT = { is_at_war_with = scope:mnt_bw_winner }
+						}
+					}
+					random_related_country = {
+						type = mnt_bank_patronage
+						limit = {
+							country_exists = this
+							has_reform = government_reform:banking_country
+							NOT = { is_at_war_with = scope:mnt_bw_winner }
+						}
+						save_temporary_scope_as = mnt_bw_occ_recv_bank
+						set_local_variable = { name = mnt_bw_occ_has_recv value = 1 }
+					}
+				}
+				else_if = {
+					limit = {
+						any_subject = {
+							country_exists = this
+							has_reform = government_reform:banking_country
+							NOT = { is_at_war_with = scope:mnt_bw_winner }
+						}
+					}
+					random_subject = {
+						limit = {
+							country_exists = this
+							has_reform = government_reform:banking_country
+							NOT = { is_at_war_with = scope:mnt_bw_winner }
+						}
+						save_temporary_scope_as = mnt_bw_occ_recv_bank
+						set_local_variable = { name = mnt_bw_occ_has_recv value = 1 }
+					}
+				}
+				else_if = {
+					limit = {
+						any_current_war = {
+							any_war_participant = {
+								country_exists = this
+								has_reform = government_reform:banking_country
+								NOT = { is_at_war_with = scope:mnt_bw_winner }
+								is_at_war_with = scope:mnt_bw_occ_loc.owner
+							}
+						}
+					}
+					random_current_war = {
+						limit = {
+							any_war_participant = {
+								country_exists = this
+								has_reform = government_reform:banking_country
+								NOT = { is_at_war_with = scope:mnt_bw_winner }
+								is_at_war_with = scope:mnt_bw_occ_loc.owner
+							}
+						}
+						random_war_participant = {
+							limit = {
+								country_exists = this
+								has_reform = government_reform:banking_country
+								NOT = { is_at_war_with = scope:mnt_bw_winner }
+								is_at_war_with = scope:mnt_bw_occ_loc.owner
+							}
+							save_temporary_scope_as = mnt_bw_occ_recv_bank
+							set_local_variable = { name = mnt_bw_occ_has_recv value = 1 }
+						}
+					}
+				}
+			}
 		}
 
 		clear_local_variable_list = mnt_bw_occ_found_banks
@@ -4317,8 +4458,38 @@ mnt_bank_war_on_location_occupied = {
 					building_type = building_type:mnt_clearing_bank
 				}
 				owner = {
-					mnt_bank_is_seizable_belligerent = yes
-					is_at_war_with = scope:mnt_bw_occ_ctrl
+					has_reform = government_reform:banking_country
+					NOT = { this = scope:mnt_bw_winner }
+					NOT = { this = scope:mnt_bw_occ_ctrl }
+					NOT = { is_allied_with = { target = scope:mnt_bw_winner } }
+					NOT = { is_subject_of = scope:mnt_bw_winner }
+					NOT = {
+						AND = {
+							has_variable = mnt_bank_patron
+							var:mnt_bank_patron = scope:mnt_bw_winner
+						}
+					}
+					OR = {
+						AND = {
+							mnt_bank_is_seizable_belligerent = yes
+							is_at_war_with = scope:mnt_bw_occ_ctrl
+						}
+						AND = {
+							has_variable = mnt_bank_patron
+							var:mnt_bank_patron = {
+								country_exists = this
+								is_at_war_with = scope:mnt_bw_winner
+							}
+						}
+						AND = {
+							is_subject = yes
+							exists = overlord
+							overlord = {
+								country_exists = this
+								is_at_war_with = scope:mnt_bw_winner
+							}
+						}
+					}
 				}
 			}
 			owner = {
@@ -4348,8 +4519,16 @@ mnt_bank_war_on_location_occupied = {
 				}
 				change_variable = { name = mnt_bank_war_occ_branch_count add = 1 }
 
-				# Sum this bank's branch levels inside the occupied city
+				# Sum this bank's branch levels inside the occupied city & worldwide (preserve sole HQ if total <= 1).
 				set_local_variable = { name = mnt_bw_occ_lvls value = 0 }
+				set_local_variable = { name = mnt_bw_world_lvls value = 0 }
+				every_owned_foreign_building = {
+					limit = {
+						building_level > 0
+						building_type = { has_tag = mnt_foreign_bank_building }
+					}
+					change_local_variable = { name = mnt_bw_world_lvls add = building_level }
+				}
 				scope:mnt_bw_occ_loc = {
 					every_foreign_buildings_in_location = {
 						limit = {
@@ -4367,7 +4546,70 @@ mnt_bank_war_on_location_occupied = {
 					}
 				}
 
-				# Real-gold branch till seizure: min(30 * levels, 2% of total gold + staked vault)
+				# Immediately convert (or dismantle if occupier has no bank) up to 2 branch levels on occupation without needing a peace treaty.
+				set_local_variable = { name = mnt_bw_occ_removed value = 0 }
+				set_local_variable = { name = mnt_bw_occ_converted value = 0 }
+				set_local_variable = {
+					name = mnt_bw_occ_max_take
+					value = {
+						value = local_var:mnt_bw_world_lvls
+						subtract = 1
+						min = 0
+						max = local_var:mnt_bw_occ_lvls
+						max = 2
+					}
+				}
+				if = {
+					limit = { local_var:mnt_bw_occ_max_take > 0 }
+					save_temporary_scope_as = mnt_bw_loser_bank
+					set_local_variable = { name = mnt_bw_has_recv value = 0 }
+					if = {
+						limit = {
+							local_var:mnt_bw_occ_has_recv = 1
+							exists = scope:mnt_bw_occ_recv_bank
+							NOT = { scope:mnt_bw_occ_recv_bank = scope:mnt_bw_br_bank }
+						}
+						scope:mnt_bw_occ_recv_bank = { save_temporary_scope_as = mnt_bw_recv_bank }
+						set_local_variable = { name = mnt_bw_has_recv value = 1 }
+					}
+					scope:mnt_bw_occ_loc = {
+						mnt_bank_war_transfer_one_branch = yes
+						if = {
+							limit = { local_var:mnt_bw_br_removed = 1 }
+							change_local_variable = { name = mnt_bw_occ_removed add = 1 }
+						}
+						if = {
+							limit = { local_var:mnt_bw_br_moved = 1 }
+							change_local_variable = { name = mnt_bw_occ_converted add = 1 }
+						}
+						if = {
+							limit = { local_var:mnt_bw_occ_max_take >= 2 }
+							mnt_bank_war_transfer_one_branch = yes
+							if = {
+								limit = { local_var:mnt_bw_br_removed = 1 }
+								change_local_variable = { name = mnt_bw_occ_removed add = 1 }
+							}
+							if = {
+								limit = { local_var:mnt_bw_br_moved = 1 }
+								change_local_variable = { name = mnt_bw_occ_converted add = 1 }
+							}
+						}
+					}
+					if = {
+						limit = { local_var:mnt_bw_occ_removed > 0 }
+						set_variable = { name = mnt_stock_bldg_nav_dirty value = 1 }
+						if = {
+							limit = { has_variable = mnt_stock_sentiment }
+							change_variable = { name = mnt_stock_sentiment subtract = 0.04 }
+							if = {
+								limit = { var:mnt_stock_sentiment < 0.50 }
+								set_variable = { name = mnt_stock_sentiment value = 0.50 }
+							}
+						}
+					}
+				}
+
+				# Real-gold branch till seizure: min(60 * levels, 4% of total gold + staked vault) (zero printed gold).
 				set_local_variable = { name = mnt_bw_br_totcap value = { value = gold min = 0 } }
 				if = {
 					limit = { has_variable = mnt_bank_staked_capital var:mnt_bank_staked_capital > 0 }
@@ -4377,8 +4619,8 @@ mnt_bank_war_on_location_occupied = {
 					name = mnt_bw_want_gold
 					value = {
 						value = local_var:mnt_bw_occ_lvls
-						multiply = 30
-						max = { value = local_var:mnt_bw_br_totcap multiply = 0.02 }
+						multiply = 60
+						max = { value = local_var:mnt_bw_br_totcap multiply = 0.04 }
 						min = 0
 					}
 				}
@@ -4403,6 +4645,19 @@ mnt_bank_war_on_location_occupied = {
 						set_local_variable = { name = mnt_bw_split_pool value = local_var:mnt_bw_actual_gold }
 						mnt_bank_war_split_and_pay = yes
 					}
+					else_if = {
+						limit = {
+							local_var:mnt_bw_occ_has_recv = 1
+							exists = scope:mnt_bw_occ_recv_bank
+							NOT = { scope:mnt_bw_occ_recv_bank = scope:mnt_bw_winner }
+							NOT = { scope:mnt_bw_occ_recv_bank = scope:mnt_bw_br_bank }
+						}
+						# Split 50/50 between occupying Crown and its patronized/state bank
+						set_local_variable = { name = mnt_bw_bank_share value = { value = local_var:mnt_bw_actual_gold multiply = 0.50 } }
+						set_local_variable = { name = mnt_bw_crown_share value = { value = local_var:mnt_bw_actual_gold subtract = local_var:mnt_bw_bank_share min = 0 } }
+						scope:mnt_bw_occ_recv_bank = { add_gold = local_var:mnt_bw_bank_share }
+						scope:mnt_bw_winner = { add_gold = local_var:mnt_bw_crown_share }
+					}
 					else = {
 						set_local_variable = { name = mnt_bw_crown_share value = local_var:mnt_bw_actual_gold }
 						scope:mnt_bw_winner = { add_gold = local_var:mnt_bw_actual_gold }
@@ -4419,7 +4674,7 @@ mnt_bank_war_on_location_occupied = {
 					set_local_variable = { name = mnt_bw_occ_vleft value = 0 }
 					if = { limit = { has_variable = mnt_bank_staked_capital } set_local_variable = { name = mnt_bw_occ_vleft value = var:mnt_bank_staked_capital } }
 					scope:mnt_bw_winner = {
-						debug_log = "MNT-BankWar [GetCurrentYear] BRANCH-OCC-SEIZE bank=[PREV.GetCountry.GetTag] victor=[THIS.GetCountry.GetTag] lvls=[SCOPE.GetLocalVariable('mnt_bw_occ_lvls').GetValue|0] taken=[SCOPE.GetLocalVariable('mnt_bw_actual_gold').GetValue|1] cash=[SCOPE.GetLocalVariable('mnt_bw_take_cash').GetValue|1] vault=[SCOPE.GetLocalVariable('mnt_bw_take_vault').GetValue|1] crown=[SCOPE.GetLocalVariable('mnt_bw_crown_share').GetValue|1] ally=[SCOPE.GetLocalVariable('mnt_bw_bank_share').GetValue|1] vleft=[SCOPE.GetLocalVariable('mnt_bw_occ_vleft').GetValue|1]"
+						debug_log = "MNT-BankWar [GetCurrentYear] BRANCH-OCC-SEIZE bank=[PREV.GetCountry.GetTag] victor=[THIS.GetCountry.GetTag] lvls=[SCOPE.GetLocalVariable('mnt_bw_occ_lvls').GetValue|0] removed=[SCOPE.GetLocalVariable('mnt_bw_occ_removed').GetValue|0] converted=[SCOPE.GetLocalVariable('mnt_bw_occ_converted').GetValue|0] taken=[SCOPE.GetLocalVariable('mnt_bw_actual_gold').GetValue|1] cash=[SCOPE.GetLocalVariable('mnt_bw_take_cash').GetValue|1] vault=[SCOPE.GetLocalVariable('mnt_bw_take_vault').GetValue|1] crown=[SCOPE.GetLocalVariable('mnt_bw_crown_share').GetValue|1] ally=[SCOPE.GetLocalVariable('mnt_bw_bank_share').GetValue|1] vleft=[SCOPE.GetLocalVariable('mnt_bw_occ_vleft').GetValue|1]"
 					}
 				}
 			}
@@ -4888,14 +5143,22 @@ mnt_bank_war_exec_hostile_liquidation = {
 	# Transfer active loan book & up to 15 branch levels to allied Tier-2 bank (zero fake gold!)
 	if = {
 		limit = { local_var:mnt_bw_has_ally = 1 exists = scope:mnt_bw_ally_bank }
+		# Transfer active loan book & up to 15 branch levels to allied Tier-2 bank (zero fake gold!)
+		# Execute change_loan_owner FIRST so mnt_bank_register_active_creditor caches the newly transferred principal.
 		scope:mnt_bw_ally_bank = { save_temporary_scope_as = mnt_creditor_bank }
 		every_lent_loan = {
 			limit = { remaining_debt > 0 }
+			set_local_variable = { name = mnt_hl_has_borr value = 0 }
 			if = {
 				limit = { exists = borrower }
-				borrower = { mnt_bank_register_active_creditor = yes }
+				borrower = { save_temporary_scope_as = mnt_hl_borr }
+				set_local_variable = { name = mnt_hl_has_borr value = 1 }
 			}
 			change_loan_owner = scope:mnt_bw_ally_bank
+			if = {
+				limit = { local_var:mnt_hl_has_borr = 1 exists = scope:mnt_hl_borr }
+				scope:mnt_hl_borr = { mnt_bank_register_active_creditor = yes }
+			}
 			change_local_variable = { name = mnt_bw_hl_loans add = 1 }
 		}
 		set_local_variable = { name = mnt_bw_has_recv value = 1 }

@@ -775,7 +775,7 @@ mnt_bank_ai_branch_cycle = {
 	clear_local_variable_list = mnt_bank_built_locs
 }
 
-# Register active banking creditor on borrower so bankruptcy/default contagion never misses wiped loans.
+# Register active banking creditor and cache real lent principal on borrower so bankruptcy/default contagion never misses wiped loans.
 # Country scope (borrower); scope:mnt_creditor_bank is the banking country.
 mnt_bank_register_active_creditor = {
 	if = {
@@ -793,6 +793,60 @@ mnt_bank_register_active_creditor = {
 				}
 			}
 			add_to_variable_list = {
+				name = mnt_bank_active_creditors
+				target = scope:mnt_creditor_bank
+			}
+		}
+		set_local_variable = { name = mnt_reg_debt_sum value = 0 }
+		every_loan = {
+			limit = { owner ?= scope:mnt_creditor_bank }
+			change_local_variable = { name = mnt_reg_debt_sum add = remaining_debt }
+		}
+		if = {
+			limit = { local_var:mnt_reg_debt_sum > 0 }
+			if = {
+				limit = {
+					has_variable_map = mnt_bank_creditor_debt_map
+					is_key_in_variable_map = { name = mnt_bank_creditor_debt_map target = scope:mnt_creditor_bank }
+				}
+				remove_from_variable_map = { name = mnt_bank_creditor_debt_map key = scope:mnt_creditor_bank }
+			}
+			add_to_variable_map = {
+				name = mnt_bank_creditor_debt_map
+				key = scope:mnt_creditor_bank
+				value = local_var:mnt_reg_debt_sum
+			}
+		}
+	}
+}
+
+# Recompute cached lent principal for `scope:mnt_creditor_bank` on borrower after cancel_loan / secondary sale / yearly prune.
+# Removes creditor from both `mnt_bank_creditor_debt_map` and `mnt_bank_active_creditors` when no live loans remain.
+mnt_bank_refresh_creditor_debt_cache = {
+	if = {
+		limit = { exists = scope:mnt_creditor_bank }
+		set_local_variable = { name = mnt_ref_debt_sum value = 0 }
+		every_loan = {
+			limit = { owner ?= scope:mnt_creditor_bank }
+			change_local_variable = { name = mnt_ref_debt_sum add = remaining_debt }
+		}
+		if = {
+			limit = {
+				has_variable_map = mnt_bank_creditor_debt_map
+				is_key_in_variable_map = { name = mnt_bank_creditor_debt_map target = scope:mnt_creditor_bank }
+			}
+			remove_from_variable_map = { name = mnt_bank_creditor_debt_map key = scope:mnt_creditor_bank }
+		}
+		if = {
+			limit = { local_var:mnt_ref_debt_sum > 0 }
+			add_to_variable_map = {
+				name = mnt_bank_creditor_debt_map
+				key = scope:mnt_creditor_bank
+				value = local_var:mnt_ref_debt_sum
+			}
+		}
+		else = {
+			remove_list_variable = {
 				name = mnt_bank_active_creditors
 				target = scope:mnt_creditor_bank
 			}
@@ -869,20 +923,35 @@ mnt_bank_on_loan_repaid = {
 			add_opinion = { target = scope:mnt_repaid_borrower modifier = opinion_mnt_bank_loan_repaid }
 			add_trust_equilibrium = { target = scope:mnt_repaid_borrower modifier = trust_mnt_bank_loan_repaid }
 		}
-		# Remove cached creditor only if no other loans remain with that bank.
+		# Remove cached creditor only if no other loans remain with that bank; otherwise refresh cached principal.
 		# on_loan_repaid fires before the engine deletes scope:target, so exclude it explicitly.
+		set_local_variable = { name = mnt_rem_debt_after_repay value = 0 }
+		every_loan = {
+			limit = {
+				NOT = { this = scope:target }
+				owner ?= scope:owner
+			}
+			change_local_variable = { name = mnt_rem_debt_after_repay add = remaining_debt }
+		}
 		if = {
 			limit = {
-				NOT = {
-					any_loan = {
-						NOT = { this = scope:target }
-						owner ?= scope:owner
-					}
-				}
+				has_variable_map = mnt_bank_creditor_debt_map
+				is_key_in_variable_map = { name = mnt_bank_creditor_debt_map target = scope:owner }
 			}
+			remove_from_variable_map = { name = mnt_bank_creditor_debt_map key = scope:owner }
+		}
+		if = {
+			limit = { local_var:mnt_rem_debt_after_repay <= 0 }
 			remove_list_variable = {
 				name = mnt_bank_active_creditors
 				target = scope:owner
+			}
+		}
+		else = {
+			add_to_variable_map = {
+				name = mnt_bank_creditor_debt_map
+				key = scope:owner
+				value = local_var:mnt_rem_debt_after_repay
 			}
 		}
 		if = {
@@ -1849,20 +1918,163 @@ mnt_bank_apply_default_consequences = {
 		}
 	}
 
-	# Close up to 2 branch levels in the defaulter's territory (capital flight).
-	set_local_variable = { name = mnt_closed_branches value = 0 }
-	every_owned_foreign_building_location = {
+	# Compute real impairment ratio BEFORE branch closures so branch retreat, vault write-down, and bank-run severity all scale off actual balance-sheet loss.
+	set_local_variable = { name = mnt_def_liq_bef value = { value = gold min = 0 } }
+	set_local_variable = { name = mnt_def_stk_bef value = 0 }
+	if = {
+		limit = { has_variable = mnt_bank_staked_capital var:mnt_bank_staked_capital > 0 }
+		set_local_variable = { name = mnt_def_stk_bef value = var:mnt_bank_staked_capital }
+	}
+	set_local_variable = {
+		name = mnt_bank_capital_base
+		value = {
+			value = local_var:mnt_def_liq_bef
+			add = local_var:mnt_def_stk_bef
+			min = 250
+		}
+	}
+	set_local_variable = {
+		name = mnt_def_loss_ratio
+		value = {
+			value = local_var:mnt_exposed_debt
+			divide = local_var:mnt_bank_capital_base
+			min = 0
+			max = 2
+		}
+	}
+	set_local_variable = { name = mnt_def_is_patron value = 0 }
+	if = {
 		limit = {
-			owner ?= scope:mnt_defaulter
+			has_variable = mnt_bank_patron
+			var:mnt_bank_patron ?= scope:mnt_defaulter
+		}
+		set_local_variable = { name = mnt_def_is_patron value = 1 }
+	}
+
+	# Real balance-sheet bad-debt write-down: 50% of defaulted sovereign principal hits reserves immediately (liquid gold first, then staked vault; zero printed gold).
+	set_local_variable = {
+		name = mnt_def_writedown_want
+		value = {
+			value = local_var:mnt_exposed_debt
+			multiply = 0.50
+			min = 0
+		}
+	}
+	set_local_variable = {
+		name = mnt_def_take_liq
+		value = { value = local_var:mnt_def_writedown_want max = local_var:mnt_def_liq_bef min = 0 }
+	}
+	if = {
+		limit = { local_var:mnt_def_take_liq > 0 }
+		add_gold = { value = local_var:mnt_def_take_liq multiply = -1 }
+	}
+	set_local_variable = {
+		name = mnt_def_take_stk
+		value = { value = local_var:mnt_def_writedown_want subtract = local_var:mnt_def_take_liq max = local_var:mnt_def_stk_bef min = 0 }
+	}
+	if = {
+		limit = { local_var:mnt_def_take_stk > 0 has_variable = mnt_bank_staked_capital }
+		set_variable = {
+			name = mnt_bank_staked_capital
+			value = { value = var:mnt_bank_staked_capital subtract = local_var:mnt_def_take_stk min = 0 }
 		}
 		if = {
-			limit = { local_var:mnt_closed_branches < 2 }
-			mnt_bank_downgrade_one_branch_in_location = yes
-			if = {
-				limit = { local_var:mnt_bank_removed_level = 1 }
-				change_local_variable = { name = mnt_closed_branches add = 1 }
-				scope:mnt_burned_bank = { change_variable = { name = mnt_bank_ytd_retreats add = 1 } }
+			limit = { has_variable = mnt_bank_stake_total_gold var:mnt_bank_stake_total_gold > var:mnt_bank_staked_capital }
+			set_variable = { name = mnt_bank_stake_total_gold value = var:mnt_bank_staked_capital }
+		}
+	}
+
+	# Uncapped, severity-scaled capital flight inside the defaulter's territory (preserving sole HQ branch worldwide):
+	# - Mild default (<10% capital): close 25% of branches in defaulter (min 1)
+	# - Severe default (>=10% capital or Patron default): close 50% of branches in defaulter (min 2)
+	# - Catastrophic insolvency (>=35% capital or remaining total capital < 200): close 100% of branches in defaulter
+	set_local_variable = { name = mnt_def_br_world value = 0 }
+	set_local_variable = { name = mnt_def_br_in_def value = 0 }
+	every_owned_foreign_building = {
+		limit = {
+			building_level > 0
+			building_type = { has_tag = mnt_foreign_bank_building }
+		}
+		change_local_variable = { name = mnt_def_br_world add = building_level }
+		if = {
+			limit = { exists = location location = { owner ?= scope:mnt_defaulter } }
+			change_local_variable = { name = mnt_def_br_in_def add = building_level }
+		}
+	}
+	set_local_variable = { name = mnt_def_close_target value = 0 }
+	if = {
+		limit = { local_var:mnt_def_br_in_def > 0 }
+		if = {
+			limit = {
+				OR = {
+					local_var:mnt_def_loss_ratio >= 0.35
+					mnt_bank_total_capital < 200
+				}
 			}
+			set_local_variable = { name = mnt_def_close_target value = local_var:mnt_def_br_in_def }
+		}
+		else_if = {
+			limit = {
+				OR = {
+					local_var:mnt_def_loss_ratio >= 0.10
+					local_var:mnt_def_is_patron = 1
+				}
+			}
+			set_local_variable = {
+				name = mnt_def_close_target
+				value = { value = local_var:mnt_def_br_in_def multiply = 0.50 floor = yes min = 2 max = local_var:mnt_def_br_in_def }
+			}
+		}
+		else = {
+			set_local_variable = {
+				name = mnt_def_close_target
+				value = { value = local_var:mnt_def_br_in_def multiply = 0.25 floor = yes min = 1 max = local_var:mnt_def_br_in_def }
+			}
+		}
+		# Always preserve at least 1 branch worldwide so country doesn't vanish mid-effect.
+		set_local_variable = {
+			name = mnt_def_close_target
+			value = { value = local_var:mnt_def_br_world subtract = 1 min = 0 max = local_var:mnt_def_close_target }
+		}
+	}
+	set_local_variable = { name = mnt_closed_branches value = 0 }
+	if = {
+		limit = { local_var:mnt_def_close_target > 0 }
+		every_owned_foreign_building = {
+			limit = {
+				building_level > 0
+				building_type = { has_tag = mnt_foreign_bank_building }
+				exists = location
+				location = { owner ?= scope:mnt_defaulter }
+			}
+			if = {
+				limit = { local_var:mnt_closed_branches < local_var:mnt_def_close_target }
+				set_local_variable = {
+					name = mnt_def_rem_need
+					value = { value = local_var:mnt_def_close_target subtract = local_var:mnt_closed_branches min = 0 }
+				}
+				set_local_variable = {
+					name = mnt_def_drop_here
+					value = { value = building_level max = local_var:mnt_def_rem_need min = 0 }
+				}
+				if = {
+					limit = { local_var:mnt_def_drop_here > 0 }
+					building_type = { save_temporary_scope_as = mnt_def_drop_btype }
+					location = {
+						change_building_level_in_location = {
+							building = scope:mnt_def_drop_btype
+							value = { value = local_var:mnt_def_drop_here multiply = -1 }
+							owner = scope:mnt_burned_bank
+						}
+					}
+					change_local_variable = { name = mnt_closed_branches add = local_var:mnt_def_drop_here }
+					scope:mnt_burned_bank = { change_variable = { name = mnt_bank_ytd_retreats add = local_var:mnt_def_drop_here } }
+				}
+			}
+		}
+		if = {
+			limit = { local_var:mnt_closed_branches > 0 }
+			set_variable = { name = mnt_stock_bldg_nav_dirty value = 1 }
 		}
 	}
 
@@ -1882,19 +2094,12 @@ mnt_bank_apply_default_consequences = {
 		add_opinion = { target = scope:mnt_defaulter modifier = opinion_mnt_bank_defaulted_network }
 	}
 
-	# Exposure-scaled contagion on the burned bank (includes staked vault capital so solvent staked houses aren't falsely flagged).
-	set_local_variable = {
-		name = mnt_bank_capital_base
-		value = {
-			value = mnt_bank_total_capital
-			add = { value = monthly_income_total multiply = 12 }
-			min = 250
-		}
-	}
+	# Severe bank-run crisis triggers at >= 10% real balance-sheet impairment, Patron default, or insolvency (< 200 total capital).
 	if = {
 		limit = {
 			OR = {
-				local_var:mnt_exposed_debt >= { value = local_var:mnt_bank_capital_base multiply = 0.5 }
+				local_var:mnt_def_loss_ratio >= 0.10
+				local_var:mnt_def_is_patron = 1
 				mnt_bank_total_capital < 200
 			}
 		}
@@ -1907,7 +2112,7 @@ mnt_bank_apply_default_consequences = {
 		if = {
 			limit = { mnt_bank_ai_debug_enabled = yes }
 			scope:mnt_defaulter = {
-				debug_log = "MNT-BankAI [GetCurrentYear] BANK-CONTAGION bank=[PREV.GetCountry.GetTag] defaulter=[THIS.GetCountry.GetTag] exposed=[SCOPE.GetLocalVariable('mnt_exposed_debt').GetValue] severity=bank_run closed_branches=[SCOPE.GetLocalVariable('mnt_closed_branches').GetValue]"
+				debug_log = "MNT-BankAI [GetCurrentYear] BANK-CONTAGION bank=[PREV.GetCountry.GetTag] defaulter=[THIS.GetCountry.GetTag] exposed=[SCOPE.GetLocalVariable('mnt_exposed_debt').GetValue|1] loss_ratio=[SCOPE.GetLocalVariable('mnt_def_loss_ratio').GetValue|2] severity=bank_run closed_branches=[SCOPE.GetLocalVariable('mnt_closed_branches').GetValue|0]"
 			}
 		}
 		set_local_variable = { name = mnt_sw_default_severe value = 1 }
@@ -1922,7 +2127,7 @@ mnt_bank_apply_default_consequences = {
 		if = {
 			limit = { mnt_bank_ai_debug_enabled = yes }
 			scope:mnt_defaulter = {
-				debug_log = "MNT-BankAI [GetCurrentYear] BANK-CONTAGION bank=[PREV.GetCountry.GetTag] defaulter=[THIS.GetCountry.GetTag] exposed=[SCOPE.GetLocalVariable('mnt_exposed_debt').GetValue] severity=liquidity_crunch closed_branches=[SCOPE.GetLocalVariable('mnt_closed_branches').GetValue]"
+				debug_log = "MNT-BankAI [GetCurrentYear] BANK-CONTAGION bank=[PREV.GetCountry.GetTag] defaulter=[THIS.GetCountry.GetTag] exposed=[SCOPE.GetLocalVariable('mnt_exposed_debt').GetValue|1] loss_ratio=[SCOPE.GetLocalVariable('mnt_def_loss_ratio').GetValue|2] severity=liquidity_crunch closed_branches=[SCOPE.GetLocalVariable('mnt_closed_branches').GetValue|0]"
 			}
 		}
 		set_local_variable = { name = mnt_sw_default_severe value = 0 }
@@ -2093,8 +2298,20 @@ mnt_bank_handle_bankruptcy = {
 					change_local_variable = { name = mnt_exposed_debt add = remaining_debt }
 				}
 			}
-			# If engine already wiped loans before on_bankruptcy, estimate exposure from defaulter income
-			# split across all exposed creditors so multi-bank defaults do not fabricate extra debt per lender.
+			# If engine already wiped loans before on_bankruptcy, read the real cached principal from mnt_bank_creditor_debt_map FIRST;
+			# only fall back to the income heuristic if no cached principal exists.
+			if = {
+				limit = {
+					local_var:mnt_exposed_debt <= 0
+					scope:mnt_defaulter = {
+						has_variable_map = mnt_bank_creditor_debt_map
+						is_key_in_variable_map = { name = mnt_bank_creditor_debt_map target = scope:mnt_this_exposed_bank }
+					}
+				}
+				scope:mnt_defaulter = {
+					set_local_variable = { name = mnt_exposed_debt value = "variable_map(mnt_bank_creditor_debt_map|scope:mnt_this_exposed_bank)" }
+				}
+			}
 			if = {
 				limit = { local_var:mnt_exposed_debt <= 0 }
 				set_local_variable = {
@@ -2112,6 +2329,7 @@ mnt_bank_handle_bankruptcy = {
 	}
 	clear_variable_list = mnt_tmp_exposed_banks
 	clear_variable_list = mnt_bank_active_creditors
+	if = { limit = { has_variable_map = mnt_bank_creditor_debt_map } clear_variable_map = mnt_bank_creditor_debt_map }
 
 	# Pillar 7 Crisis Risk #5: Sovereign Bankruptcy Bank-Run on local staked market vaults.
 	# When a meaningful landed realm goes bankrupt, banks staked in its capital market suffer a
@@ -2879,14 +3097,21 @@ mnt_bank_try_merger_buyout = {
 			}
 
 			# Transfer all performing/live sovereign loans to the acquiring bank.
+			# Execute change_loan_owner FIRST so mnt_bank_register_active_creditor sums the newly transferred loan into mnt_bank_creditor_debt_map.
 			scope:mnt_buyer_bank = { save_temporary_scope_as = mnt_creditor_bank }
 			every_lent_loan = {
 				limit = { remaining_debt > 0 }
+				set_local_variable = { name = mnt_buyout_has_borr value = 0 }
 				if = {
 					limit = { exists = borrower }
-					borrower = { mnt_bank_register_active_creditor = yes }
+					borrower = { save_temporary_scope_as = mnt_buyout_borr }
+					set_local_variable = { name = mnt_buyout_has_borr value = 1 }
 				}
 				change_loan_owner = scope:mnt_buyer_bank
+				if = {
+					limit = { local_var:mnt_buyout_has_borr = 1 exists = scope:mnt_buyout_borr }
+					scope:mnt_buyout_borr = { mnt_bank_register_active_creditor = yes }
+				}
 				change_local_variable = { name = mnt_buyout_loans add = 1 }
 			}
 
@@ -3778,6 +4003,10 @@ mnt_bank_staking_bank_step = {
 					}
 					add_to_local_variable_list = { name = mnt_cred_stale_list target = scope:mnt_cred_prune_bank }
 				}
+				else = {
+					scope:mnt_cred_prune_bank = { save_temporary_scope_as = mnt_creditor_bank }
+					scope:mnt_cred_prune_borrower = { mnt_bank_refresh_creditor_debt_cache = yes }
+				}
 			}
 			every_in_local_list = {
 				variable = mnt_cred_stale_list
@@ -3786,6 +4015,13 @@ mnt_bank_staking_bank_step = {
 					remove_list_variable = {
 						name = mnt_bank_active_creditors
 						target = scope:mnt_cred_stale_bank
+					}
+					if = {
+						limit = {
+							has_variable_map = mnt_bank_creditor_debt_map
+							is_key_in_variable_map = { name = mnt_bank_creditor_debt_map target = scope:mnt_cred_stale_bank }
+						}
+						remove_from_variable_map = { name = mnt_bank_creditor_debt_map key = scope:mnt_cred_stale_bank }
 					}
 				}
 			}
@@ -6304,6 +6540,24 @@ mnt_bank_branch_run_single_bank = {
 					limit = { is_subject = yes exists = overlord }
 					set_local_variable = { name = mnt_bbr_has_ovl value = 1 }
 				}
+				# Distance / factor-agency remittance friction damping from financial advances (auto-balancing: regional banks dominate early, modern clearing houses earn continental reach).
+				set_local_variable = { name = mnt_bbr_dist_damp value = 1.0 }
+				if = {
+					limit = { has_advance = clearing_house_advance }
+					set_local_variable = { name = mnt_bbr_dist_damp value = 0.25 }
+				}
+				else_if = {
+					limit = { has_advance = stock_exchange_advance }
+					set_local_variable = { name = mnt_bbr_dist_damp value = 0.40 }
+				}
+				else_if = {
+					limit = { has_advance = global_trade_advance }
+					set_local_variable = { name = mnt_bbr_dist_damp value = 0.60 }
+				}
+				else_if = {
+					limit = { has_advance = basic_financial_instruments }
+					set_local_variable = { name = mnt_bbr_dist_damp value = 0.80 }
+				}
 
 				every_owned_foreign_building = {
 					limit = {
@@ -6320,7 +6574,8 @@ mnt_bank_branch_run_single_bank = {
 						location = { save_temporary_scope_as = mnt_bbr_loc }
 						location.owner = { save_temporary_scope_as = mnt_bbr_host }
 
-						# Cache per-host repatriation share: 1.00 chartered/patron/state-bank, 0.75 peaceful unchartered, 0.00 war/blacklisted/bankrupt.
+						# Cache per-host repatriation share: 1.00 chartered/patron/state-bank, 0.75 peaceful unchartered, 0.00 war/blacklisted/bankrupt,
+						# scaled once per host by HQ->host communication distance (unrepatriated factor leakage remains zero-sum in host city mnt_wealth_pool).
 						if = {
 							limit = {
 								has_local_variable_map = mnt_bbr_host_share_map
@@ -6367,6 +6622,47 @@ mnt_bank_branch_run_single_bank = {
 										}
 									}
 									set_local_variable = { name = mnt_bbr_share value = 1.0 }
+								}
+								# O(1) cached distance friction per unique host country (free within 150 map units; up to -45% raw decay damped by financial tech).
+								if = {
+									limit = {
+										scope:mnt_bbr_bank = { exists = capital }
+										scope:mnt_bbr_host = { exists = capital }
+									}
+									scope:mnt_bbr_host.capital = {
+										set_local_variable = { name = mnt_bbr_dist value = "distance_to(scope:mnt_bbr_bank.capital)" }
+									}
+									if = {
+										limit = { local_var:mnt_bbr_dist > 150 }
+										set_local_variable = {
+											name = mnt_bbr_dist_loss
+											value = {
+												value = local_var:mnt_bbr_dist
+												subtract = 150
+												divide = 2200
+												min = 0
+												max = 0.45
+												multiply = local_var:mnt_bbr_dist_damp
+											}
+										}
+										set_local_variable = {
+											name = mnt_bbr_dist_mult
+											value = {
+												value = 1
+												subtract = local_var:mnt_bbr_dist_loss
+												min = 0.50
+												max = 1
+											}
+										}
+										set_local_variable = {
+											name = mnt_bbr_share
+											value = {
+												value = local_var:mnt_bbr_share
+												multiply = local_var:mnt_bbr_dist_mult
+												min = 0.30
+											}
+										}
+									}
 								}
 							}
 							add_to_local_variable_map = { name = mnt_bbr_host_share_map key = scope:mnt_bbr_host value = local_var:mnt_bbr_share }
