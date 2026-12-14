@@ -55,6 +55,7 @@ Related: [Reading modifiers on characters and units (tested 1.4.9, 2026-12-03)](
 - `local_build_buildings_efficiency` does not change the gold that `construct_estate_building` charges (1.4.9).
 - `local_monthly_literacy`: each pop's monthly rate is local plus global monthly literacy. Pops below their literacy cap grow toward it and stop at the cap.
 - In a modifier type, `decimals = 1` lets the value show halves, such as +0.5.
+- A vegetation `location_modifier` applies mod-defined location modifier types too. Tested 1.4.10, 2026-12-14: 15 English forest locations with `mnt_rgo_lumber_size = 4` in `forest` read `modifier:mnt_rgo_lumber_size` as 60 in total.
 
 ## Modifiers That Scale for Free
 
