@@ -3058,113 +3058,256 @@ mnt_ensure_all_banks_list = {
 	}
 }
 
-# Global check gated to run once per year across all markets (~70 markets -> negligible CPU).
-# Organic probability-driven dynamic banking house spawning (NO artificial hard cap, NO flood).
-# Every year, finds the highest-pressure eligible banking hub and rolls a spawn probability driven by
-# local credit shortage, credit price, interest rate, and commercial wealth, smoothly dampened by existing bank count.
+# Global check gated to run once per year across all markets (~70-140 markets -> negligible CPU).
+# Self-healing, continuous probability-based & personality-driven dynamic banking house entry:
+#   - Equilibrium (price <= 10.5g & deficit <= 5%): 0% scarcity pressure -> 0% spawn probability (auto-off).
+#   - Shortage: smooth continuous pressure curve scaled by Credit price, deficit, commercial tax base,
+#     and host country AI personality (Syndicate/Speculator eager; Vault/Guild conservative).
+#   - Scarcity-modulated bank-count dampening (div = 14 + 0.35 * pressure) + probabilistic 2nd hub slot
+#     scaled by shortage severity (soft perf safety rail at 65 active banking tags).
 mnt_bank_global_dynamic_spawn_check = {
 	if = {
 		limit = {
 			NOT = { has_global_variable = mnt_bank_spawn_check_cooldown }
 			NOT = { has_global_variable = mnt_bank_dynamic_spawn_cooldown }
 		}
-		set_global_variable = { name = mnt_bank_spawn_check_cooldown value = 1 days = 365 }
+		set_global_variable = { name = mnt_bank_spawn_check_cooldown value = 1 days = 330 }
 
 		set_local_variable = { name = mnt_active_bank_count value = 0 }
 		every_country = {
 			limit = { has_reform = government_reform:banking_country }
 			change_local_variable = { name = mnt_active_bank_count add = 1 }
 		}
-		set_local_variable = { name = mnt_best_spawn_score value = -99999 }
-		set_local_variable = { name = mnt_best_spawn_prob value = 0 }
-		set_local_variable = { name = mnt_spawn_tier_code value = 1 }
-
-		every_market_in_world = {
-			limit = { mnt_market_eligible_for_bank_spawn_base = yes }
-			set_local_variable = { name = mnt_this_spawn_score value = mnt_bank_dynamic_spawn_score }
-			if = {
-				limit = { local_var:mnt_this_spawn_score > local_var:mnt_best_spawn_score }
-				set_local_variable = { name = mnt_best_spawn_score value = local_var:mnt_this_spawn_score }
-				# Compute smooth shortage + commercial-hub probability (0..100 before density dampening)
-				set_local_variable = { name = mnt_cand_prob value = 20 }
-				if = {
-					limit = { location = { location_tax_base >= 12 } }
-					change_local_variable = { name = mnt_cand_prob add = 15 }
-				}
-				if = {
-					limit = { mnt_bank_market_credit_deficit > 0 }
-					change_local_variable = {
-						name = mnt_cand_prob
-						add = { value = mnt_bank_market_credit_deficit multiply = 45 min = 15 max = 50 }
-					}
-				}
-				if = {
-					limit = { "market_price(goods:credit)" > 10.2 }
-					change_local_variable = {
-						name = mnt_cand_prob
-						add = { value = "market_price(goods:credit)" subtract = 10.2 multiply = 7 min = 8 max = 35 }
-					}
-				}
-				if = {
-					limit = { location = { owner = { estate_loan_interest >= 0.11 } } }
-					change_local_variable = { name = mnt_cand_prob add = 15 }
-				}
-				set_local_variable = { name = mnt_best_spawn_prob value = local_var:mnt_cand_prob }
-				location = { save_scope_as = mnt_best_spawn_loc }
-			}
-		}
-
 		if = {
-			limit = { exists = scope:mnt_best_spawn_loc }
-			# Smooth organic saturation dampening (NO hard cap: 5 banks -> 71%, 12 -> 50%, 24 -> 33%, 36 -> 25%)
-			set_local_variable = {
-				name = mnt_final_spawn_prob
-				value = {
-					value = local_var:mnt_best_spawn_prob
-					divide = {
-						value = 1
-						add = { value = local_var:mnt_active_bank_count divide = 12 }
+			limit = { local_var:mnt_active_bank_count < 65 }
+			set_local_variable = { name = mnt_best_spawn_score value = -99999 }
+			set_local_variable = { name = mnt_best_spawn_prob value = 0 }
+			set_local_variable = { name = mnt_best_pressure value = 0 }
+			set_local_variable = { name = mnt_second_spawn_score value = -99999 }
+			set_local_variable = { name = mnt_second_spawn_prob value = 0 }
+			set_local_variable = { name = mnt_second_pressure value = 0 }
+			set_local_variable = { name = mnt_spawn_tier_code value = 1 }
+
+			every_market_in_world = {
+				limit = { mnt_market_eligible_for_bank_spawn_base = yes }
+				# Continuous scarcity pressure (0 at equilibrium <= 10.5g & <= 5% deficit; smoothly rises with shortage).
+				set_local_variable = {
+					name = mnt_cand_px_press
+					value = { value = "market_price(goods:credit)" subtract = 10.5 multiply = 10 min = 0 max = 65 }
+				}
+				set_local_variable = {
+					name = mnt_cand_def_press
+					value = { value = mnt_bank_market_credit_deficit subtract = 0.05 multiply = 90 min = 0 max = 45 }
+				}
+				set_local_variable = {
+					name = mnt_cand_pressure
+					value = { value = local_var:mnt_cand_px_press add = local_var:mnt_cand_def_press min = 0 max = 100 }
+				}
+				if = {
+					limit = { local_var:mnt_cand_pressure > 0.5 }
+					# Smooth commercial-hub + interest-rate boost ramped by pressure (no step cliff at 10.55g),
+					# scaled by AI host personality (human hosts stay neutral 1.0x).
+					set_local_variable = {
+						name = mnt_cand_ramp
+						value = { value = local_var:mnt_cand_pressure divide = 20 min = 0 max = 1 }
 					}
-					min = 5
-					max = 90
+					set_local_variable = {
+						name = mnt_cand_prob
+						value = {
+							value = local_var:mnt_cand_pressure
+							add = {
+								value = location.location_tax_base
+								multiply = 0.6
+								min = 0
+								max = 15
+								multiply = local_var:mnt_cand_ramp
+							}
+							add = {
+								value = location.owner.estate_loan_interest
+								subtract = 0.08
+								multiply = 150
+								min = 0
+								max = 12
+								multiply = local_var:mnt_cand_ramp
+							}
+						}
+					}
+					set_local_variable = { name = mnt_cand_pers_mult value = 1.0 }
+					location.owner = {
+						if = {
+							limit = { is_ai = yes }
+							if = {
+								limit = { OR = { mnt_pers_is_syndicate = yes mnt_pers_is_speculator = yes } }
+								set_local_variable = { name = mnt_cand_pers_mult value = 1.35 }
+							}
+							else_if = {
+								limit = { OR = { mnt_pers_is_patron = yes mnt_pers_is_predator = yes } }
+								set_local_variable = { name = mnt_cand_pers_mult value = 1.10 }
+							}
+							else_if = {
+								limit = { OR = { mnt_pers_is_vault = yes mnt_pers_is_guild = yes } }
+								set_local_variable = { name = mnt_cand_pers_mult value = 0.70 }
+							}
+						}
+					}
+					change_local_variable = { name = mnt_cand_prob multiply = local_var:mnt_cand_pers_mult }
+					set_local_variable = { name = mnt_this_spawn_score value = { value = mnt_bank_dynamic_spawn_score min = 1 } }
+					change_local_variable = { name = mnt_this_spawn_score multiply = local_var:mnt_cand_pers_mult }
+					if = {
+						limit = { local_var:mnt_this_spawn_score > local_var:mnt_best_spawn_score }
+						if = {
+							limit = { exists = scope:mnt_best_spawn_loc }
+							scope:mnt_best_spawn_loc = { save_scope_as = mnt_second_spawn_loc }
+							set_local_variable = { name = mnt_second_spawn_score value = local_var:mnt_best_spawn_score }
+							set_local_variable = { name = mnt_second_spawn_prob value = local_var:mnt_best_spawn_prob }
+							set_local_variable = { name = mnt_second_pressure value = local_var:mnt_best_pressure }
+						}
+						set_local_variable = { name = mnt_best_spawn_score value = local_var:mnt_this_spawn_score }
+						set_local_variable = { name = mnt_best_spawn_prob value = local_var:mnt_cand_prob }
+						set_local_variable = { name = mnt_best_pressure value = local_var:mnt_cand_pressure }
+						location = { save_scope_as = mnt_best_spawn_loc }
+					}
+					else_if = {
+						limit = { local_var:mnt_this_spawn_score > local_var:mnt_second_spawn_score }
+						set_local_variable = { name = mnt_second_spawn_score value = local_var:mnt_this_spawn_score }
+						set_local_variable = { name = mnt_second_spawn_prob value = local_var:mnt_cand_prob }
+						set_local_variable = { name = mnt_second_pressure value = local_var:mnt_cand_pressure }
+						location = { save_scope_as = mnt_second_spawn_loc }
+					}
 				}
 			}
-			set_local_variable = { name = mnt_spawn_rolled value = 0 }
-			random = {
-				chance = { value = local_var:mnt_final_spawn_prob }
-				set_local_variable = { name = mnt_spawn_rolled value = 1 }
-			}
+
+			set_local_variable = { name = mnt_spawn_any_rolled value = 0 }
+			set_local_variable = { name = mnt_spawn_human_sent value = 0 }
 			if = {
-				limit = { local_var:mnt_spawn_rolled = 1 }
-				# 18-month global cooldown between dynamic incorporations keeps a healthy pool of private banks without flooding.
-				set_global_variable = { name = mnt_bank_dynamic_spawn_cooldown value = 1 days = 540 }
-				scope:mnt_best_spawn_loc = {
-					if = {
-						limit = { owner = { is_human = yes } }
-						save_scope_as = mnt_spawn_loc
-						owner = {
-							set_variable = { name = mnt_pending_bank_spawn_tier value = local_var:mnt_spawn_tier_code }
-							trigger_event_non_silently = { id = mnt_bank_ai.30 }
+				limit = { exists = scope:mnt_best_spawn_loc local_var:mnt_best_spawn_prob > 0 }
+				# Smooth continuous scarcity-modulated dampening (div = 14 + 0.35 * pressure, range 14..49).
+				set_local_variable = {
+					name = mnt_spawn_damp_div
+					value = { value = local_var:mnt_best_pressure multiply = 0.35 add = 14 min = 14 max = 49 }
+				}
+				if = {
+					limit = { local_var:mnt_best_pressure >= 45 }
+					set_local_variable = { name = mnt_spawn_tier_code value = 2 }
+				}
+				set_local_variable = {
+					name = mnt_final_spawn_prob
+					value = {
+						value = local_var:mnt_best_spawn_prob
+						divide = {
+							value = 1
+							add = { value = local_var:mnt_active_bank_count divide = local_var:mnt_spawn_damp_div }
 						}
+						min = 0
+						max = 92
+					}
+				}
+				set_local_variable = { name = mnt_spawn_rolled value = 0 }
+				random = {
+					chance = { value = local_var:mnt_final_spawn_prob }
+					set_local_variable = { name = mnt_spawn_rolled value = 1 }
+				}
+				if = {
+					limit = { local_var:mnt_spawn_rolled = 1 }
+					set_local_variable = { name = mnt_spawn_any_rolled value = 1 }
+					scope:mnt_best_spawn_loc = {
 						if = {
-							limit = { mnt_bank_ai_debug_enabled = yes }
-							debug_log = "MNT-BankAI [GetCurrentYear] BANK-SPAWN-EVENT-SENT hq=[THIS.GetLocation.GetNameWithNoTooltip] host=[THIS.GetLocation.GetOwner.GetTag] prob=[SCOPE.GetLocalVariable('mnt_final_spawn_prob').GetValue|1] active=[SCOPE.GetLocalVariable('mnt_active_bank_count').GetValue|0]"
+							limit = { owner = { is_human = yes } }
+							save_scope_as = mnt_spawn_loc
+							set_local_variable = { name = mnt_spawn_human_sent value = 1 }
+							owner = {
+								set_variable = { name = mnt_pending_bank_spawn_tier value = local_var:mnt_spawn_tier_code }
+								trigger_event_non_silently = { id = mnt_bank_ai.30 }
+							}
+							if = {
+								limit = { mnt_bank_ai_debug_enabled = yes }
+								debug_log = "MNT-BankAI [GetCurrentYear] BANK-SPAWN-EVENT-SENT hq=[THIS.GetLocation.GetNameWithNoTooltip] host=[THIS.GetLocation.GetOwner.GetTag] prob=[SCOPE.GetLocalVariable('mnt_final_spawn_prob').GetValue|1] active=[SCOPE.GetLocalVariable('mnt_active_bank_count').GetValue|0]"
+							}
+						}
+						else = {
+							set_local_variable = { name = mnt_spawn_as_state_bank value = 0 }
+							mnt_bank_incorporate_in_scope_loc = yes
 						}
 					}
-					else = {
-						set_local_variable = { name = mnt_spawn_as_state_bank value = 0 }
-						mnt_bank_incorporate_in_scope_loc = yes
-					}
+					change_local_variable = { name = mnt_active_bank_count add = 1 }
+				}
+				else_if = {
+					limit = { mnt_bank_ai_debug_enabled = yes }
+					debug_log = "MNT-BankAI [GetCurrentYear] BANK-SPAWN-NOOP active=[SCOPE.GetLocalVariable('mnt_active_bank_count').GetValue|0] prob=[SCOPE.GetLocalVariable('mnt_final_spawn_prob').GetValue|1] reason=prob_roll_missed"
 				}
 			}
 			else_if = {
 				limit = { mnt_bank_ai_debug_enabled = yes }
-				debug_log = "MNT-BankAI [GetCurrentYear] BANK-SPAWN-NOOP active=[SCOPE.GetLocalVariable('mnt_active_bank_count').GetValue|0] prob=[SCOPE.GetLocalVariable('mnt_final_spawn_prob').GetValue|1] reason=prob_roll_missed"
+				debug_log = "MNT-BankAI [GetCurrentYear] BANK-SPAWN-NOOP active=[SCOPE.GetLocalVariable('mnt_active_bank_count').GetValue|0] reason=no_shortage_or_eligible_market"
 			}
-		}
-		else_if = {
-			limit = { mnt_bank_ai_debug_enabled = yes }
-			debug_log = "MNT-BankAI [GetCurrentYear] BANK-SPAWN-NOOP active=[SCOPE.GetLocalVariable('mnt_active_bank_count').GetValue|0] reason=no_eligible_market"
+
+			# Probabilistic 2nd concurrent entry slot: smoothly scaled by (pressure2 / 100) so it is ~0% in mild tightness
+			# and ramps up organically during broad global Credit shortages (no binary cliff).
+			if = {
+				limit = {
+					local_var:mnt_active_bank_count < 65
+					exists = scope:mnt_second_spawn_loc
+					local_var:mnt_second_pressure > 15
+					scope:mnt_second_spawn_loc = {
+						OR = {
+							local_var:mnt_spawn_human_sent = 0
+							owner = { is_human = no }
+						}
+					}
+				}
+				set_local_variable = { name = mnt_spawn_tier_code value = 2 }
+				set_local_variable = {
+					name = mnt_spawn_damp_div2
+					value = { value = local_var:mnt_second_pressure multiply = 0.35 add = 14 min = 14 max = 49 }
+				}
+				set_local_variable = {
+					name = mnt_final_spawn_prob2
+					value = {
+						value = local_var:mnt_second_spawn_prob
+						multiply = { value = local_var:mnt_second_pressure divide = 100 min = 0 max = 1 }
+						divide = {
+							value = 1
+							add = { value = local_var:mnt_active_bank_count divide = local_var:mnt_spawn_damp_div2 }
+						}
+						min = 0
+						max = 85
+					}
+				}
+				set_local_variable = { name = mnt_spawn_rolled2 value = 0 }
+				random = {
+					chance = { value = local_var:mnt_final_spawn_prob2 }
+					set_local_variable = { name = mnt_spawn_rolled2 value = 1 }
+				}
+				if = {
+					limit = { local_var:mnt_spawn_rolled2 = 1 }
+					set_local_variable = { name = mnt_spawn_any_rolled value = 1 }
+					scope:mnt_second_spawn_loc = {
+						if = {
+							limit = { owner = { is_human = yes } }
+							save_scope_as = mnt_spawn_loc
+							owner = {
+								set_variable = { name = mnt_pending_bank_spawn_tier value = local_var:mnt_spawn_tier_code }
+								trigger_event_non_silently = { id = mnt_bank_ai.30 }
+							}
+							if = {
+								limit = { mnt_bank_ai_debug_enabled = yes }
+								debug_log = "MNT-BankAI [GetCurrentYear] BANK-SPAWN2-EVENT-SENT hq=[THIS.GetLocation.GetNameWithNoTooltip] host=[THIS.GetLocation.GetOwner.GetTag] prob=[SCOPE.GetLocalVariable('mnt_final_spawn_prob2').GetValue|1] active=[SCOPE.GetLocalVariable('mnt_active_bank_count').GetValue|0]"
+							}
+						}
+						else = {
+							set_local_variable = { name = mnt_spawn_as_state_bank value = 0 }
+							mnt_bank_incorporate_in_scope_loc = yes
+						}
+					}
+				}
+			}
+
+			if = {
+				limit = { local_var:mnt_spawn_any_rolled = 1 }
+				# 330d cooldown allows yearly pulse to respond continuously while shortages last,
+				# without ever double-firing within the same year.
+				set_global_variable = { name = mnt_bank_dynamic_spawn_cooldown value = 1 days = 330 }
+			}
 		}
 	}
 }
@@ -4740,6 +4883,7 @@ mnt_bank_staking_bank_country_step = {
 				}
 			}
 		}
+		set_variable = { name = mnt_bank_stake_avg_util value = local_var:mnt_stk_b_avg_util }
 
 		# --- Pass 3c: Dynamic AI Stake Ratio (skipped for human players or manual override) ---
 		if = {
