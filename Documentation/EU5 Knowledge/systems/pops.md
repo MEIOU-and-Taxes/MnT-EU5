@@ -155,7 +155,7 @@ Tick task `969_UpdateLocationsForMigration` runs `0x143392220` for every locatio
 **Where population goes besides births (exe 1.4.9 and game, 2026-12-13)**
 - The growth tooltip (`GetPopGrowth`) shows births only. Disease, levy losses, occupation, looting and starvation remove people outside it, so realized growth sits below the shown rate wherever those apply.
 - Levies: raising a levy takes its size from the location's pops (`0x1435b4170`, × `ARMY_LEVY_SIZE_IMPACT_SUPPORT` 1, navy `NAVY_LEVY_SIZE_IMPACT_SUPPORT`). Disbanding gives back what is left (`0x14240ba30`). So the pop count drops while levies serve, and only casualties are lost.
-- `devastation` scales its block by 0 to -1. Its `local_population_growth = 0.015` gives -1.5% a year at full devastation, so occupied land shrinks until devastation decays.
+- `devastation` scales its block by 0 to -1, so a positive value there acts as a penalty. For example, `local_population_growth = 0.015` in the block gives -1.5% a year at full devastation.
 - A one-month population change is dominated by disease outbreak timing: in a 1462 test, locations under 80% fill gained between -146k and +162k per month, while the same locations without disease, war or occupation gained 57k to 114k every month.
 
 ## Moving Pops Between Countries: add_pop Merges, Destroy Before Copy
