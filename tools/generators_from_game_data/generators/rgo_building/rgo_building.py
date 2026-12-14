@@ -10,7 +10,7 @@ MAX_LEVELS_TEMPLATES = Path(__file__).resolve().parent / 'input_templates' / 'ma
 MAX_LEVELS_OUTPUT = Path(__file__).resolve().parent / 'output' / 'max_levels'
 RGO_BUILDINGS_FILE = MOD_ROOT / 'in_game' / 'common' / 'building_types' / 'RGO_buildings.txt'
 MOD_GOODS_FOLDER = MOD_ROOT / 'in_game' / 'common' / 'goods'
-# Goods methods in output order. Each method gets one category base size modifier.
+# Goods methods in output order. Each method gets a category base size and size percent modifiers.
 METHODS = ['farming', 'mining', 'gathering', 'hunting', 'forestry']
 
 
@@ -70,8 +70,8 @@ def generate_max_levels():
 		method_fill = dict(METHOD=method, METHOD_UPPER=method.upper(), METHOD_TITLE=method.title(), KEY=method)
 		types.append(fill(read_template('modifier_type.txt'), **method_fill))
 		icons.append(fill(read_template('modifier_icon.txt'), **method_fill))
-		types.append(fill(read_template('modifier_type_method_percent.txt'), **method_fill))
-		icons.append(fill(read_template('modifier_icon_method_percent.txt'), **method_fill))
+		types.append(fill(read_template('modifier_type_percent.txt'), **method_fill))
+		icons.append(fill(read_template('modifier_icon_percent.txt'), **method_fill))
 		modifier_loc.append(fill(read_template('modifier_loc_method.txt'), **method_fill))
 		row_loc.append(fill(read_template('level_rows_loc_method.txt'), **method_fill))
 
@@ -90,6 +90,8 @@ def generate_max_levels():
 			values.append(fill(template, **good_fill))
 			types.append(fill(read_template('modifier_type.txt'), **good_fill))
 			icons.append(fill(read_template('modifier_icon.txt'), **good_fill))
+			types.append(fill(read_template('modifier_type_percent.txt'), **good_fill))
+			icons.append(fill(read_template('modifier_icon_percent.txt'), **good_fill))
 			modifier_loc.append(fill(read_template('modifier_loc_good.txt'), **good_fill))
 			row_loc.append(fill(read_template('level_rows_loc_good.txt'), **good_fill))
 
