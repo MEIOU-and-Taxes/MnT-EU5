@@ -484,7 +484,7 @@ mnt_bank_ai_branch_cycle = {
 		}
 		if = {
 			limit = { local_var:mnt_bank_vault_cap_draw >= 50 }
-			change_variable = { name = mnt_bank_staked_capital subtract = local_var:mnt_bank_vault_cap_draw }
+			mnt_bank_drain_staked_capital = { AMOUNT = local_var:mnt_bank_vault_cap_draw }
 			add_gold = local_var:mnt_bank_vault_cap_draw
 		}
 	}
@@ -941,12 +941,78 @@ mnt_bank_on_loan_taken = {
 	}
 }
 
+# Country scope (bank): drains $AMOUNT$ from mnt_bank_staked_capital and proportionally rescales cached
+# monthly/yearly staking income & mnt_bank_stake_total_gold so drained vault capital never keeps printing gold.
+mnt_bank_drain_staked_capital = {
+	if = {
+		limit = {
+			has_variable = mnt_bank_staked_capital
+			var:mnt_bank_staked_capital > 0
+		}
+		set_local_variable = { name = mnt_stk_drain_amt value = $AMOUNT$ }
+		if = {
+			limit = { local_var:mnt_stk_drain_amt > 0 }
+			set_local_variable = { name = mnt_stk_old_v value = var:mnt_bank_staked_capital }
+			set_variable = {
+				name = mnt_bank_staked_capital
+				value = { value = var:mnt_bank_staked_capital subtract = local_var:mnt_stk_drain_amt min = 0 }
+			}
+			if = {
+				limit = { var:mnt_bank_staked_capital <= 0.05 }
+				set_variable = { name = mnt_bank_staked_capital value = 0 }
+				set_variable = { name = mnt_bank_stake_monthly_income value = 0 }
+				set_variable = { name = mnt_bank_stake_yearly_income value = 0 }
+				set_variable = { name = mnt_bank_stake_total_gold value = 0 }
+				set_local_variable = { name = mnt_stk_loss_cur value = 0 }
+				if = {
+					limit = { has_variable = mnt_bank_stake_monthly_loss }
+					set_local_variable = { name = mnt_stk_loss_cur value = var:mnt_bank_stake_monthly_loss }
+				}
+				set_variable = { name = mnt_bank_stake_net_monthly value = { value = 0 subtract = local_var:mnt_stk_loss_cur } }
+			}
+			else_if = {
+				limit = { local_var:mnt_stk_old_v > 0.05 }
+				set_local_variable = {
+					name = mnt_stk_scale
+					value = { value = var:mnt_bank_staked_capital divide = local_var:mnt_stk_old_v min = 0 max = 1 }
+				}
+				if = {
+					limit = { has_variable = mnt_bank_stake_monthly_income var:mnt_bank_stake_monthly_income > 0 }
+					change_variable = { name = mnt_bank_stake_monthly_income multiply = local_var:mnt_stk_scale }
+				}
+				if = {
+					limit = { has_variable = mnt_bank_stake_yearly_income var:mnt_bank_stake_yearly_income > 0 }
+					change_variable = { name = mnt_bank_stake_yearly_income multiply = local_var:mnt_stk_scale }
+				}
+				set_local_variable = { name = mnt_stk_inc_cur value = 0 }
+				if = {
+					limit = { has_variable = mnt_bank_stake_monthly_income }
+					set_local_variable = { name = mnt_stk_inc_cur value = var:mnt_bank_stake_monthly_income }
+				}
+				set_local_variable = { name = mnt_stk_loss_cur value = 0 }
+				if = {
+					limit = { has_variable = mnt_bank_stake_monthly_loss }
+					set_local_variable = { name = mnt_stk_loss_cur value = var:mnt_bank_stake_monthly_loss }
+				}
+				set_variable = { name = mnt_bank_stake_net_monthly value = { value = local_var:mnt_stk_inc_cur subtract = local_var:mnt_stk_loss_cur } }
+				if = {
+					limit = { has_variable = mnt_bank_stake_total_gold var:mnt_bank_stake_total_gold > var:mnt_bank_staked_capital }
+					set_variable = { name = mnt_bank_stake_total_gold value = var:mnt_bank_staked_capital }
+				}
+			}
+		}
+	}
+}
+
 # Hooked on on_loan_repaid: root = borrower, scope:target = loan, scope:owner = lender (if any).
 mnt_bank_on_loan_repaid = {
 	if = {
 		limit = {
 			exists = scope:owner
-			scope:owner = { has_reform = government_reform:banking_country }
+			scope:owner = {
+				country_exists = this
+				has_reform = government_reform:banking_country
+			}
 		}
 		save_temporary_scope_as = mnt_repaid_borrower
 		# Early-repayment interest rebate: EU5 charges full remaining term interest upfront on early payoff.
@@ -1040,17 +1106,7 @@ mnt_bank_on_loan_repaid = {
 							local_var:mnt_loan_rebate_from_stk > 0
 							has_variable = mnt_bank_staked_capital
 						}
-						set_variable = {
-							name = mnt_bank_staked_capital
-							value = { value = var:mnt_bank_staked_capital subtract = local_var:mnt_loan_rebate_from_stk min = 0 }
-						}
-						if = {
-							limit = {
-								has_variable = mnt_bank_stake_total_gold
-								var:mnt_bank_stake_total_gold > var:mnt_bank_staked_capital
-							}
-							set_variable = { name = mnt_bank_stake_total_gold value = var:mnt_bank_staked_capital }
-						}
+						mnt_bank_drain_staked_capital = { AMOUNT = local_var:mnt_loan_rebate_from_stk }
 					}
 				}
 				add_gold = local_var:mnt_loan_rebate
@@ -1387,6 +1443,7 @@ mnt_bank_roll_war_loan_terms = {
 		limit = {
 			scope:mnt_war_lender = {
 				has_variable = mnt_bank_patron
+				exists = var:mnt_bank_patron
 				var:mnt_bank_patron = {
 					country_exists = this
 					NOT = { this = scope:mnt_war_borrower }
@@ -2118,14 +2175,7 @@ mnt_bank_apply_default_consequences = {
 	}
 	if = {
 		limit = { local_var:mnt_def_take_stk > 0 has_variable = mnt_bank_staked_capital }
-		set_variable = {
-			name = mnt_bank_staked_capital
-			value = { value = var:mnt_bank_staked_capital subtract = local_var:mnt_def_take_stk min = 0 }
-		}
-		if = {
-			limit = { has_variable = mnt_bank_stake_total_gold var:mnt_bank_stake_total_gold > var:mnt_bank_staked_capital }
-			set_variable = { name = mnt_bank_stake_total_gold value = var:mnt_bank_staked_capital }
-		}
+		mnt_bank_drain_staked_capital = { AMOUNT = local_var:mnt_def_take_stk }
 	}
 
 	# Uncapped, severity-scaled capital flight inside the defaulter's territory (preserving sole HQ branch worldwide):
@@ -3595,6 +3645,10 @@ mnt_bank_try_merger_buyout = {
 					if = { limit = { NOT = { has_variable = mnt_remit_live_dist_drag } } set_variable = { name = mnt_remit_live_dist_drag value = 0 } }
 					if = { limit = { NOT = { has_variable = mnt_remit_live_war_block } } set_variable = { name = mnt_remit_live_war_block value = 0 } }
 					change_variable = { name = mnt_bank_branch_profit_cached add = local_var:mnt_bm_bprof_xfer }
+					if = {
+						limit = { local_var:mnt_bm_bprof_xfer > 0 }
+						set_variable = { name = mnt_bank_bprof_period_drained value = 1 }
+					}
 					change_variable = { name = mnt_bank_branch_gross_mo add = local_var:mnt_bm_bgross_xfer }
 					change_variable = { name = mnt_bank_branch_levels_cached add = local_var:mnt_buyout_added_branches }
 					change_variable = { name = mnt_remit_live_charter_cut add = local_var:mnt_bm_charter_xfer }
@@ -4532,19 +4586,25 @@ mnt_bank_staking_bank_country_step = {
 				}
 			}
 			set_variable = { name = mnt_bank_stake_shock_notif_cd value = 1 days = 365 }
+			save_scope_value_as = { name = mnt_bank_ev_run_loss value = local_var:mnt_stk_b_run_loss }
+			save_scope_value_as = { name = mnt_bank_ev_slump_loss value = local_var:mnt_stk_b_slump_loss }
+			save_scope_value_as = {
+				name = mnt_bank_ev_shock_loss
+				value = { value = local_var:mnt_stk_b_run_loss add = local_var:mnt_stk_b_slump_loss }
+			}
 			if = {
 				limit = {
 					local_var:mnt_stk_b_run_loss >= 25
 					local_var:mnt_stk_b_slump_loss >= 25
 				}
-				set_variable = { name = mnt_bank_ev_shock_kind value = 3 days = 30 }
+				save_scope_value_as = { name = mnt_bank_ev_shock_kind value = 3 }
 			}
 			else_if = {
 				limit = { local_var:mnt_stk_b_run_loss >= 25 }
-				set_variable = { name = mnt_bank_ev_shock_kind value = 1 days = 30 }
+				save_scope_value_as = { name = mnt_bank_ev_shock_kind value = 1 }
 			}
 			else = {
-				set_variable = { name = mnt_bank_ev_shock_kind value = 2 days = 30 }
+				save_scope_value_as = { name = mnt_bank_ev_shock_kind value = 2 }
 			}
 			if = {
 				limit = { has_variable_list = mnt_bank_stake_loss_markets }
@@ -6832,18 +6892,6 @@ mnt_bank_branch_run_single_bank = {
 					remove_variable = mnt_bank_bprof_dirty
 				}
 				save_temporary_scope_as = mnt_bbr_bank
-				# Avoid double-draining host city mnt_wealth_pool when an off-bucket dirty refresh fires
-				# after the current quarter's upfront drain has already occurred.
-				set_local_variable = { name = mnt_bbr_skip_pool_drain value = 0 }
-				if = {
-					limit = {
-						local_var:mnt_bbr_on_bucket = 0
-						has_variable = mnt_bank_branch_profit_cached
-						has_variable = mnt_bank_bprof_period_drained
-						var:mnt_bank_bprof_period_drained = 1
-					}
-					set_local_variable = { name = mnt_bbr_skip_pool_drain value = 1 }
-				}
 				set_local_variable = { name = mnt_bbr_months value = 3 }
 				if = {
 					limit = { local_var:mnt_bbr_on_bucket = 0 }
@@ -6862,6 +6910,27 @@ mnt_bank_branch_run_single_bank = {
 				set_local_variable = {
 					name = mnt_bbr_max_cap
 					value = { value = local_var:mnt_bbr_months multiply = 2000 }
+				}
+				# Preserve 1:1 gold conservation on off-bucket dirty refreshes: track already-drained remaining
+				# quarter funding so we never double-drain AND never print unfunded extra branch profits mid-quarter.
+				set_local_variable = { name = mnt_bbr_funded_rem value = 0 }
+				if = {
+					limit = {
+						local_var:mnt_bbr_on_bucket = 0
+						has_variable = mnt_bank_bprof_period_drained
+						var:mnt_bank_bprof_period_drained = 1
+						has_variable = mnt_bank_branch_profit_cached
+						var:mnt_bank_branch_profit_cached > 0
+					}
+					set_local_variable = {
+						name = mnt_bbr_funded_rem
+						value = {
+							value = var:mnt_bank_branch_profit_cached
+							multiply = local_var:mnt_bbr_months
+							min = 0
+							max = local_var:mnt_bbr_max_cap
+						}
+					}
 				}
 
 				if = { limit = { has_local_variable_map = mnt_bbr_loc_drain_map } clear_local_variable_map = mnt_bbr_loc_drain_map }
@@ -7059,39 +7128,129 @@ mnt_bank_branch_run_single_bank = {
 				}
 
 				# Debit aggregated period profit zero-sum ONCE per unique host city from mnt_wealth_pool.
-				every_in_local_list = {
-					variable = mnt_bbr_drain_locs
-					save_temporary_scope_as = mnt_bbr_dloc
-					set_local_variable = { name = mnt_bbr_target_drain value = "local_variable_map(mnt_bbr_loc_drain_map|scope:mnt_bbr_dloc)" }
-					if = {
-						limit = {
-							local_var:mnt_bbr_target_drain > 0.01
-							has_variable = mnt_wealth_pool
-							var:mnt_wealth_pool > 0.02
-						}
-						set_local_variable = {
-							name = mnt_bbr_actual_drain
-							value = {
-								value = local_var:mnt_bbr_target_drain
-								max = { value = var:mnt_wealth_pool multiply = 0.50 min = 0 }
-								max = { value = local_var:mnt_bbr_max_cap subtract = local_var:mnt_bbr_collected min = 0 }
-								min = 0
-							}
-						}
+				if = {
+					limit = { local_var:mnt_bbr_funded_rem <= 0 }
+					every_in_local_list = {
+						variable = mnt_bbr_drain_locs
+						save_temporary_scope_as = mnt_bbr_dloc
+						set_local_variable = { name = mnt_bbr_target_drain value = "local_variable_map(mnt_bbr_loc_drain_map|scope:mnt_bbr_dloc)" }
 						if = {
-							limit = { local_var:mnt_bbr_actual_drain > 0.01 }
+							limit = {
+								local_var:mnt_bbr_target_drain > 0.01
+								has_variable = mnt_wealth_pool
+								var:mnt_wealth_pool > 0.02
+							}
+							set_local_variable = {
+								name = mnt_bbr_actual_drain
+								value = {
+									value = local_var:mnt_bbr_target_drain
+									max = { value = var:mnt_wealth_pool multiply = 0.50 min = 0 }
+									max = { value = local_var:mnt_bbr_max_cap subtract = local_var:mnt_bbr_collected min = 0 }
+									min = 0
+								}
+							}
 							if = {
-								limit = { local_var:mnt_bbr_skip_pool_drain = 0 }
+								limit = { local_var:mnt_bbr_actual_drain > 0.01 }
 								set_local_variable = { name = mnt_bbr_neg_drain value = { value = local_var:mnt_bbr_actual_drain multiply = -1 } }
 								mnt_wealth_change_location_wealth = { AMOUNT = local_var:mnt_bbr_neg_drain }
+								change_local_variable = { name = mnt_bbr_collected add = local_var:mnt_bbr_actual_drain }
 							}
-							change_local_variable = { name = mnt_bbr_collected add = local_var:mnt_bbr_actual_drain }
 						}
 					}
 				}
+				else = {
+					# Off-bucket incremental delta drain: reuse already-funded quarter balance, and drain ONLY the positive delta if branches expanded.
+					set_local_variable = { name = mnt_bbr_total_avail value = 0 }
+					every_in_local_list = {
+						variable = mnt_bbr_drain_locs
+						save_temporary_scope_as = mnt_bbr_dloc
+						set_local_variable = { name = mnt_bbr_target_drain value = "local_variable_map(mnt_bbr_loc_drain_map|scope:mnt_bbr_dloc)" }
+						if = {
+							limit = {
+								local_var:mnt_bbr_target_drain > 0.01
+								has_variable = mnt_wealth_pool
+								var:mnt_wealth_pool > 0.02
+							}
+							set_local_variable = {
+								name = mnt_bbr_loc_avail
+								value = {
+									value = local_var:mnt_bbr_target_drain
+									max = { value = var:mnt_wealth_pool multiply = 0.50 min = 0 }
+									min = 0
+								}
+							}
+							change_local_variable = { name = mnt_bbr_total_avail add = local_var:mnt_bbr_loc_avail }
+						}
+					}
+					set_local_variable = {
+						name = mnt_bbr_total_possible
+						value = { value = local_var:mnt_bbr_total_avail max = local_var:mnt_bbr_max_cap min = 0 }
+					}
+					if = {
+						limit = { local_var:mnt_bbr_total_possible <= local_var:mnt_bbr_funded_rem }
+						set_local_variable = { name = mnt_bbr_collected value = local_var:mnt_bbr_total_possible }
+					}
+					else_if = {
+						limit = { local_var:mnt_bbr_total_avail > 0.01 }
+						set_local_variable = {
+							name = mnt_bbr_need_extra
+							value = { value = local_var:mnt_bbr_total_possible subtract = local_var:mnt_bbr_funded_rem min = 0 }
+						}
+						set_local_variable = {
+							name = mnt_bbr_extra_scale
+							value = { value = local_var:mnt_bbr_need_extra divide = local_var:mnt_bbr_total_avail min = 0 max = 1 }
+						}
+						set_local_variable = { name = mnt_bbr_extra_drained value = 0 }
+						every_in_local_list = {
+							variable = mnt_bbr_drain_locs
+							save_temporary_scope_as = mnt_bbr_dloc
+							set_local_variable = { name = mnt_bbr_target_drain value = "local_variable_map(mnt_bbr_loc_drain_map|scope:mnt_bbr_dloc)" }
+							if = {
+								limit = {
+									local_var:mnt_bbr_target_drain > 0.01
+									has_variable = mnt_wealth_pool
+									var:mnt_wealth_pool > 0.02
+								}
+								set_local_variable = {
+									name = mnt_bbr_loc_avail
+									value = {
+										value = local_var:mnt_bbr_target_drain
+										max = { value = var:mnt_wealth_pool multiply = 0.50 min = 0 }
+										min = 0
+									}
+								}
+								set_local_variable = {
+									name = mnt_bbr_loc_drain
+									value = {
+										value = local_var:mnt_bbr_loc_avail
+										multiply = local_var:mnt_bbr_extra_scale
+										max = { value = local_var:mnt_bbr_need_extra subtract = local_var:mnt_bbr_extra_drained min = 0 }
+										min = 0
+									}
+								}
+								if = {
+									limit = { local_var:mnt_bbr_loc_drain > 0.01 }
+									set_local_variable = { name = mnt_bbr_neg_drain value = { value = local_var:mnt_bbr_loc_drain multiply = -1 } }
+									mnt_wealth_change_location_wealth = { AMOUNT = local_var:mnt_bbr_neg_drain }
+									change_local_variable = { name = mnt_bbr_extra_drained add = local_var:mnt_bbr_loc_drain }
+								}
+							}
+						}
+						set_local_variable = {
+							name = mnt_bbr_collected
+							value = { value = local_var:mnt_bbr_funded_rem add = local_var:mnt_bbr_extra_drained max = local_var:mnt_bbr_max_cap }
+						}
+					}
+					else = {
+						set_local_variable = { name = mnt_bbr_collected value = 0 }
+					}
+				}
 				if = {
-					limit = { local_var:mnt_bbr_skip_pool_drain = 0 }
+					limit = { local_var:mnt_bbr_collected > 0.01 }
 					set_variable = { name = mnt_bank_bprof_period_drained value = 1 }
+				}
+				else = {
+					set_variable = { name = mnt_bank_bprof_period_drained value = 0 }
 				}
 
 				if = { limit = { has_local_variable_map = mnt_bbr_loc_drain_map } clear_local_variable_map = mnt_bbr_loc_drain_map }
