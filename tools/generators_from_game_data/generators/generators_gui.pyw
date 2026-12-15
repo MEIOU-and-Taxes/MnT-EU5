@@ -2,8 +2,8 @@
 MnT GENERATORS
 
 A window for one generator's settings files, with buttons that run the generator.
-Open it with "MnT Provisions.bat" or "MnT Building Setup.bat" in the tools folder.
-The first argument names the generator: provisions or buildings.
+Open it with "MnT Provisions.bat", "MnT Building Setup.bat", "MnT Unit Maintenance.bat" or "MnT Credit Financing.bat"
+in the tools folder. The first argument names the generator: provisions, buildings, units or credit.
 
 Edits keep the files' own layout and notes: only the values you change are rewritten.
 Names in lists and maps come from the game files, so they are picked, not typed.
@@ -46,6 +46,7 @@ MOD_ROOT = HERE.parents[2]
 BUILDING_SETUP = HERE / "building_setup" / "building_setup.py"
 PROVISIONS = HERE / "provisions_methods" / "provisions_methods.py"
 UNIT_MAINTENANCE = HERE / "unit_maintenance" / "unit_maintenance.py"
+CREDIT_FINANCING = HERE / "credit_financing" / "credit_financing.py"
 # Outside the repo, so a bug seen once in normal use stays on record after its dialog closes
 ERROR_LOG = Path.home() / ".cache" / "mnt-generators" / "errors.log"
 
@@ -125,6 +126,7 @@ HELP = {
     "recipe": "Each good's percent of the input food. Must total 100.",
     "recipe_fixed": "Food goods at a flat amount. The recipe percents divide the food left.",
     "other": "Extra inputs in flat amounts.",
+    "buildings": "Building types that get Financed copies of their production methods.",
 }
 
 YES_NO = {"kind": "choice", "choices": ["yes", "no"]}
@@ -147,6 +149,7 @@ BUILDING_FIELDS = {
     "fixed_level": {"kind": "number_or_map", "names": "location_rank"},
     "distribution_group": {"kind": "list", "names": "buildings"},
 }
+CREDIT_FIELDS = {"buildings": {"kind": "list", "names": "buildings"}}
 PROVISIONS_FIELDS = {
     "food_per_unit": {"kind": "map", "names": "goods", "new_value": "10"},
     "milk_food": {"kind": "map", "names": "goods", "new_value": "5"},
@@ -1207,6 +1210,51 @@ class ProvisionsMethods:
         return [("efficiency", "100")]
 
 
+class CreditFinancing:
+    title = "Credit financing"
+    purpose = "Financed copies of production methods."
+    script = CREDIT_FINANCING
+    fields = CREDIT_FIELDS
+    files = [("Credit financing", HERE / "credit_financing" / "credit_financing_settings.txt", "credit")]
+    none_turns_off = False
+    actions = [
+        ("Generate", [], None, "Write the copies of the listed buildings into the output folder. No mod file changes.", True),
+        ("Generate All", ["--all"], None, "Write the copies of every building that has a financing slot now", False),
+    ]
+    console_hint = "Generate writes into tools/generators_from_game_data/generators/credit_financing/output.\n"
+    names_from_loc = True  # load_names reads the English names into self.loc
+
+    def __init__(self, app):
+        self.app = app
+        self.loc = Localization()
+        try:
+            game_folder = load_module(BUILDING_SETUP, "building_setup_for_credit_window").find_game_folder()
+        except Exception:  # Icons then come from the mod only
+            game_folder = None
+        self.icons = Icons(game_folder)
+
+    def notice(self):
+        return None
+
+    def allowed(self, settings_file, name):
+        return ["buildings"]
+
+    def groups(self, settings_file):
+        return [(None, None, settings_file.names())]
+
+    def describe(self, settings_file, name):
+        return "The buildings Generate writes copies for."
+
+    def default_chain(self, settings_file, name):
+        return []
+
+    def section_choices(self, settings_file):
+        return []
+
+    def new_section_settings(self, name):
+        return []
+
+
 class UnitMaintenance:
     title = "Unit maintenance"
     purpose = "Goods, food, gold, manpower and sailors each unit type needs."
@@ -1577,7 +1625,7 @@ class UnitMaintenance:
                 lines.append((f"Crew {item['crew']} sailors.", "Muted.TLabel", icon("icons/unit_types/crew_size.dds", 16)))
         return lines
 
-TOOLS = {"provisions": ProvisionsMethods, "buildings": BuildingSetup, "units": UnitMaintenance}
+TOOLS = {"provisions": ProvisionsMethods, "buildings": BuildingSetup, "units": UnitMaintenance, "credit": CreditFinancing}
 
 
 # ------------------------------------------------------------------ the tool's files in the window
@@ -6971,7 +7019,7 @@ class App:
         self.main_stack.columnconfigure(0, weight=1)
 
         tool = tool_class(self)
-        documents = {ProvisionsMethods: ProvisionsDocument, UnitMaintenance: UnitDocument}
+        documents = {ProvisionsMethods: ProvisionsDocument, UnitMaintenance: UnitDocument, CreditFinancing: Document}
         self.current = documents.get(tool_class, BuildingDocument)(self, tool)
         self.current.show()
 
@@ -7188,7 +7236,7 @@ def main():
     tool = TOOLS.get(sys.argv[1] if len(sys.argv) > 1 else "")
     if tool is None:
         tk.Tk().withdraw()
-        messagebox.showerror("MnT Generators", "Open MnT Provisions.bat, MnT Building Setup.bat or MnT Unit Maintenance.bat in the tools folder.")
+        messagebox.showerror("MnT Generators", "Open MnT Provisions.bat, MnT Building Setup.bat, MnT Unit Maintenance.bat or MnT Credit Financing.bat in the tools folder.")
         return
     threading.excepthook = lambda error: log_error(
         "".join(traceback.format_exception(error.exc_type, error.exc_value, error.exc_traceback)), "background thread")

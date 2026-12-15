@@ -617,6 +617,9 @@ def dump_effect_text(covered, max_levels, can_extract_goods, fact_keys, pop_type
     logs its facts, then iterates every country to log which buildings it lacks the technology for."""
     local = lambda name, decimals: f"[SCOPE.GetLocalVariable('mnt_rgo_dump_{name}').GetValue|{decimals}]"
     lines = [
+        "\t# Some caps and allow checks stay open until play begins, so setup placements stay valid.",
+        "\t# The dump sets the after-lobby flag while it reads, so it records the rules that apply in play.",
+        "\tset_global_variable = mnt_after_lobby_initialized",
         "\t# The generator only reads a dump that has both the start and the end line",
         f'\tdebug_log = "{DUMP_PREFIX}record=start;version={DUMP_VERSION}"',
     ]
@@ -679,7 +682,9 @@ def dump_effect_text(covered, max_levels, can_extract_goods, fact_keys, pop_type
             f'debug_log = "{DUMP_PREFIX}record=building;location=[THIS.GetLocation.GetTag];building={building};'
             f'can_build={local("can_build", 0)};max_level={max_level};level={local("level", 0)}" }}'
         )
-    lines += ["\t}", "", f'\tdebug_log = "{DUMP_PREFIX}record=end"', "",
+    lines += ["\t}", "", f'\tdebug_log = "{DUMP_PREFIX}record=end"',
+              "\t# The after-lobby on_action runs only while the flag is unset",
+              "\tremove_global_variable = mnt_after_lobby_initialized", "",
               "\t# The engine buffers debug_log writes and only flushes when the buffer is full.",
               "\t# Without padding the dump can be incomplete until several months of game time pass.",
               "\t# These lines overflow the buffer so the data above is flushed immediately.",
