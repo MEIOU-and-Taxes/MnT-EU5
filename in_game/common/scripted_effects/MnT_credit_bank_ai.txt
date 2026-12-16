@@ -2462,10 +2462,18 @@ mnt_bank_handle_bankruptcy = {
 		if = {
 			limit = {
 				has_variable = mnt_bank_war_tier
-				var:mnt_bank_war_tier >= 1
+				var:mnt_bank_war_tier = 1
 			}
 			set_local_variable = { name = mnt_bw_clean_reason value = 2 }
 			mnt_bank_war_cleanup = yes
+		}
+		else_if = {
+			limit = {
+				has_variable = mnt_bank_war_tier
+				var:mnt_bank_war_tier >= 2
+			}
+			# Preserve Tier-2 war state for Phase 3 peace treaties & occupation tracking while stopping mercs/subsidy immediately.
+			mnt_bank_war_dismiss_mercs_and_subsidy = yes
 		}
 		set_variable = { name = mnt_bank_branch_profit_cached value = 0 }
 		set_variable = { name = mnt_bank_branch_gross_mo value = 0 }
@@ -2916,6 +2924,59 @@ mnt_bank_ai_log_heartbeat = {
 	}
 }
 
+# Country scope (yearly bank heartbeat): safely dissolves bankrupt AI zombie bank shells that have
+# zero gold, zero staked capital, and zero active/under-construction bank branches across all 5 tiers,
+# freeing the overlord's `state_bank` slot before EU5 auto-dissolves the dead building-based country.
+mnt_bank_dissolve_zombie_shell = {
+	if = {
+		limit = {
+			country_exists = this
+			country_type = building
+			has_reform = government_reform:banking_country
+			is_ai = yes
+			is_during_bankruptcy = yes
+			at_war = no
+			OR = {
+				NOT = { has_variable = mnt_bank_war_tier }
+				var:mnt_bank_war_tier < 2
+			}
+			gold < 100
+			OR = {
+				NOT = { has_variable = mnt_bank_staked_capital }
+				var:mnt_bank_staked_capital <= 0
+			}
+			total_building_levels_including_construction:banking_office = 0
+			total_building_levels_including_construction:mnt_deposit_bank = 0
+			total_building_levels_including_construction:mnt_public_exchange_bank = 0
+			total_building_levels_including_construction:mnt_joint_stock_bank = 0
+			total_building_levels_including_construction:mnt_clearing_bank = 0
+			NOT = {
+				any_owned_foreign_building = {
+					OR = {
+						building_type = building_type:banking_office
+						building_type = building_type:mnt_deposit_bank
+						building_type = building_type:mnt_public_exchange_bank
+						building_type = building_type:mnt_joint_stock_bank
+						building_type = building_type:mnt_clearing_bank
+					}
+				}
+			}
+		}
+		if = {
+			limit = { is_subject_type = state_bank }
+			if = {
+				limit = { exists = overlord }
+				overlord = { cancel_subject = prev }
+			}
+			mnt_bank_on_state_bank_emancipated = yes
+		}
+		mnt_stock_handle_company_collapse = yes
+		every_owned_foreign_building = {
+			location = { destroy_building = prev }
+		}
+	}
+}
+
 # ==============================================================================
 # DYNAMIC BANKING HOUSES (#1): Incorporation, Two-Tier Spawner, Mergers & Collapse
 # ==============================================================================
@@ -3102,6 +3163,7 @@ mnt_bank_incorporate_in_scope_loc = {
 					target = scope:mnt_spawn_host
 					type = subject_type:state_bank
 				}
+				mnt_bank_on_state_bank_subjugated = yes
 			}
 			# Save spawn location BEFORE mnt_stock_init_company so historical bank naming resolves regional pools cleanly.
 			scope:mnt_spawn_loc = { save_temporary_scope_as = mnt_name_loc }
@@ -4851,26 +4913,24 @@ mnt_bank_staking_bank_country_step = {
 		# Sort mnt_bank_stake_loss_markets descending by crisis write-down gold.
 		if = {
 			limit = { local_var:mnt_stk_b_loss_mkts > 1 }
-			clear_variable_list = mnt_bank_stake_markets_tmp
+			clear_local_variable_list = mnt_bank_stake_markets_tmp
 			ordered_in_list = {
 				variable = mnt_bank_stake_loss_markets
 				order_by = mnt_bank_stake_mkt_loss_sort_val
 				max = 200
 				check_range_bounds = no
 				save_temporary_scope_as = mnt_stk_sm
-				scope:mnt_stk_bank = {
-					add_to_variable_list = { name = mnt_bank_stake_markets_tmp target = scope:mnt_stk_sm }
-				}
+				add_to_local_variable_list = { name = mnt_bank_stake_markets_tmp target = scope:mnt_stk_sm }
 			}
 			clear_variable_list = mnt_bank_stake_loss_markets
-			every_in_list = {
+			every_in_local_list = {
 				variable = mnt_bank_stake_markets_tmp
 				save_temporary_scope_as = mnt_stk_sm
 				scope:mnt_stk_bank = {
 					add_to_variable_list = { name = mnt_bank_stake_loss_markets target = scope:mnt_stk_sm }
 				}
 			}
-			clear_variable_list = mnt_bank_stake_markets_tmp
+			clear_local_variable_list = mnt_bank_stake_markets_tmp
 		}
 
 		# Crisis write-downs are billed natively via engine `monthly_gold_expense` auto_modifier
@@ -5792,7 +5852,10 @@ mnt_bank_staking_bank_country_step = {
 	if = {
 		limit = {
 			local_var:mnt_stk_mkt_cnt > 1
-			mnt_stock_is_human_watched = yes
+			OR = {
+				mnt_stock_is_human_watched = yes
+				NOT = { has_global_variable_list = mnt_stock_human_countries }
+			}
 		}
 		mnt_bank_staking_sort_single_bank_markets = yes
 	}
@@ -6783,26 +6846,30 @@ mnt_bank_staking_market_step = {
 				}
 			}
 			# Sort mnt_bank_stake_banks descending by LOCAL stake in this market so top providers appear first.
-			clear_variable_list = mnt_bank_stake_banks_tmp
-			ordered_in_list = {
-				variable = mnt_bank_stake_banks
-				order_by = mnt_bank_stake_local_sort_val
-				max = 200
-				check_range_bounds = no
-				save_temporary_scope_as = mnt_stk_sb
-				scope:mnt_stk_mloc = {
-					add_to_variable_list = { name = mnt_bank_stake_banks_tmp target = scope:mnt_stk_sb }
+			if = {
+				limit = {
+					has_variable = mnt_bank_stake_mkt_bank_count
+					var:mnt_bank_stake_mkt_bank_count > 1
 				}
-			}
-			clear_variable_list = mnt_bank_stake_banks
-			every_in_list = {
-				variable = mnt_bank_stake_banks_tmp
-				save_temporary_scope_as = mnt_stk_sb
-				scope:mnt_stk_mloc = {
-					add_to_variable_list = { name = mnt_bank_stake_banks target = scope:mnt_stk_sb }
+				clear_local_variable_list = mnt_bank_stake_banks_tmp
+				ordered_in_list = {
+					variable = mnt_bank_stake_banks
+					order_by = mnt_bank_stake_local_sort_val
+					max = 200
+					check_range_bounds = no
+					save_temporary_scope_as = mnt_stk_sb
+					add_to_local_variable_list = { name = mnt_bank_stake_banks_tmp target = scope:mnt_stk_sb }
 				}
+				clear_variable_list = mnt_bank_stake_banks
+				every_in_local_list = {
+					variable = mnt_bank_stake_banks_tmp
+					save_temporary_scope_as = mnt_stk_sb
+					scope:mnt_stk_mloc = {
+						add_to_variable_list = { name = mnt_bank_stake_banks target = scope:mnt_stk_sb }
+					}
+				}
+				clear_local_variable_list = mnt_bank_stake_banks_tmp
 			}
-			clear_variable_list = mnt_bank_stake_banks_tmp
 		}
 
 		if = {
