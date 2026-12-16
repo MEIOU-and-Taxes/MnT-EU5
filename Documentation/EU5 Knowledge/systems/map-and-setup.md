@@ -14,10 +14,12 @@ Related: [Setup Files Reject the UTF-8 BOM](../script/files-and-overrides.md#set
 
 ## Map Files
 
-Keywords: map, definitions, locations.png, rivers, ports, adjacencies, projection, coordinates, topography
+Keywords: map, definitions, province owner, split province, locations.png, rivers, ports, adjacencies, projection, coordinates, topography
 Related: [Setup Files](#setup-files), [Sea, Lakes and Ports](#sea-lakes-and-ports), [Locators, Splines and the Map Editor](#locators-splines-and-the-map-editor)
 
 - `definitions.txt` holds the hierarchy continent > region > area > province > location, and it takes a UTF-8 BOM. A location's numeric id is its 1-based position in this file, so inserting or moving a location shifts the id of every location after it. `named_locations/00_default.txt` maps each location name to its hex color in `locations.png`.
+- A province has one owner. Provinces are always split by owner, so each owner holds its own part *(user)*. A country's `every_province`, then `every_location_in_province`, reaches each owned location exactly once: 20,374 of 20,374 owned locations on a 1739 save, and none of another owner (2026-12-15).
+- An area cannot hold a variable: `set_variable` and `has_variable` in area scope log "This scope doesn't support variables". An area can go in a global variable list (tested 2026-12-16).
 - The other map data files take no BOM: `default.map`, `location_templates.txt`, `ports.csv`, `adjacencies.csv` and `named_locations/00_default.txt`. A working map mod ships `named_locations/00_default.txt` without a BOM even though the game warns about it.
 - `locations.png` must be saved as 8-bit RGB with no transparency, at compression level 7. With other export settings the game sticks in a loading loop that uses up all system memory.
 - The game warns at `map.cpp:446`, once per region, about each location smaller than 100 pixels (`MIN_LOCATION_PIXELS`). To fix one, grow it into neighbors on its own side of any river, and do not let those neighbors drop below 100 pixels.
