@@ -1,0 +1,494 @@
+﻿# AI share buying. The monthly investing pass sets each actor's buy budget and handles selling;
+# these actions let the AI choose which listed company to bid on.
+# Human countries keep buying through the monthly pass.
+# An investor reviews the market about once a year and keeps a watchlist of up to 8 companies.
+# Each month the buy actions choose only among the watchlist, new listings and a takeover target.
+
+# An AI investor reviews the listed companies in range and keeps the 8 it likes best on its watchlist.
+# It reviews about once a year, or sooner when it placed no buy order for 90 days.
+mnt_stock_ai_review_market = {
+	type = owncountry
+	show_message = no
+	show_in_gui_list = no
+	ai_tick = monthly
+	ai_tick_frequency = 1
+	automation_tick = never
+	maximum_targets_in_one_tick = 8
+	disallowed_duplicates_of_targets_for_ai = { target_company }
+
+	# Only an investor that can buy this month reviews, and only when its watchlist is old or idle.
+	ai_prerequisite = {
+		OR = {
+			has_variable = mnt_stock_burgher_buy_budget
+			has_variable = mnt_stock_noble_buy_budget
+			has_variable = mnt_stock_commoner_buy_budget
+			AND = {
+				country_type = building
+				gold >= 250
+			}
+		}
+		OR = {
+			NOT = { has_variable = mnt_stock_watchlist_fresh }
+			NOT = { has_variable = mnt_stock_watchlist_active }
+		}
+	}
+
+	potential = {
+		scope:actor = { is_ai = yes }
+	}
+
+	select_trigger = {
+		looking_for_a = country
+		source_global_list = mnt_stock_listed_companies
+		target_flag = target_company
+		# Without this check, the engine filters every listed company twice more on the main thread for each chosen company.
+		validate_vote_trigger = { has_variable = mnt_stock_is_listed }
+		name = "choose_country"
+		column = { data = name }
+		visible = {
+			country_exists = this
+			has_variable = mnt_stock_is_listed
+			var:mnt_stock_is_listed = 1
+			NOT = { this = scope:actor }
+			scope:actor = { within_diplomatic_range = prev }
+		}
+	}
+
+	effect = {
+		scope:target_company = { mnt_stock_ai_add_to_watchlist = yes }
+	}
+
+	ai_will_do = {
+		value = 0
+		if = {
+			limit = { exists = scope:target_company }
+			add = scope:target_company.mnt_stock_ai_review_weight
+		}
+	}
+}
+
+# A bank or company bids on another listed company from its own treasury.
+mnt_stock_ai_bbc_buy_shares = {
+	type = owncountry
+	show_message = no
+	show_in_gui_list = no
+	ai_tick = monthly
+	ai_tick_frequency = 1
+	automation_tick = never
+
+	potential = {
+		scope:actor = {
+			is_ai = yes
+			country_type = building
+		}
+	}
+
+	# The same gates as the old monthly buy step: no war, no debt, and a gold reserve that depends on the kind of company.
+	allow = {
+		scope:actor = {
+			mnt_stock_market_can_country_invest = yes
+			at_war = no
+			total_debt <= 0
+			mnt_stock_ai_bbc_max_price >= 0.5
+			OR = {
+				AND = {
+					NOT = { mnt_stock_market_is_commercial_company = yes }
+					gold >= 250
+				}
+				AND = {
+					OR = {
+						has_personality = ai_aggressive
+						has_personality = ai_expansionist
+						has_personality = ai_opportunistic
+					}
+					gold >= 350
+				}
+				gold >= 500
+			}
+		}
+	}
+
+	select_trigger = {
+		looking_for_a = country
+		ai_interaction_source_list = {
+			scope:actor = {
+				if = {
+					limit = { has_variable_list = mnt_stock_watchlist }
+					every_in_list = {
+						variable = mnt_stock_watchlist
+						add_to_list = source
+					}
+				}
+			}
+			# A new listing is a candidate for every investor until it reaches the watchlists at their next review.
+			if = {
+				limit = { has_global_variable_list = mnt_stock_new_listings }
+				every_in_global_list = {
+					variable = mnt_stock_new_listings
+					limit = {
+						NOT = { scope:actor = { has_variable_list = mnt_stock_watchlist is_target_in_variable_list = { name = mnt_stock_watchlist target = prev } } }
+					}
+					add_to_list = source
+				}
+			}
+			scope:actor = {
+				if = {
+					limit = {
+						has_variable = mnt_ai_takeover_target
+						NAND = {
+							has_variable_list = mnt_stock_watchlist
+							is_target_in_variable_list = { name = mnt_stock_watchlist target = var:mnt_ai_takeover_target }
+						}
+						NAND = {
+							has_global_variable_list = mnt_stock_new_listings
+							is_target_in_global_variable_list = { name = mnt_stock_new_listings target = var:mnt_ai_takeover_target }
+						}
+					}
+					var:mnt_ai_takeover_target = { add_to_list = source }
+				}
+			}
+		}
+		target_flag = target_company
+		name = "choose_country"
+		column = { data = name }
+		visible = {
+			country_exists = this
+			has_variable = mnt_stock_is_listed
+			var:mnt_stock_is_listed = 1
+			NOT = { this = scope:actor }
+			var:mnt_stock_share_price <= scope:actor.mnt_stock_ai_bbc_max_price
+			# Never buy back a company it sold this month.
+			NOT = { scope:actor = { has_variable = mnt_stock_bbc_sold_co var:mnt_stock_bbc_sold_co = prev } }
+			# No resting ask on this company, and no resting bid unless a takeover bid sits below the market.
+			NOT = {
+				AND = {
+					has_variable_map = mnt_stock_ask_qty_map
+					is_key_in_variable_map = { name = mnt_stock_ask_qty_map target = scope:actor }
+				}
+			}
+			OR = {
+				NOT = { has_variable_map = mnt_stock_bid_qty_map }
+				NOT = { is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = scope:actor } }
+				AND = {
+					scope:actor = {
+						has_variable = mnt_ai_takeover_target
+						var:mnt_ai_takeover_target = prev
+					}
+					OR = {
+						NOT = { has_variable_map = mnt_stock_bid_price_map }
+						NOT = { is_key_in_variable_map = { name = mnt_stock_bid_price_map target = scope:actor } }
+						"variable_map(mnt_stock_bid_price_map|scope:actor)" < { value = var:mnt_stock_share_price multiply = 1.05 }
+						AND = {
+							has_variable = mnt_stock_best_bid
+							"variable_map(mnt_stock_bid_price_map|scope:actor)" < var:mnt_stock_best_bid
+						}
+					}
+				}
+			}
+			scope:actor = { within_diplomatic_range = prev }
+		}
+	}
+
+	effect = {
+		scope:target_company = { mnt_stock_ai_bbc_place_buy_order = yes }
+	}
+
+	ai_will_do = {
+		value = 0
+		if = {
+			limit = { exists = scope:target_company }
+			add = scope:target_company.mnt_stock_ai_bbc_buy_weight
+			multiply = scope:actor.mnt_stock_ai_watch_interest
+			add = scope:target_company.mnt_stock_ai_supply_bonus
+		}
+	}
+}
+
+# An AI country's burghers bid on a listed company out of their buy budget.
+mnt_stock_ai_burgher_buy_shares = {
+	type = owncountry
+	show_message = no
+	show_in_gui_list = no
+	ai_tick = monthly
+	ai_tick_frequency = 1
+	automation_tick = never
+
+	potential = {
+		scope:actor = {
+			is_ai = yes
+			NOT = { country_type = building }
+		}
+	}
+
+	allow = {
+		scope:actor = {
+			has_variable = mnt_stock_burgher_buy_budget
+			mnt_stock_market_can_country_invest = yes
+			at_war = no
+		}
+	}
+
+	select_trigger = {
+		looking_for_a = country
+		ai_interaction_source_list = {
+			scope:actor = {
+				if = {
+					limit = { has_variable_list = mnt_stock_watchlist }
+					every_in_list = {
+						variable = mnt_stock_watchlist
+						add_to_list = source
+					}
+				}
+			}
+			# A new listing is a candidate for every investor until it reaches the watchlists at their next review.
+			if = {
+				limit = { has_global_variable_list = mnt_stock_new_listings }
+				every_in_global_list = {
+					variable = mnt_stock_new_listings
+					limit = {
+						NOT = { scope:actor = { has_variable_list = mnt_stock_watchlist is_target_in_variable_list = { name = mnt_stock_watchlist target = prev } } }
+					}
+					add_to_list = source
+				}
+			}
+		}
+		target_flag = target_company
+		name = "choose_country"
+		column = { data = name }
+		visible = {
+			country_exists = this
+			has_variable = mnt_stock_is_listed
+			var:mnt_stock_is_listed = 1
+			NOT = { this = scope:actor }
+			var:mnt_stock_share_price <= scope:actor.mnt_stock_ai_burgher_max_price
+			NOT = { scope:actor = { has_variable = mnt_stock_burgher_sold_co var:mnt_stock_burgher_sold_co = prev } }
+			NOT = {
+				AND = {
+					has_variable_map = mnt_stock_bid_qty_map
+					is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = scope:actor }
+				}
+			}
+			NOT = {
+				AND = {
+					has_variable_map = mnt_stock_ask_qty_map
+					is_key_in_variable_map = { name = mnt_stock_ask_qty_map target = scope:actor }
+				}
+			}
+			# The burghers hold at most a quarter of any company.
+			OR = {
+				NOT = { has_variable_map = mnt_stock_burgher_shares_map }
+				NOT = { is_key_in_variable_map = { name = mnt_stock_burgher_shares_map target = scope:actor } }
+				"variable_map(mnt_stock_burgher_shares_map|scope:actor)" < { value = var:mnt_stock_total_shares multiply = 0.25 }
+			}
+			scope:actor = { within_diplomatic_range = prev }
+		}
+	}
+
+	effect = {
+		scope:target_company = { mnt_stock_ai_burgher_place_buy_order = yes }
+	}
+
+	ai_will_do = {
+		value = 0
+		if = {
+			limit = { exists = scope:target_company }
+			add = scope:target_company.mnt_stock_ai_burgher_buy_weight
+			multiply = scope:actor.mnt_stock_ai_watch_interest
+			add = scope:target_company.mnt_stock_ai_supply_bonus
+		}
+	}
+}
+
+# An AI country's nobles bid on a listed company out of their buy budget.
+mnt_stock_ai_noble_buy_shares = {
+	type = owncountry
+	show_message = no
+	show_in_gui_list = no
+	ai_tick = monthly
+	ai_tick_frequency = 1
+	automation_tick = never
+
+	potential = {
+		scope:actor = {
+			is_ai = yes
+			NOT = { country_type = building }
+		}
+	}
+
+	allow = {
+		scope:actor = {
+			has_variable = mnt_stock_noble_buy_budget
+			mnt_stock_can_nobles_invest = yes
+			at_war = no
+		}
+	}
+
+	select_trigger = {
+		looking_for_a = country
+		ai_interaction_source_list = {
+			scope:actor = {
+				if = {
+					limit = { has_variable_list = mnt_stock_watchlist }
+					every_in_list = {
+						variable = mnt_stock_watchlist
+						add_to_list = source
+					}
+				}
+			}
+			# A new listing is a candidate for every investor until it reaches the watchlists at their next review.
+			if = {
+				limit = { has_global_variable_list = mnt_stock_new_listings }
+				every_in_global_list = {
+					variable = mnt_stock_new_listings
+					limit = {
+						NOT = { scope:actor = { has_variable_list = mnt_stock_watchlist is_target_in_variable_list = { name = mnt_stock_watchlist target = prev } } }
+					}
+					add_to_list = source
+				}
+			}
+		}
+		target_flag = target_company
+		name = "choose_country"
+		column = { data = name }
+		visible = {
+			country_exists = this
+			has_variable = mnt_stock_is_listed
+			var:mnt_stock_is_listed = 1
+			NOT = { this = scope:actor }
+			var:mnt_stock_share_price <= scope:actor.mnt_stock_ai_noble_max_price
+			NOT = { scope:actor = { has_variable = mnt_stock_noble_sold_co var:mnt_stock_noble_sold_co = prev } }
+			NOT = {
+				AND = {
+					has_variable_map = mnt_stock_bid_qty_map
+					is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = scope:actor }
+				}
+			}
+			NOT = {
+				AND = {
+					has_variable_map = mnt_stock_ask_qty_map
+					is_key_in_variable_map = { name = mnt_stock_ask_qty_map target = scope:actor }
+				}
+			}
+			scope:actor = { within_diplomatic_range = prev }
+			scope:actor = { save_temporary_scope_as = mnt_stock_ai_actor }
+			mnt_stock_noble_under_cap = yes
+		}
+	}
+
+	effect = {
+		scope:target_company = {
+			mnt_stock_ai_estate_place_buy_order = {
+				PREFIX = noble
+				BID_WRAPPER = mnt_stock_place_noble_bid_and_match
+				MAX_QTY = 4
+			}
+		}
+	}
+
+	ai_will_do = {
+		value = 0
+		if = {
+			limit = { exists = scope:target_company }
+			add = scope:target_company.mnt_stock_ai_noble_buy_weight
+			multiply = scope:actor.mnt_stock_ai_watch_interest
+			add = scope:target_company.mnt_stock_ai_supply_bonus
+		}
+	}
+}
+
+# An AI country's commoners bid on a listed company out of their buy budget.
+mnt_stock_ai_commoner_buy_shares = {
+	type = owncountry
+	show_message = no
+	show_in_gui_list = no
+	ai_tick = monthly
+	ai_tick_frequency = 1
+	automation_tick = never
+
+	potential = {
+		scope:actor = {
+			is_ai = yes
+			NOT = { country_type = building }
+		}
+	}
+
+	allow = {
+		scope:actor = {
+			has_variable = mnt_stock_commoner_buy_budget
+			mnt_stock_can_commoners_invest = yes
+			at_war = no
+		}
+	}
+
+	select_trigger = {
+		looking_for_a = country
+		ai_interaction_source_list = {
+			scope:actor = {
+				if = {
+					limit = { has_variable_list = mnt_stock_watchlist }
+					every_in_list = {
+						variable = mnt_stock_watchlist
+						add_to_list = source
+					}
+				}
+			}
+			# A new listing is a candidate for every investor until it reaches the watchlists at their next review.
+			if = {
+				limit = { has_global_variable_list = mnt_stock_new_listings }
+				every_in_global_list = {
+					variable = mnt_stock_new_listings
+					limit = {
+						NOT = { scope:actor = { has_variable_list = mnt_stock_watchlist is_target_in_variable_list = { name = mnt_stock_watchlist target = prev } } }
+					}
+					add_to_list = source
+				}
+			}
+		}
+		target_flag = target_company
+		name = "choose_country"
+		column = { data = name }
+		visible = {
+			country_exists = this
+			has_variable = mnt_stock_is_listed
+			var:mnt_stock_is_listed = 1
+			NOT = { this = scope:actor }
+			var:mnt_stock_share_price <= scope:actor.mnt_stock_ai_commoner_max_price
+			NOT = { scope:actor = { has_variable = mnt_stock_commoner_sold_co var:mnt_stock_commoner_sold_co = prev } }
+			NOT = {
+				AND = {
+					has_variable_map = mnt_stock_bid_qty_map
+					is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = scope:actor }
+				}
+			}
+			NOT = {
+				AND = {
+					has_variable_map = mnt_stock_ask_qty_map
+					is_key_in_variable_map = { name = mnt_stock_ask_qty_map target = scope:actor }
+				}
+			}
+			scope:actor = { within_diplomatic_range = prev }
+			scope:actor = { save_temporary_scope_as = mnt_stock_ai_actor }
+			mnt_stock_commoner_under_cap = yes
+		}
+	}
+
+	effect = {
+		scope:target_company = {
+			mnt_stock_ai_estate_place_buy_order = {
+				PREFIX = commoner
+				BID_WRAPPER = mnt_stock_place_commoner_bid_and_match
+				MAX_QTY = 3
+			}
+		}
+	}
+
+	ai_will_do = {
+		value = 0
+		if = {
+			limit = { exists = scope:target_company }
+			add = scope:target_company.mnt_stock_ai_commoner_buy_weight
+			multiply = scope:actor.mnt_stock_ai_watch_interest
+			add = scope:target_company.mnt_stock_ai_supply_bonus
+		}
+	}
+}
