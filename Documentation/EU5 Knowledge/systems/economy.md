@@ -334,7 +334,7 @@ Each fact names how it was confirmed. "Emulated" means the engine function ran o
 - The ratio is clamped to the current age's `min_price` and `max_price` (decoded; emulated). The game shows this range in the tooltip key `PRICE_RANGE_IN_AGE` (vanilla loc).
 - Vanilla ages set `price_stability` 0.1, 0.1, 0.08, 0.06, 0.04, 0.02 and `max_price` 3, 3, 4, 5, 5, 5. No vanilla age sets `min_price` (read from `in_game/common/age/00_default.txt`).
 - So the ratio runs from about k (supply far above demand) to 1/k (demand far above supply), cut at `max_price`. A lower `price_stability` widens both ends. Example (emulated, k 0.1): S 100 and D 50 give 0.58; S 50 and D 100 give 1.74; S 100 and D 0 give 0.11.
-- Some goods get their demand multiplied by 1 + `FOOD_PRICE_IMPACT_ON_PRICES` (0.25) when the market food price (market +0x88) is above `FOOD_PRICE` (0.05). The goods test reads goods field +0x3f0 > 0 (decoded; emulated). That field is not the `food` value: in a 1537 save no food good showed the boost, although every market food price was above 0.05 (save read, 54 cases).
+- Goods with a `food` value above 0 get their demand multiplied by 1 + `FOOD_PRICE_IMPACT_ON_PRICES` (0.25) when the market food price (market +0x88) is above `FOOD_PRICE` (0.05). The test reads goods field +0x3f0 > 0 (decoded; emulated). The `food_value` trigger reads the same field, so it is `food` (decoded 1.4.10, trigger value function 0x141da64d0). A 1537 MnT save showed no boost because MnT sets `FOOD_PRICE_IMPACT_ON_PRICES` to 0.
 - Tariffs add to the ratio after the clamp: ratio + tariff x `TARIFF_PRICE_IMPACT` (0.25) x (1 + `tariff_impact_on_price`). A tariff of 0.4 gave ratio 1.1, and 1.15 with `tariff_impact_on_price` 0.5 (emulated). Because the term comes after the clamp, a tariff can push the price above `max_price`.
 - The country for the tariff and for `tariff_impact_on_price` is the owner of the market center location (decoded). The engine caps that country's import tariff rate with `max_tariff` and `max_trade_subventions` (see "Merchant power, merchant capacity and tariffs"). Where the raw rate is stored was not decoded.
 - The supply S in the formula is not the plain market supply. S = supply - burgher imports - merchant imports + `BURGHER_TRADE_IMPACT_ON_SUPPLY_SCALE` (0.25) x max(0, burgher imports - burgher exports) + `TRADE_IMPACT_ON_SUPPLY_SCALE` (0.75) x max(0, merchant imports - merchant exports), floored at 0 (decoded 0x14324ac30; emulated).
@@ -349,6 +349,19 @@ Each fact names how it was confirmed. "Emulated" means the engine function ran o
 - So no goods demand impact can go below -0.33 or above 3.0. Single-good demands such as gold sit at exactly 3 when the good is very expensive (save read).
 - `relative_raw_material_price` = (price of the location's raw material in its market - `default_market_price`) / `default_market_price`. It is a fraction, not a percent: -0.5 means half the base price. It has no clamp, and it returns 0 when the location has no market or no raw material (decoded, trigger value function 0x14317c2e0).
 - The script docs list the market links `target_price` (the target) and `market_price` (the current price).
+
+### Market food price (exe 1.4.10, 2026-12-15)
+
+- Each month a market moves its food price part of the way to a target: new price = price + `MONTHLY_PRICE_CHANGE` (0.05) x (target - price). It uses the same define as goods prices (decoded 0x14321c500; the caller 0x143255640 adds the step to market +0x88).
+- Target = max(0.01, ratio x `FOOD_PRICE`). The ratio comes from the market food stockpile, its maximum and the monthly food balance, the values the GUI shows as `GetFoodStockpile`, `GetMaxFoodStockpile` and `GetMonthlyFoodBalance` (decoded; emulated, 3,000 random cases matched a port).
+- Food deficit (monthly balance below 0): months of food = stockpile / deficit, and ratio = 5 / months. So 5 months of stores give the base `FOOD_PRICE`, 1 month gives 5 times it. An empty stockpile gives the age `max_price`. The 5 is fixed in the engine.
+- No deficit (balance 0 or more): ratio = `min_price` + (1 - `min_price`) x (1 - fill), with fill = stockpile / maximum stockpile, clamped 0 to 1. So an empty store gives the base price and a full store gives `min_price` (0 in vanilla ages). The price never goes above `FOOD_PRICE` while the balance is positive.
+- The ratio is clamped to the current age's `min_price` and `max_price`. A market with a maximum stockpile below 0.00001 uses ratio 1 with no clamp.
+- The food price does not read the prices or supply of food goods. Goods prices read the food price only through `FOOD_PRICE_IMPACT_ON_PRICES` (see "Market price of a good").
+- Each location gets `expensive_food_in_location` or `cheap_food_in_location` from its market's food price: scale = (food price - `FOOD_PRICE`) / `FOOD_PRICE`, clamped to -0.5..0.5. Above 0 applies the expensive modifier at that scale; below 0 applies the cheap modifier at minus that scale. With `FOOD_PRICE` 0, every location gets the expensive modifier at 0.5 (decoded 0x1431b3fd0, location update).
+
+Keywords: food price, FOOD_PRICE, food stockpile, food balance, months of food, expensive_food_in_location, cheap_food_in_location, FOOD_PRICE_IMPACT_ON_PRICES
+Related: Market price of a good; Market stockpile; pops.md engine-applied static modifiers
 
 ### Market stockpile (exe 1.4.9, 2026-12-10)
 

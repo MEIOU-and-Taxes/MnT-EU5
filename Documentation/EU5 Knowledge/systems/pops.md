@@ -74,7 +74,7 @@ Decoded from Ghidra only; not yet checked on a live game.
 - Population at or below capacity: `approaching_capacity` at scale clamp((population / capacity − `GROWTH_DAMPING_START`) / (1 − `GROWTH_DAMPING_START`), 0, 1). Vanilla 0.6 starts it at 60% of capacity. It does not apply above capacity (rechecked 2026-12-12).
 - Population above capacity: `overpopulation` at scale (population − capacity) / capacity, and `overpopulation_growth` at scale 1 + that excess.
 - Free land (rechecked 2026-12-12): at or below capacity, a location with an owner (+0xbc8) and a nonzero `free_capacity_attracts_pops` gets one of two modifiers, both at scale free share = (capacity − population) / capacity. `abundant_free_land` applies when the free share is at least 0.9 and population is below 10 (10,000 people), so its scale is 0.9 to 1. Otherwise `available_free_land` applies, at scale 0 to 1. The two never stack. There is no other threshold. Every MnT climate sets `free_capacity_attracts_pops`.
-- `cheap_food_in_location` and `expensive_food_in_location` scale with the food price; that scale is not decoded.
+- Food price: scale = (market food price - `FOOD_PRICE`) / `FOOD_PRICE`, clamped to -0.5..0.5. Above 0 gives `expensive_food_in_location` at that scale, below 0 gives `cheap_food_in_location` at minus that scale (decoded 1.4.10; economy.md "Market food price").
 - Registry slots (`0x1449e0250`): overpopulation +0x430, overpopulation_growth +0x440, looted +0x510, expensive food +0x540, cheap food +0x550, available_free_land +0x690, abundant_free_land +0x6a0, approaching_capacity +0x6b0.
 
 ## Pop promotion (exe 1.4.9, static, 2026-12-06)
