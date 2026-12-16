@@ -5336,6 +5336,7 @@ mnt_bank_staking_set_ratio = {
 	}
 	set_variable = { name = mnt_bank_stake_manual_override value = 1 }
 	mnt_bank_staking_rebalance_vault = yes
+	if = { limit = { is_human = yes } mnt_bank_refresh_player_alerts = yes }
 	if = {
 		limit = { mnt_bank_ai_debug_enabled = yes }
 		set_local_variable = { name = mnt_stk_dbg_rpct value = var:mnt_bank_stake_ratio_pct }
@@ -6687,6 +6688,10 @@ mnt_bank_staking_bank_country_step = {
 			}
 		}
 		mnt_bank_staking_sort_single_bank_markets = yes
+	}
+	if = {
+		limit = { is_human = yes }
+		mnt_bank_refresh_player_alerts = yes
 	}
 }
 
@@ -8130,6 +8135,207 @@ mnt_bank_staking_sort_all_lists = {
 				}
 			}
 			clear_variable_list = mnt_bank_stake_markets_tmp
+		}
+	}
+	every_in_global_list = {
+		variable = mnt_all_banks
+		limit = {
+			country_exists = this
+			is_human = yes
+			has_reform = government_reform:banking_country
+		}
+		mnt_bank_refresh_player_alerts = yes
+	}
+}
+
+# ==============================================================================
+# Human-only Bank Player Top-Bar Alert Scanner (0 AI cycles)
+# Populates top-5 high-yield lending markets, eligible Bank Patron candidates,
+# and sovereign lending targets for the custom Banking Alert Flags in topbar.
+# ==============================================================================
+mnt_bank_refresh_player_alerts = {
+	if = {
+		limit = {
+			country_exists = this
+			is_human = yes
+			has_reform = government_reform:banking_country
+		}
+		save_temporary_scope_as = mnt_bal_bank
+		clear_variable_list = mnt_bank_alert_hot_markets
+		clear_variable_list = mnt_bank_alert_patron_cands
+		clear_variable_list = mnt_bank_alert_loan_targets
+		set_variable = { name = mnt_bank_alert_hot_cnt value = 0 }
+		set_variable = { name = mnt_bank_alert_hot_top_rate value = 0 }
+		set_variable = { name = mnt_bank_alert_patron_cnt value = 0 }
+		set_variable = { name = mnt_bank_alert_loan_cnt value = 0 }
+		if = { limit = { has_variable = mnt_bank_alert_hot_top_loc } remove_variable = mnt_bank_alert_hot_top_loc }
+
+		# 1. Top 5 High-Yield Safe Lending Markets in diplomatic range (rate >= 6.0%, active demand, low crisis risk)
+		clear_local_variable_list = mnt_bal_mkt_cands
+		every_market_in_world = {
+			limit = {
+				exists = location
+				location = {
+					exists = owner
+					has_variable = mnt_bank_stake_mkt_rate_pct
+					var:mnt_bank_stake_mkt_rate_pct >= 6.0
+					has_variable = mnt_bank_stake_mkt_demand
+					var:mnt_bank_stake_mkt_demand >= 0.05
+					OR = {
+						NOT = { has_variable = mnt_bank_stake_mkt_risk_ongoing }
+						var:mnt_bank_stake_mkt_risk_ongoing < 0.01
+					}
+					owner = {
+						within_diplomatic_range = scope:mnt_bal_bank
+						NOT = { is_at_war_with = scope:mnt_bal_bank }
+						NOT = { is_embargoing = scope:mnt_bal_bank }
+						NOT = {
+							giving_scripted_relation = {
+								type = relation_type:block_foreign_building
+								target = scope:mnt_bal_bank
+							}
+						}
+					}
+				}
+			}
+			location = {
+				add_to_local_variable_list = { name = mnt_bal_mkt_cands target = this }
+			}
+		}
+		if = {
+			limit = { has_local_variable_list = mnt_bal_mkt_cands }
+			ordered_in_local_list = {
+				variable = mnt_bal_mkt_cands
+				order_by = {
+					value = var:mnt_bank_stake_mkt_rate_pct
+					# Prioritize untapped high-yield markets where we do not yet hold branches
+					if = {
+						limit = {
+							scope:mnt_bal_bank = {
+								OR = {
+									NOT = { has_variable_list = mnt_bank_stake_markets }
+									NOT = { is_target_in_variable_list = { name = mnt_bank_stake_markets target = prev } }
+								}
+							}
+						}
+						add = 1.5
+					}
+				}
+				max = 5
+				check_range_bounds = no
+				save_temporary_scope_as = mnt_bal_mloc
+				scope:mnt_bal_bank = {
+					add_to_variable_list = { name = mnt_bank_alert_hot_markets target = scope:mnt_bal_mloc }
+					change_variable = { name = mnt_bank_alert_hot_cnt add = 1 }
+					if = {
+						limit = { var:mnt_bank_alert_hot_cnt = 1 }
+						set_variable = { name = mnt_bank_alert_hot_top_loc value = scope:mnt_bal_mloc }
+						set_variable = { name = mnt_bank_alert_hot_top_rate value = scope:mnt_bal_mloc.var:mnt_bank_stake_mkt_rate_pct }
+					}
+				}
+			}
+			clear_local_variable_list = mnt_bal_mkt_cands
+		}
+
+		# 2. Top 5 Eligible Bank Patron Candidates (only for unpatronized Private Banks)
+		if = {
+			limit = {
+				mnt_bank_is_private_bank = yes
+				mnt_bank_has_private_patron = no
+				is_during_bankruptcy = no
+			}
+			ordered_country = {
+				limit = {
+					mnt_bank_can_be_patron = yes
+					mnt_patron_has_free_bank_slot = yes
+					within_diplomatic_range = scope:mnt_bal_bank
+					NOT = { is_rival_of = scope:mnt_bal_bank }
+					NOT = { is_at_war_with = scope:mnt_bal_bank }
+					NOT = { is_embargoing = scope:mnt_bal_bank }
+					NOT = {
+						giving_scripted_relation = {
+							type = relation_type:block_foreign_building
+							target = scope:mnt_bal_bank
+						}
+					}
+					scope:mnt_bal_bank = {
+						NOT = { is_rival_of = prev }
+						NOT = { is_target_in_variable_list = { name = mnt_bank_patron_blacklist target = prev } }
+					}
+				}
+				order_by = {
+					value = "opinion(scope:mnt_bal_bank)"
+					if = {
+						limit = {
+							scope:mnt_bal_bank = {
+								exists = capital
+								exists = capital.owner
+								capital.owner = prev
+							}
+						}
+						add = 120
+					}
+					if = {
+						limit = { is_great_power = yes }
+						add = 40
+					}
+					if = {
+						limit = {
+							giving_scripted_relation = {
+								type = relation_type:mnt_banking_charter
+								target = scope:mnt_bal_bank
+							}
+						}
+						add = 60
+					}
+				}
+				max = 5
+				check_range_bounds = no
+				save_temporary_scope_as = mnt_bal_pc
+				scope:mnt_bal_bank = {
+					add_to_variable_list = { name = mnt_bank_alert_patron_cands target = scope:mnt_bal_pc }
+					change_variable = { name = mnt_bank_alert_patron_cnt add = 1 }
+				}
+			}
+		}
+
+		# 3. Top 5 Sovereign Lending Targets (only when bank has >= 200 liquid gold ready to lend)
+		if = {
+			limit = {
+				gold >= 200
+				is_during_bankruptcy = no
+			}
+			ordered_country = {
+				limit = {
+					is_real_country = yes
+					NOT = { country_type = building }
+					NOT = { has_reform = government_reform:banking_country }
+					within_diplomatic_range = scope:mnt_bal_bank
+					is_during_bankruptcy = no
+					NOT = { has_country_modifier = recently_defaulted }
+					NOT = { has_country_modifier = mnt_bank_credit_blacklist }
+					NOT = { is_at_war_with = scope:mnt_bal_bank }
+					NOT = { is_rival_of = scope:mnt_bal_bank }
+					OR = {
+						num_loans >= 1
+						at_war = yes
+					}
+				}
+				order_by = {
+					value = num_loans
+					multiply = 25
+					if = { limit = { at_war = yes } add = 40 }
+					if = { limit = { is_great_power = yes } add = 25 }
+					add = { value = "opinion(scope:mnt_bal_bank)" divide = 4 }
+				}
+				max = 5
+				check_range_bounds = no
+				save_temporary_scope_as = mnt_bal_lt
+				scope:mnt_bal_bank = {
+					add_to_variable_list = { name = mnt_bank_alert_loan_targets target = scope:mnt_bal_lt }
+					change_variable = { name = mnt_bank_alert_loan_cnt add = 1 }
+				}
+			}
 		}
 	}
 }
