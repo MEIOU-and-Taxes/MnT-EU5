@@ -107,6 +107,8 @@ mnt_stock_set_bid = {
 	}
 	if = {
 		limit = { local_var:mnt_stock_bid_blocked_crown = 0 }
+		# The old bid gives back its escrow before the book changes, so a replaced or cancelled bid never keeps gold.
+		mnt_stock_escrow_return_bid = yes
 		if = {
 			limit = {
 				has_variable_map = mnt_stock_bid_qty_map
@@ -147,12 +149,38 @@ mnt_stock_set_bid = {
 				}
 			}
 		}
+		# A bid holds its full cost in escrow, so it can only ask for as many shares as the bidder can pay now.
 		if = {
 			limit = {
 				local_var:mnt_stock_order_qty >= 1
 				local_var:mnt_stock_order_price >= 0.5
 				local_var:mnt_stock_bid_embargoed = 0
 			}
+			mnt_stock_escrow_get_wallet = yes
+			set_local_variable = { name = mnt_stock_escrow_unit_cost value = { value = local_var:mnt_stock_order_price multiply = 1.01 } }
+			set_local_variable = {
+				name = mnt_stock_order_qty
+				value = {
+					value = local_var:mnt_stock_escrow_wallet
+					divide = local_var:mnt_stock_escrow_unit_cost
+					floor = yes
+					max = local_var:mnt_stock_order_qty
+					min = 0
+				}
+			}
+		}
+		if = {
+			limit = {
+				local_var:mnt_stock_order_qty >= 1
+				local_var:mnt_stock_order_price >= 0.5
+				local_var:mnt_stock_bid_embargoed = 0
+			}
+			set_local_variable = {
+				name = mnt_stock_escrow_amt
+				value = { value = local_var:mnt_stock_order_qty multiply = local_var:mnt_stock_order_price multiply = 1.01 }
+			}
+			add_to_variable_map = { name = mnt_stock_bid_escrow_map key = scope:mnt_stock_order_actor value = local_var:mnt_stock_escrow_amt }
+			mnt_stock_escrow_charge_wallet = yes
 			add_to_variable_map = {
 				name = mnt_stock_bid_qty_map
 				key = scope:mnt_stock_order_actor
@@ -208,6 +236,161 @@ mnt_stock_set_bid = {
 				name = mnt_stock_bidders
 				target = scope:mnt_stock_order_actor
 			}
+		}
+	}
+}
+
+# Company scope, with scope:mnt_stock_order_actor as the bidder and local mnt_stock_bid_flag as its wallet
+# (0 treasury, 1 burghers, 2 nobles, 3 commoners). Sets local mnt_stock_escrow_wallet to the gold the bidder can lock.
+mnt_stock_escrow_get_wallet = {
+	set_local_variable = { name = mnt_stock_escrow_wallet value = 0 }
+	if = {
+		limit = { local_var:mnt_stock_bid_flag = 0 }
+		if = {
+			limit = { scope:mnt_stock_order_actor = { is_during_bankruptcy = no } }
+			set_local_variable = { name = mnt_stock_escrow_wallet value = scope:mnt_stock_order_actor.gold }
+		}
+	}
+	else_if = {
+		limit = { local_var:mnt_stock_bid_flag = 1 }
+		scope:mnt_stock_order_actor = {
+			if = {
+				limit = { country_has_estate = estate_type:burghers_estate }
+				"estate(estate_type:burghers_estate)" = { set_local_variable = { name = mnt_stock_escrow_wallet value = estate_gold } }
+			}
+		}
+	}
+	else_if = {
+		limit = { local_var:mnt_stock_bid_flag = 2 }
+		scope:mnt_stock_order_actor = {
+			if = {
+				limit = { country_has_estate = estate_type:nobles_estate }
+				"estate(estate_type:nobles_estate)" = { set_local_variable = { name = mnt_stock_escrow_wallet value = estate_gold } }
+			}
+		}
+	}
+	else_if = {
+		limit = { local_var:mnt_stock_bid_flag = 3 }
+		scope:mnt_stock_order_actor = {
+			if = {
+				limit = { country_has_estate = estate_type:peasants_estate }
+				"estate(estate_type:peasants_estate)" = { set_local_variable = { name = mnt_stock_escrow_wallet value = estate_gold } }
+			}
+		}
+	}
+}
+
+# Company scope. Moves local mnt_stock_escrow_amt out of the wallet that local mnt_stock_bid_flag names.
+mnt_stock_escrow_charge_wallet = {
+	if = {
+		limit = { local_var:mnt_stock_bid_flag = 1 }
+		scope:mnt_stock_order_actor = {
+			add_gold_to_estate = { estate_type = estate_type:burghers_estate value = { value = local_var:mnt_stock_escrow_amt multiply = -1 } }
+		}
+	}
+	else_if = {
+		limit = { local_var:mnt_stock_bid_flag = 2 }
+		scope:mnt_stock_order_actor = {
+			add_gold_to_estate = { estate_type = estate_type:nobles_estate value = { value = local_var:mnt_stock_escrow_amt multiply = -1 } }
+		}
+	}
+	else_if = {
+		limit = { local_var:mnt_stock_bid_flag = 3 }
+		scope:mnt_stock_order_actor = {
+			add_gold_to_estate = { estate_type = estate_type:peasants_estate value = { value = local_var:mnt_stock_escrow_amt multiply = -1 } }
+		}
+	}
+	else = {
+		scope:mnt_stock_order_actor = { add_gold = { value = local_var:mnt_stock_escrow_amt multiply = -1 } }
+	}
+}
+
+# Company scope, with scope:mnt_stock_order_actor as the bidder. Gives the bidder's escrow on this company back.
+# Run it before the bid leaves the book, because it reads the bid's wallet flag.
+mnt_stock_escrow_return_bid = {
+	if = {
+		limit = {
+			has_variable_map = mnt_stock_bid_escrow_map
+			is_key_in_variable_map = { name = mnt_stock_bid_escrow_map target = scope:mnt_stock_order_actor }
+		}
+		set_local_variable = { name = mnt_stock_escrow_back value = "variable_map(mnt_stock_bid_escrow_map|scope:mnt_stock_order_actor)" }
+		set_local_variable = { name = mnt_stock_escrow_flag value = 0 }
+		if = {
+			limit = {
+				has_variable_map = mnt_stock_bid_is_burgher_map
+				is_key_in_variable_map = { name = mnt_stock_bid_is_burgher_map target = scope:mnt_stock_order_actor }
+			}
+			set_local_variable = { name = mnt_stock_escrow_flag value = "variable_map(mnt_stock_bid_is_burgher_map|scope:mnt_stock_order_actor)" }
+		}
+		remove_from_variable_map = { name = mnt_stock_bid_escrow_map key = scope:mnt_stock_order_actor }
+		# A bidder that no longer exists cannot take its gold back, so the company it bid on keeps it.
+		if = {
+			limit = { scope:mnt_stock_order_actor = { NOT = { country_exists = this } } }
+			add_gold = local_var:mnt_stock_escrow_back
+		}
+		else_if = {
+			limit = { local_var:mnt_stock_escrow_flag = 1 }
+			scope:mnt_stock_order_actor = { mnt_stock_escrow_pay_estate = { ESTATE = burghers_estate } }
+		}
+		else_if = {
+			limit = { local_var:mnt_stock_escrow_flag = 2 }
+			scope:mnt_stock_order_actor = { mnt_stock_escrow_pay_estate = { ESTATE = nobles_estate } }
+		}
+		else_if = {
+			limit = { local_var:mnt_stock_escrow_flag = 3 }
+			scope:mnt_stock_order_actor = { mnt_stock_escrow_pay_estate = { ESTATE = peasants_estate } }
+		}
+		else = {
+			scope:mnt_stock_order_actor = { add_gold = local_var:mnt_stock_escrow_back }
+		}
+	}
+}
+
+# Country scope: the bidder. An estate that the country lost since it bid returns its escrow to the treasury.
+mnt_stock_escrow_pay_estate = {
+	if = {
+		limit = { country_has_estate = estate_type:$ESTATE$ }
+		add_gold_to_estate = { estate_type = estate_type:$ESTATE$ value = local_var:mnt_stock_escrow_back }
+	}
+	else = {
+		add_gold = local_var:mnt_stock_escrow_back
+	}
+}
+
+# Company scope. Gives every bidder's escrow on this company back, before code that clears the whole bid book.
+mnt_stock_escrow_return_all = {
+	if = {
+		limit = {
+			has_variable_list = mnt_stock_bidders
+			has_variable_map = mnt_stock_bid_escrow_map
+		}
+		save_temporary_scope_as = mnt_stock_escrow_co
+		every_in_list = {
+			variable = mnt_stock_bidders
+			save_temporary_scope_as = mnt_stock_order_actor
+			scope:mnt_stock_escrow_co = { mnt_stock_escrow_return_bid = yes }
+		}
+	}
+}
+
+# Company scope. Cancels every open bid on this company through mnt_stock_set_bid, which gives back any escrow.
+mnt_stock_cancel_all_bids = {
+	save_temporary_scope_as = mnt_stock_cancel_co
+	every_in_list = {
+		variable = mnt_stock_bidders
+		save_temporary_scope_as = mnt_stock_order_actor
+		scope:mnt_stock_cancel_co = {
+			set_local_variable = { name = mnt_stock_order_qty value = 0 }
+			set_local_variable = { name = mnt_stock_order_price value = 0 }
+			set_local_variable = { name = mnt_stock_order_is_burgher value = 0 }
+			if = {
+				limit = {
+					has_variable_map = mnt_stock_bid_is_burgher_map
+					is_key_in_variable_map = { name = mnt_stock_bid_is_burgher_map target = scope:mnt_stock_order_actor }
+				}
+				set_local_variable = { name = mnt_stock_order_is_burgher value = "variable_map(mnt_stock_bid_is_burgher_map|scope:mnt_stock_order_actor)" }
+			}
+			mnt_stock_set_bid = yes
 		}
 	}
 }
@@ -364,6 +547,7 @@ mnt_stock_set_ask = {
 				target = scope:mnt_stock_order_actor
 			}
 			# A country cannot simultaneously sit on both sides of the Order Book (clear any opposing Bid).
+			mnt_stock_escrow_return_bid = yes
 			if = {
 				limit = {
 					has_variable_map = mnt_stock_bid_qty_map
@@ -445,6 +629,7 @@ mnt_stock_sort_order_book = {
 					local_var:mnt_ob_has_bp = 0
 				}
 			}
+			mnt_stock_escrow_return_all = yes
 			clear_variable_list = mnt_stock_bidders
 			if = { limit = { local_var:mnt_ob_has_bq = 1 } clear_variable_map = mnt_stock_bid_qty_map }
 			if = { limit = { local_var:mnt_ob_has_bp = 1 } clear_variable_map = mnt_stock_bid_price_map }
@@ -548,7 +733,15 @@ mnt_stock_sort_order_book = {
 								}
 								set_local_variable = { name = mnt_ob_min_cost value = { value = local_var:mnt_ob_bp multiply = 1.01 } }
 								set_local_variable = { name = mnt_ob_can_afford value = 0 }
+								# A bid with escrow already holds its full cost, so the bidder's free gold does not matter.
 								if = {
+									limit = {
+										has_variable_map = mnt_stock_bid_escrow_map
+										is_key_in_variable_map = { name = mnt_stock_bid_escrow_map target = scope:mnt_ob_actor }
+									}
+									set_local_variable = { name = mnt_ob_can_afford value = 1 }
+								}
+								else_if = {
 									limit = { local_var:mnt_ob_is_b = 1 }
 									if = {
 										limit = {
@@ -1555,7 +1748,21 @@ mnt_stock_match_order_book = {
 				# Check buyer's wallet (Burgher estate_gold vs Crown/BBC gold), reusing tick-local wallet cache.
 				set_local_variable = { name = mnt_match_affords_full value = 0 }
 				set_local_variable = { name = mnt_match_affords_one value = 0 }
+				set_local_variable = { name = mnt_match_escrow value = 0 }
 				if = {
+					limit = {
+						has_variable_map = mnt_stock_bid_escrow_map
+						is_key_in_variable_map = { name = mnt_stock_bid_escrow_map target = scope:mnt_match_bidder }
+					}
+					set_local_variable = { name = mnt_match_escrow value = "variable_map(mnt_stock_bid_escrow_map|scope:mnt_match_bidder)" }
+				}
+				# The trade price is never above the bid price, so the bid's escrow always covers it.
+				if = {
+					limit = { local_var:mnt_match_escrow >= local_var:mnt_match_full_cost }
+					set_local_variable = { name = mnt_match_affords_full value = 1 }
+					set_local_variable = { name = mnt_match_affords_one value = 1 }
+				}
+				else_if = {
 					limit = { local_var:mnt_match_bid_is_b = 1 }
 					if = {
 						limit = {
@@ -1703,6 +1910,9 @@ mnt_stock_match_order_book = {
 					set_local_variable = { name = mnt_match_seller_get value = { value = local_var:mnt_match_gross subtract = local_var:mnt_match_side_fee min = 0 } }
 					set_local_variable = { name = mnt_match_host_fee value = { value = local_var:mnt_match_side_fee multiply = 2 } }
 
+					# The escrow goes back to the buyer first. The buyer then pays the trade price, and the new bid for any unfilled shares takes its escrow again.
+					scope:mnt_match_bidder = { save_temporary_scope_as = mnt_stock_order_actor }
+					mnt_stock_escrow_return_bid = yes
 					# Debit buyer (Estate estate_gold vs Crown/BBC gold)
 					if = {
 						limit = { local_var:mnt_match_bid_is_b = 1 }
@@ -2076,7 +2286,30 @@ mnt_stock_match_order_book = {
 					}
 					set_local_variable = { name = mnt_float_affords_full value = 0 }
 					set_local_variable = { name = mnt_float_affords_one value = 0 }
+					set_local_variable = { name = mnt_float_escrow value = 0 }
 					if = {
+						limit = {
+							has_variable_map = mnt_stock_bid_escrow_map
+							is_key_in_variable_map = { name = mnt_stock_bid_escrow_map target = scope:mnt_match_b_bidder }
+						}
+						set_local_variable = { name = mnt_float_escrow value = "variable_map(mnt_stock_bid_escrow_map|scope:mnt_match_b_bidder)" }
+					}
+					# The float sells at the share price plus a 2% fee, but the escrow holds the bid price plus 1%.
+					# So the escrow can fall short of the full order, and the float then fills only the shares the escrow covers.
+					set_local_variable = {
+						name = mnt_float_escrow_qty
+						value = { value = local_var:mnt_float_escrow divide = local_var:mnt_float_one_cost floor = yes }
+					}
+					if = {
+						limit = { local_var:mnt_float_escrow_qty >= 1 }
+						if = {
+							limit = { local_var:mnt_float_escrow_qty < local_var:mnt_float_fill_qty }
+							set_local_variable = { name = mnt_float_fill_qty value = local_var:mnt_float_escrow_qty }
+						}
+						set_local_variable = { name = mnt_float_affords_full value = 1 }
+						set_local_variable = { name = mnt_float_affords_one value = 1 }
+					}
+					else_if = {
 						limit = { local_var:mnt_match_b_is_b = 1 }
 						if = {
 							limit = {
@@ -2206,6 +2439,9 @@ mnt_stock_match_order_book = {
 					}
 					if = {
 						limit = { local_var:mnt_float_fill_qty >= 1 }
+						# The escrow goes back to the buyer first, so the purchase and the new bid for any unfilled shares pay from the same wallet.
+						scope:mnt_match_b_bidder = { save_temporary_scope_as = mnt_stock_order_actor }
+						mnt_stock_escrow_return_bid = yes
 						save_temporary_scope_as = mnt_stock_company
 						scope:mnt_match_b_bidder = { save_temporary_scope_as = mnt_stock_buyer }
 						set_local_variable = { name = mnt_stock_trade_qty value = local_var:mnt_float_fill_qty }
