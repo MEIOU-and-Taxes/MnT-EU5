@@ -2,7 +2,7 @@
 
 ## On_Action Scoping
 
-Keywords: on_action scopes, scope:target, root, hardcoded on_actions, events, delay
+Keywords: on_action scopes, scope:target, root, hardcoded on_actions, events, delay, building hooks, on_building_built, on_building_destroyed
 Related: [On_Action Events Can Be Dropped](#on_action-events-can-be-dropped), [Hooking Into On_Actions](#hooking-into-on_actions), [When Things Fire](#when-things-fire), [Parallelization vs Serial Execution](../performance.md#parallelization-vs-serial-execution), [Country Formation and Civil Wars](../systems/countries-and-diplomacy.md#country-formation-and-civil-wars)
 
 On_actions expose scopes relevant to their context. Vanilla hardcoded on_actions (`in_game/common/on_action/_hardcoded.txt`) have comments listing available scopes.
@@ -14,6 +14,8 @@ There is no location id trigger. Location identification must be set up manually
 Inside one on_action the `effect` block runs first, then nested on_actions, then the `events` list (tested 2026-10-05; see "Parallelization vs Serial Execution" in performance.md). Entries within one block run in order. A `delay = { days = N }` entry in the events list delays every event listed after it, so the events list is the place for anything that must wait; a delayed event only fires if its trigger passes both when queued and when due.
 
 Scripted effects must live in `common/scripted_effects`. A block defined in an on_action file is read as an on_action, every call to it logs `Unknown effect`, and the effect block containing the call is dropped. Proven on 2026-09-06 when the civil war hooks went dead for a whole run.
+
+The building hooks in `_hardcoded.txt` (`on_building_built`, `on_building_construction_ended`, `on_building_destroyed`, root = building) fire globally for every building, so a mod can list its own on_actions there. A building type's own `on_built` field is only needed for logic that belongs to that one type. Tested 2026-12-15 over 24 months: 12,470 built, 14,603 construction ended and 9,663 destroyed calls. `on_building_construction_started` is declared the same way but has no test yet.
 
 ## On_Action Events Can Be Dropped
 
