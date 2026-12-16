@@ -1480,6 +1480,7 @@ mnt_company_assign_specialization = {
 			}
 		}
 	}
+	mnt_sync_company_good_identity = yes
 }
 
 # Country scope (commercial company): picks the highest-tier unlocked foreign production
@@ -2546,6 +2547,15 @@ mnt_company_fprod_quarterly_repatriation = {
 		limit = { NOT = { has_global_variable = mnt_co_fprod_next_day } }
 		set_global_variable = { name = mnt_co_fprod_next_day value = 1 }
 	}
+	# Perf Pack 12: Fix gcd(3, 15) = 3 aliasing (which collapsed 15 slots into 5 days per bucket).
+	# Rebalance existing saves once onto a 16-day coprime cycle (gcd(3, 16) = 1).
+	set_local_variable = { name = mnt_co_fprod_rebalance_slots value = 0 }
+	if = {
+		limit = { NOT = { has_global_variable = mnt_co_fprod_day_slot_v2 } }
+		set_global_variable = { name = mnt_co_fprod_day_slot_v2 value = 1 }
+		set_global_variable = { name = mnt_co_fprod_next_day value = 1 }
+		set_local_variable = { name = mnt_co_fprod_rebalance_slots value = 1 }
+	}
 
 	every_in_global_list = {
 		variable = mnt_stock_all_companies
@@ -2573,6 +2583,33 @@ mnt_company_fprod_quarterly_repatriation = {
 			mnt_company_assign_specialization = yes
 		}
 		if = {
+			limit = {
+				has_variable = mnt_co_spec_good_1
+				NOT = { tag = HSA }
+				OR = {
+					has_variable = mnt_name_is_full_title
+					NOT = { has_variable = mnt_co_flag_good }
+					NOT = { var:mnt_co_flag_good ?= var:mnt_co_spec_good_1 }
+					AND = {
+						has_variable = mnt_co_spec_good_2
+						NOT = { var:mnt_co_spec_good_1 ?= var:mnt_co_spec_good_2 }
+						OR = {
+							NOT = { has_variable = mnt_co_flag_good_2 }
+							NOT = { var:mnt_co_flag_good_2 ?= var:mnt_co_spec_good_2 }
+						}
+					}
+					AND = {
+						has_variable = mnt_co_flag_good_2
+						OR = {
+							NOT = { has_variable = mnt_co_spec_good_2 }
+							var:mnt_co_spec_good_1 ?= var:mnt_co_spec_good_2
+						}
+					}
+				}
+			}
+			mnt_sync_company_good_identity = yes
+		}
+		if = {
 			limit = { NOT = { has_variable = mnt_co_fprod_bucket } }
 			set_variable = { name = mnt_co_fprod_bucket value = global_var:mnt_co_fprod_next_bucket }
 			change_global_variable = { name = mnt_co_fprod_next_bucket add = 1 }
@@ -2582,16 +2619,21 @@ mnt_company_fprod_quarterly_repatriation = {
 			}
 		}
 		if = {
-			limit = { NOT = { has_variable = mnt_co_fprod_day_slot } }
+			limit = {
+				OR = {
+					NOT = { has_variable = mnt_co_fprod_day_slot }
+					local_var:mnt_co_fprod_rebalance_slots = 1
+				}
+			}
 			set_variable = { name = mnt_co_fprod_day_slot value = global_var:mnt_co_fprod_next_day }
 			change_global_variable = { name = mnt_co_fprod_next_day add = 1 }
 			if = {
-				limit = { global_var:mnt_co_fprod_next_day > 15 }
+				limit = { global_var:mnt_co_fprod_next_day > 16 }
 				set_global_variable = { name = mnt_co_fprod_next_day value = 1 }
 			}
 		}
 
-		# Perf Pack 11: Spread active monthly bucket across 15 days (1-2 companies/day) instead of one synchronous burst.
+		# Perf Pack 12: Spread active monthly bucket evenly across 16 coprime days instead of 5 aliased days.
 		if = {
 			limit = { var:mnt_co_fprod_bucket = global_var:mnt_co_fprod_month_mod }
 			set_local_variable = { name = mnt_co_fprod_dispatch_day value = var:mnt_co_fprod_day_slot }
@@ -2615,6 +2657,11 @@ mnt_company_fprod_run_single_company = {
 
 			set_local_variable = { name = mnt_fprod_lvls value = 0 }
 			set_local_variable = { name = mnt_fprod_gross_mo value = 0 }
+			set_local_variable = { name = mnt_fprod_mat_mo value = 0 }
+			set_local_variable = { name = mnt_fprod_wage_mo value = 0 }
+			set_local_variable = { name = mnt_fprod_charter_cut_mo value = 0 }
+			set_local_variable = { name = mnt_fprod_dist_drag_mo value = 0 }
+			set_local_variable = { name = mnt_fprod_war_blk_mo value = 0 }
 			set_local_variable = { name = mnt_fprod_collected_3mo value = 0 }
 			set_local_variable = { name = mnt_fprod_co_capped value = 0 }
 			set_local_variable = { name = mnt_fprod_co_war_blk value = 0 }
@@ -2623,7 +2670,34 @@ mnt_company_fprod_run_single_company = {
 				limit = { is_subject = yes exists = overlord }
 				set_local_variable = { name = mnt_fprod_co_has_ovl value = 1 }
 			}
+			# Perf Pack 12: COGS & Factory Wages are purely UI financial-statement display breakdowns (0 gameplay impact).
+			# Compute them during quarterly repatriation only when human-played or currently selected in a player's UI;
+			# any other company computes them on-demand when clicked via mnt_company_fprod_refresh_cogs_wages.
+			set_local_variable = { name = mnt_fprod_calc_ui_cogs value = 0 }
+			if = {
+				limit = { mnt_stock_is_human_watched = yes }
+				set_local_variable = { name = mnt_fprod_calc_ui_cogs value = 1 }
+			}
+			# Distance / factor-agency remittance friction damping from commercial/financial advances (zero-sum: leakage stays in host city wealth pool).
+			set_local_variable = { name = mnt_fprod_dist_damp value = 1.0 }
+			if = {
+				limit = { has_advance = clearing_house_advance }
+				set_local_variable = { name = mnt_fprod_dist_damp value = 0.25 }
+			}
+			else_if = {
+				limit = { has_advance = stock_exchange_advance }
+				set_local_variable = { name = mnt_fprod_dist_damp value = 0.40 }
+			}
+			else_if = {
+				limit = { has_advance = global_trade_advance }
+				set_local_variable = { name = mnt_fprod_dist_damp value = 0.60 }
+			}
+			else_if = {
+				limit = { has_advance = basic_financial_instruments }
+				set_local_variable = { name = mnt_fprod_dist_damp value = 0.80 }
+			}
 			if = { limit = { has_local_variable_map = mnt_fprod_host_share_map } clear_local_variable_map = mnt_fprod_host_share_map }
+			if = { limit = { has_local_variable_map = mnt_fprod_host_base_map } clear_local_variable_map = mnt_fprod_host_base_map }
 
 			# One pass over the company's buildings abroad.
 			every_owned_foreign_building = {
@@ -2646,19 +2720,70 @@ mnt_company_fprod_run_single_company = {
 				if = {
 					limit = { local_var:mnt_fprod_b_prof > 0 }
 					change_local_variable = { name = mnt_fprod_gross_mo add = local_var:mnt_fprod_b_prof }
+					save_temporary_scope_as = mnt_fprod_bldg
 					location = { save_temporary_scope_as = mnt_fprod_loc }
 					location.owner = { save_temporary_scope_as = mnt_fprod_host }
 
-					# Perf Pack 9A: cache per-host repatriation share (0 = war-blocked, 1.0 = chartered/overlord/fellow-subject, 0.65 = tariffed).
+					# Exact quarterly Input Materials (COGS) & M&T Local Factory Wages for accounting-clean P&L.
+					# Disjoint from EPBM Buildings upkeep (skips maintenance/credit PMs).
+					# Perf Pack 12: only scanned on human-played / UI-selected companies here; other companies refresh on-demand on click.
+					if = {
+						limit = { local_var:mnt_fprod_calc_ui_cogs = 1 }
+						set_local_variable = { name = mnt_fprod_b_mat value = 0 }
+						if = {
+							limit = { scope:mnt_fprod_loc = { exists = market } }
+							scope:mnt_fprod_loc.market = { save_temporary_scope_as = mnt_fprod_mkt }
+							clear_local_variable_list = mnt_fprod_seen_goods
+							every_production_method_of_building = {
+								limit = {
+									exists = produced_goods
+									NOT = { produced_goods = goods:credit }
+									any_required_goods = { count >= 1 }
+								}
+								every_required_goods = {
+									limit = { NOT = { is_target_in_local_variable_list = { name = mnt_fprod_seen_goods target = this } } }
+									add_to_local_variable_list = { name = mnt_fprod_seen_goods target = this }
+									save_temporary_scope_as = mnt_fprod_good
+									change_local_variable = {
+										name = mnt_fprod_b_mat
+										add = {
+											value = "price_in_market(scope:mnt_fprod_mkt)"
+											multiply = "scope:mnt_fprod_bldg.building_goods_input(scope:mnt_fprod_good)"
+											min = 0
+										}
+									}
+								}
+							}
+							clear_local_variable_list = mnt_fprod_seen_goods
+						}
+						change_local_variable = { name = mnt_fprod_mat_mo add = local_var:mnt_fprod_b_mat }
+						if = {
+							limit = { scope:mnt_fprod_loc = { has_variable = mnt_wealth_current_wage_rate var:mnt_wealth_current_wage_rate > 0 } }
+							change_local_variable = {
+								name = mnt_fprod_wage_mo
+								add = {
+									value = local_var:mnt_fprod_b_prof
+									add = local_var:mnt_fprod_b_mat
+									multiply = { value = scope:mnt_fprod_loc.var:mnt_wealth_current_wage_rate min = 0 max = 1 }
+									min = 0
+								}
+							}
+						}
+					}
+
+					# Perf Pack 9A: cache per-host repatriation share (0 = war-blocked, 1.0 = chartered/overlord/fellow-subject, 0.65 = tariffed),
+					# scaled once per host by HQ->host communication distance (unrepatriated profit remains zero-sum in host city mnt_wealth_pool).
 					if = {
 						limit = {
 							has_local_variable_map = mnt_fprod_host_share_map
 							is_key_in_local_variable_map = { name = mnt_fprod_host_share_map target = scope:mnt_fprod_host }
 						}
 						set_local_variable = { name = mnt_fprod_share value = "local_variable_map(mnt_fprod_host_share_map|scope:mnt_fprod_host)" }
+						set_local_variable = { name = mnt_fprod_base_share value = "local_variable_map(mnt_fprod_host_base_map|scope:mnt_fprod_host)" }
 					}
 					else = {
 						set_local_variable = { name = mnt_fprod_share value = 0 }
+						set_local_variable = { name = mnt_fprod_base_share value = 0 }
 						if = {
 							limit = {
 								NOT = { scope:mnt_fprod_host = { is_at_war_with = scope:mnt_fprod_co } }
@@ -2686,12 +2811,68 @@ mnt_company_fprod_run_single_company = {
 								}
 								set_local_variable = { name = mnt_fprod_share value = 1.0 }
 							}
+							set_local_variable = { name = mnt_fprod_base_share value = local_var:mnt_fprod_share }
+							if = {
+								limit = {
+									scope:mnt_fprod_co = { exists = capital }
+									scope:mnt_fprod_host = { exists = capital }
+								}
+								scope:mnt_fprod_host.capital = {
+									set_local_variable = { name = mnt_fprod_dist value = "distance_to(scope:mnt_fprod_co.capital)" }
+								}
+								if = {
+									limit = { local_var:mnt_fprod_dist > 150 }
+									set_local_variable = {
+										name = mnt_fprod_dist_loss
+										value = {
+											value = local_var:mnt_fprod_dist
+											subtract = 150
+											divide = 2200
+											min = 0
+											max = 0.45
+											multiply = local_var:mnt_fprod_dist_damp
+										}
+									}
+									set_local_variable = {
+										name = mnt_fprod_dist_mult
+										value = {
+											value = 1
+											subtract = local_var:mnt_fprod_dist_loss
+											min = 0.50
+											max = 1
+										}
+									}
+									set_local_variable = {
+										name = mnt_fprod_share
+										value = {
+											value = local_var:mnt_fprod_share
+											multiply = local_var:mnt_fprod_dist_mult
+											min = 0.30
+										}
+									}
+								}
+							}
 						}
 						add_to_local_variable_map = { name = mnt_fprod_host_share_map key = scope:mnt_fprod_host value = local_var:mnt_fprod_share }
+						add_to_local_variable_map = { name = mnt_fprod_host_base_map key = scope:mnt_fprod_host value = local_var:mnt_fprod_base_share }
 					}
 
 					if = {
 						limit = { local_var:mnt_fprod_share > 0 }
+						if = {
+							limit = { local_var:mnt_fprod_base_share < 1 }
+							change_local_variable = {
+								name = mnt_fprod_charter_cut_mo
+								add = { value = 1 subtract = local_var:mnt_fprod_base_share multiply = local_var:mnt_fprod_b_prof min = 0 }
+							}
+						}
+						if = {
+							limit = { local_var:mnt_fprod_share < local_var:mnt_fprod_base_share }
+							change_local_variable = {
+								name = mnt_fprod_dist_drag_mo
+								add = { value = local_var:mnt_fprod_base_share subtract = local_var:mnt_fprod_share multiply = local_var:mnt_fprod_b_prof min = 0 }
+							}
+						}
 						# Aggregate 3-month quarterly drain per unique host location from ACTUAL building_profit
 						set_local_variable = {
 							name = mnt_fprod_b_drain_3mo
@@ -2718,12 +2899,14 @@ mnt_company_fprod_run_single_company = {
 						set_local_variable = { name = mnt_fprod_has_drain_map value = 1 }
 					}
 					else = {
+						change_local_variable = { name = mnt_fprod_war_blk_mo add = local_var:mnt_fprod_b_prof }
 						change_local_variable = { name = mnt_fprod_co_war_blk add = 1 }
 					}
 				}
 				}
 			}
 			if = { limit = { has_local_variable_map = mnt_fprod_host_share_map } clear_local_variable_map = mnt_fprod_host_share_map }
+			if = { limit = { has_local_variable_map = mnt_fprod_host_base_map } clear_local_variable_map = mnt_fprod_host_base_map }
 
 			# Execute aggregated zero-sum wealth debit ONCE per unique host city
 			every_in_local_list = {
@@ -2733,28 +2916,31 @@ mnt_company_fprod_run_single_company = {
 					limit = {
 						local_var:mnt_fprod_target_3mo > 0.01
 						has_variable = mnt_wealth_pool
-						var:mnt_wealth_pool > 1
 					}
-					# Cap drain at 50% of local wealth pool AND keep total quarterly collection <= 6000g (2000g/mo cap) for exact 1:1 zero-sum parity.
-					set_local_variable = {
-						name = mnt_fprod_actual_3mo
-						value = {
-							value = local_var:mnt_fprod_target_3mo
-							max = { value = var:mnt_wealth_pool multiply = 0.50 min = 0 }
-							max = { value = 6000 subtract = local_var:mnt_fprod_collected_3mo min = 0 }
-							min = 0
+					mnt_wealth_update_location = yes
+					if = {
+						limit = { var:mnt_wealth_pool > 1 }
+						# Cap drain at 50% of local wealth pool AND keep total quarterly collection <= 6000g (2000g/mo cap) for exact 1:1 zero-sum parity.
+						set_local_variable = {
+							name = mnt_fprod_actual_3mo
+							value = {
+								value = local_var:mnt_fprod_target_3mo
+								max = { value = var:mnt_wealth_pool multiply = 0.50 min = 0 }
+								max = { value = 6000 subtract = local_var:mnt_fprod_collected_3mo min = 0 }
+								min = 0
+							}
 						}
-					}
-					if = {
-						limit = { local_var:mnt_fprod_actual_3mo < local_var:mnt_fprod_target_3mo }
-						change_local_variable = { name = mnt_fprod_co_capped add = 1 }
-					}
-					if = {
-						limit = { local_var:mnt_fprod_actual_3mo > 0.01 }
-						# The pool loses the gold now. The split over the estates waits for the next gold change here,
-						# because one split per company debit was the largest cost of this pass.
-						mnt_wealth_take_location_wealth_split_later = { AMOUNT = local_var:mnt_fprod_actual_3mo }
-						change_local_variable = { name = mnt_fprod_collected_3mo add = local_var:mnt_fprod_actual_3mo }
+						if = {
+							limit = { local_var:mnt_fprod_actual_3mo < local_var:mnt_fprod_target_3mo }
+							change_local_variable = { name = mnt_fprod_co_capped add = 1 }
+						}
+						if = {
+							limit = { local_var:mnt_fprod_actual_3mo > 0.01 }
+							# The pool loses the gold now. The split over the estates waits for the next gold change here,
+							# because one split per company debit was the largest cost of this pass.
+							mnt_wealth_take_location_wealth_split_later = { AMOUNT = local_var:mnt_fprod_actual_3mo }
+							change_local_variable = { name = mnt_fprod_collected_3mo add = local_var:mnt_fprod_actual_3mo }
+						}
 					}
 				}
 			}
@@ -2773,6 +2959,27 @@ mnt_company_fprod_run_single_company = {
 				}
 			}
 			mnt_company_sync_factory_remittance_ledger = yes
+			# Live 4-way remittance expense breakdown for Player EconomyView P&L (AI snapshot updates atomically on Day 4 / Sync).
+			set_local_variable = {
+				name = mnt_fprod_tot_drag
+				value = { value = local_var:mnt_fprod_gross_mo subtract = local_var:mnt_fprod_repat_mo min = 0 }
+			}
+			set_local_variable = { name = mnt_fprod_live_charter value = { value = local_var:mnt_fprod_charter_cut_mo max = local_var:mnt_fprod_tot_drag min = 0 } }
+			set_local_variable = { name = mnt_fprod_rem_drag value = { value = local_var:mnt_fprod_tot_drag subtract = local_var:mnt_fprod_live_charter min = 0 } }
+			set_local_variable = { name = mnt_fprod_live_dist value = { value = local_var:mnt_fprod_dist_drag_mo max = local_var:mnt_fprod_rem_drag min = 0 } }
+			change_local_variable = { name = mnt_fprod_rem_drag subtract = local_var:mnt_fprod_live_dist }
+			set_local_variable = { name = mnt_fprod_live_war value = { value = local_var:mnt_fprod_war_blk_mo max = local_var:mnt_fprod_rem_drag min = 0 } }
+			set_local_variable = { name = mnt_fprod_live_cap value = { value = local_var:mnt_fprod_rem_drag subtract = local_var:mnt_fprod_live_war min = 0 } }
+			set_variable = { name = mnt_remit_live_charter_cut value = local_var:mnt_fprod_live_charter }
+			set_variable = { name = mnt_remit_live_dist_drag value = local_var:mnt_fprod_live_dist }
+			set_variable = { name = mnt_remit_live_war_block value = local_var:mnt_fprod_live_war }
+			set_variable = { name = mnt_remit_live_pool_cap value = local_var:mnt_fprod_live_cap }
+			set_variable = { name = mnt_remit_live_total value = local_var:mnt_fprod_tot_drag }
+			if = {
+				limit = { local_var:mnt_fprod_calc_ui_cogs = 1 }
+				set_variable = { name = mnt_co_live_mat_cost value = local_var:mnt_fprod_mat_mo }
+				set_variable = { name = mnt_co_live_wage_cost value = local_var:mnt_fprod_wage_mo }
+			}
 			# Quarterly staggered capital deployment: depots/Entrepots first (when >= 350/500g & solvent), then factories (>= 200g).
 			mnt_company_expand_depots = yes
 			mnt_company_ai_manage_foreign_factories = yes
@@ -2789,6 +2996,76 @@ mnt_company_fprod_run_single_company = {
 	}
 }
 
+# Perf Pack 12: On-demand exact COGS & Factory Wages calculation for a single inspected commercial company.
+# Called by mnt_stock_select_company / mnt_stock_refresh_revenue_breakdown / mnt_stock_sync_now so UI P&L is exact
+# without scanning every AI company's production methods in background ticks.
+mnt_company_fprod_refresh_cogs_wages = {
+	if = {
+		limit = {
+			country_exists = this
+			mnt_stock_market_is_commercial_company = yes
+		}
+		set_local_variable = { name = mnt_fprod_ui_mat_mo value = 0 }
+		set_local_variable = { name = mnt_fprod_ui_wage_mo value = 0 }
+		every_owned_foreign_building = {
+			limit = {
+				building_level > 0
+				building_type = { has_tag = mnt_foreign_prod_building }
+				exists = location
+				location = { exists = owner }
+			}
+			set_local_variable = { name = mnt_fprod_ui_b_prof value = building_profit }
+			if = {
+				limit = { local_var:mnt_fprod_ui_b_prof > 0 }
+				save_temporary_scope_as = mnt_fprod_ui_bldg
+				location = { save_temporary_scope_as = mnt_fprod_ui_loc }
+				set_local_variable = { name = mnt_fprod_ui_b_mat value = 0 }
+				if = {
+					limit = { scope:mnt_fprod_ui_loc = { exists = market } }
+					scope:mnt_fprod_ui_loc.market = { save_temporary_scope_as = mnt_fprod_ui_mkt }
+					clear_local_variable_list = mnt_fprod_ui_seen_goods
+					every_production_method_of_building = {
+						limit = {
+							exists = produced_goods
+							NOT = { produced_goods = goods:credit }
+							any_required_goods = { count >= 1 }
+						}
+						every_required_goods = {
+							limit = { NOT = { is_target_in_local_variable_list = { name = mnt_fprod_ui_seen_goods target = this } } }
+							add_to_local_variable_list = { name = mnt_fprod_ui_seen_goods target = this }
+							save_temporary_scope_as = mnt_fprod_ui_good
+							change_local_variable = {
+								name = mnt_fprod_ui_b_mat
+								add = {
+									value = "price_in_market(scope:mnt_fprod_ui_mkt)"
+									multiply = "scope:mnt_fprod_ui_bldg.building_goods_input(scope:mnt_fprod_ui_good)"
+									min = 0
+								}
+							}
+						}
+					}
+					clear_local_variable_list = mnt_fprod_ui_seen_goods
+				}
+				change_local_variable = { name = mnt_fprod_ui_mat_mo add = local_var:mnt_fprod_ui_b_mat }
+				if = {
+					limit = { scope:mnt_fprod_ui_loc = { has_variable = mnt_wealth_current_wage_rate var:mnt_wealth_current_wage_rate > 0 } }
+					change_local_variable = {
+						name = mnt_fprod_ui_wage_mo
+						add = {
+							value = local_var:mnt_fprod_ui_b_prof
+							add = local_var:mnt_fprod_ui_b_mat
+							multiply = { value = scope:mnt_fprod_ui_loc.var:mnt_wealth_current_wage_rate min = 0 max = 1 }
+							min = 0
+						}
+					}
+				}
+			}
+		}
+		set_variable = { name = mnt_co_live_mat_cost value = local_var:mnt_fprod_ui_mat_mo }
+		set_variable = { name = mnt_co_live_wage_cost value = local_var:mnt_fprod_ui_wage_mo }
+	}
+}
+
 # Company scope (AI yearly pulse): builds specialized foreign production buildings in chartered hosts
 # and closes chronically unprofitable factories when cash runs thin.
 mnt_company_ai_manage_foreign_factories = {
@@ -2801,6 +3078,33 @@ mnt_company_ai_manage_foreign_factories = {
 		if = {
 			limit = { NOT = { has_variable = mnt_co_spec_initialized } }
 			mnt_company_assign_specialization = yes
+		}
+		if = {
+			limit = {
+				has_variable = mnt_co_spec_good_1
+				NOT = { tag = HSA }
+				OR = {
+					has_variable = mnt_name_is_full_title
+					NOT = { has_variable = mnt_co_flag_good }
+					NOT = { var:mnt_co_flag_good ?= var:mnt_co_spec_good_1 }
+					AND = {
+						has_variable = mnt_co_spec_good_2
+						NOT = { var:mnt_co_spec_good_1 ?= var:mnt_co_spec_good_2 }
+						OR = {
+							NOT = { has_variable = mnt_co_flag_good_2 }
+							NOT = { var:mnt_co_flag_good_2 ?= var:mnt_co_spec_good_2 }
+						}
+					}
+					AND = {
+						has_variable = mnt_co_flag_good_2
+						OR = {
+							NOT = { has_variable = mnt_co_spec_good_2 }
+							var:mnt_co_spec_good_1 ?= var:mnt_co_spec_good_2
+						}
+					}
+				}
+			}
+			mnt_sync_company_good_identity = yes
 		}
 		mnt_company_profit_pivot_check = yes
 		save_temporary_scope_as = mnt_co_fprod_builder
@@ -5106,6 +5410,7 @@ mnt_fprod_buyout_domestic_building = {
 				scope:mnt_buyout_co = { add_gold = local_var:mnt_buyout_neg_price }
 				# Zero-sum capital injection directly to the host city's local burghers (fallback: location wealth pool)
 				scope:mnt_buyout_loc = {
+					mnt_wealth_update_location = yes
 					if = {
 						limit = {
 							owner ?= { country_has_estate = estate_type:burghers_estate }
@@ -5124,6 +5429,25 @@ mnt_fprod_buyout_domestic_building = {
 						scope:mnt_buyout_co = {
 							debug_log = "MNT-Company [GetCurrentYear] BUYOUT-FACTORY company=[THIS.GetCountry.GetTag] host=[PREV.GetLocation.GetOwner.GetTag] loc=[PREV.GetLocation.GetNameWithNoTooltip] price=[SCOPE.GetLocalVariable('mnt_buyout_price').GetValue|0] loc_pool_after=[SCOPE.GetLocalVariable('mnt_buyout_pool_after').GetValue|0]"
 						}
+					}
+				}
+				# Rate-limited notification to human host (1095d cooldown) when an AI company buys out a domestic workshop.
+				if = {
+					limit = {
+						NOT = { has_local_variable = mnt_buyout_is_player_sale }
+						scope:mnt_buyout_host = {
+							is_ai = no
+							NOT = { has_variable = mnt_fprod_buyout_notified_cd }
+						}
+					}
+					set_local_variable = { name = mnt_buyout_ev_bt value = building_type }
+					scope:mnt_buyout_co = { save_scope_as = mnt_ev_buyout_co }
+					scope:mnt_buyout_loc = { save_scope_as = mnt_ev_buyout_loc }
+					scope:mnt_buyout_host = {
+						set_variable = { name = mnt_ev_buyout_btype value = local_var:mnt_buyout_ev_bt }
+						set_variable = { name = mnt_ev_buyout_price value = local_var:mnt_buyout_price }
+						set_variable = { name = mnt_fprod_buyout_notified_cd value = 1 days = 1095 }
+						trigger_event_non_silently = { id = mnt_stock_ev.3 }
 					}
 				}
 				change_building_level = -1
@@ -5957,90 +6281,6 @@ mnt_inc_transfer_building_levels = {
 			}
 			set_local_variable = { name = mnt_inc_xfer_ok value = 1 }
 		}
-		else_if = {
-			limit = { OR = { building_type = building_type:RGO_building_livestock building_type = building_type:mnt_livestock_enclosed_pasture building_type = building_type:mnt_livestock_selective_breeding } location = { raw_material = goods:livestock } }
-			location = {
-				change_building_level_in_location = { building = building_type:mnt_fprod_RGO_building_livestock value = local_var:mnt_inc_take_lvls owner = scope:mnt_new_intl_company }
-			}
-			set_local_variable = { name = mnt_inc_xfer_ok value = 1 }
-		}
-		else_if = {
-			limit = { OR = { building_type = building_type:RGO_building_horses building_type = building_type:mnt_horses_enclosed_pasture building_type = building_type:mnt_horses_selective_breeding } location = { raw_material = goods:horses } }
-			location = {
-				change_building_level_in_location = { building = building_type:mnt_fprod_RGO_building_horses value = local_var:mnt_inc_take_lvls owner = scope:mnt_new_intl_company }
-			}
-			set_local_variable = { name = mnt_inc_xfer_ok value = 1 }
-		}
-		else_if = {
-			limit = { building_type = building_type:RGO_building_fiber_crops location = { raw_material = goods:fiber_crops } }
-			location = {
-				change_building_level_in_location = { building = building_type:mnt_fprod_RGO_building_fiber_crops value = local_var:mnt_inc_take_lvls owner = scope:mnt_new_intl_company }
-			}
-			set_local_variable = { name = mnt_inc_xfer_ok value = 1 }
-		}
-		else_if = {
-			limit = { OR = { building_type = building_type:RGO_building_wool building_type = building_type:mnt_wool_enclosed_pasture building_type = building_type:mnt_wool_selective_breeding } location = { raw_material = goods:wool } }
-			location = {
-				change_building_level_in_location = { building = building_type:mnt_fprod_RGO_building_wool value = local_var:mnt_inc_take_lvls owner = scope:mnt_new_intl_company }
-			}
-			set_local_variable = { name = mnt_inc_xfer_ok value = 1 }
-		}
-		else_if = {
-			limit = { OR = { building_type = building_type:RGO_building_wheat building_type = building_type:mnt_wheat_field_drainage building_type = building_type:mnt_wheat_seed_drills } location = { raw_material = goods:wheat } }
-			location = {
-				change_building_level_in_location = { building = building_type:mnt_fprod_RGO_building_wheat value = local_var:mnt_inc_take_lvls owner = scope:mnt_new_intl_company }
-			}
-			set_local_variable = { name = mnt_inc_xfer_ok value = 1 }
-		}
-		else_if = {
-			limit = { OR = { building_type = building_type:RGO_building_fruit building_type = building_type:mnt_fruit_dwarf_stocks building_type = building_type:mnt_fruit_nursery_gardens } location = { raw_material = goods:fruit } }
-			location = {
-				change_building_level_in_location = { building = building_type:mnt_fprod_RGO_building_fruit value = local_var:mnt_inc_take_lvls owner = scope:mnt_new_intl_company }
-			}
-			set_local_variable = { name = mnt_inc_xfer_ok value = 1 }
-		}
-		else_if = {
-			limit = { OR = { building_type = building_type:RGO_building_fish building_type = building_type:mnt_fish_salting_at_sea building_type = building_type:mnt_fish_longlines } location = { raw_material = goods:fish } }
-			location = {
-				change_building_level_in_location = { building = building_type:mnt_fprod_RGO_building_fish value = local_var:mnt_inc_take_lvls owner = scope:mnt_new_intl_company }
-			}
-			set_local_variable = { name = mnt_inc_xfer_ok value = 1 }
-		}
-		else_if = {
-			limit = { OR = { building_type = building_type:RGO_building_wild_game building_type = building_type:mnt_wild_game_hunting_guns building_type = building_type:mnt_wild_game_steel_traps } location = { raw_material = goods:wild_game } }
-			location = {
-				change_building_level_in_location = { building = building_type:mnt_fprod_RGO_building_wild_game value = local_var:mnt_inc_take_lvls owner = scope:mnt_new_intl_company }
-			}
-			set_local_variable = { name = mnt_inc_xfer_ok value = 1 }
-		}
-		else_if = {
-			limit = { OR = { building_type = building_type:RGO_building_legumes building_type = building_type:mnt_legumes_convertible_husbandry building_type = building_type:mnt_legumes_clover_leys } location = { raw_material = goods:legumes } }
-			location = {
-				change_building_level_in_location = { building = building_type:mnt_fprod_RGO_building_legumes value = local_var:mnt_inc_take_lvls owner = scope:mnt_new_intl_company }
-			}
-			set_local_variable = { name = mnt_inc_xfer_ok value = 1 }
-		}
-		else_if = {
-			limit = { OR = { building_type = building_type:RGO_building_beeswax building_type = building_type:mnt_beeswax_bee_houses building_type = building_type:mnt_beeswax_box_hives } location = { raw_material = goods:beeswax } }
-			location = {
-				change_building_level_in_location = { building = building_type:mnt_fprod_RGO_building_beeswax value = local_var:mnt_inc_take_lvls owner = scope:mnt_new_intl_company }
-			}
-			set_local_variable = { name = mnt_inc_xfer_ok value = 1 }
-		}
-		else_if = {
-			limit = { OR = { building_type = building_type:RGO_building_camels building_type = building_type:mnt_camels_caravanserai_cisterns } location = { raw_material = goods:camels } }
-			location = {
-				change_building_level_in_location = { building = building_type:mnt_fprod_RGO_building_camels value = local_var:mnt_inc_take_lvls owner = scope:mnt_new_intl_company }
-			}
-			set_local_variable = { name = mnt_inc_xfer_ok value = 1 }
-		}
-		else_if = {
-			limit = { building_type = building_type:RGO_building_elephants location = { raw_material = goods:elephants } }
-			location = {
-				change_building_level_in_location = { building = building_type:mnt_fprod_RGO_building_elephants value = local_var:mnt_inc_take_lvls owner = scope:mnt_new_intl_company }
-			}
-			set_local_variable = { name = mnt_inc_xfer_ok value = 1 }
-		}
 		if = {
 			limit = { local_var:mnt_inc_xfer_ok = 1 }
 			# Increment counter BEFORE change_building_level (removing last level destroys this building scope).
@@ -6124,18 +6364,6 @@ mnt_company_incorporate_from_province = {
 	set_local_variable = { name = mnt_inc_g_ivory value = 0 }
 	set_local_variable = { name = mnt_inc_g_pearls value = 0 }
 	set_local_variable = { name = mnt_inc_g_amber value = 0 }
-	set_local_variable = { name = mnt_inc_g_livestock value = 0 }
-	set_local_variable = { name = mnt_inc_g_horses value = 0 }
-	set_local_variable = { name = mnt_inc_g_fiber_crops value = 0 }
-	set_local_variable = { name = mnt_inc_g_wool value = 0 }
-	set_local_variable = { name = mnt_inc_g_wheat value = 0 }
-	set_local_variable = { name = mnt_inc_g_fruit value = 0 }
-	set_local_variable = { name = mnt_inc_g_fish value = 0 }
-	set_local_variable = { name = mnt_inc_g_wild_game value = 0 }
-	set_local_variable = { name = mnt_inc_g_legumes value = 0 }
-	set_local_variable = { name = mnt_inc_g_beeswax value = 0 }
-	set_local_variable = { name = mnt_inc_g_camels value = 0 }
-	set_local_variable = { name = mnt_inc_g_elephants value = 0 }
 
 	# Step 1: Sum province Burgher wealth & count non-foreign commercial/industrial buildings by good
 	every_location_in_province = {
@@ -7008,150 +7236,6 @@ mnt_company_incorporate_from_province = {
 			set_local_variable = { name = mnt_inc_top2_val value = local_var:mnt_inc_g_amber }
 			set_local_variable = { name = mnt_inc_top2_idx value = 58 }
 		}
-		if = {
-			limit = { local_var:mnt_inc_g_livestock > local_var:mnt_inc_top1_val }
-			set_local_variable = { name = mnt_inc_top2_val value = local_var:mnt_inc_top1_val }
-			set_local_variable = { name = mnt_inc_top2_idx value = local_var:mnt_inc_top1_idx }
-			set_local_variable = { name = mnt_inc_top1_val value = local_var:mnt_inc_g_livestock }
-			set_local_variable = { name = mnt_inc_top1_idx value = 59 }
-		}
-		else_if = {
-			limit = { local_var:mnt_inc_g_livestock > local_var:mnt_inc_top2_val }
-			set_local_variable = { name = mnt_inc_top2_val value = local_var:mnt_inc_g_livestock }
-			set_local_variable = { name = mnt_inc_top2_idx value = 59 }
-		}
-		if = {
-			limit = { local_var:mnt_inc_g_horses > local_var:mnt_inc_top1_val }
-			set_local_variable = { name = mnt_inc_top2_val value = local_var:mnt_inc_top1_val }
-			set_local_variable = { name = mnt_inc_top2_idx value = local_var:mnt_inc_top1_idx }
-			set_local_variable = { name = mnt_inc_top1_val value = local_var:mnt_inc_g_horses }
-			set_local_variable = { name = mnt_inc_top1_idx value = 60 }
-		}
-		else_if = {
-			limit = { local_var:mnt_inc_g_horses > local_var:mnt_inc_top2_val }
-			set_local_variable = { name = mnt_inc_top2_val value = local_var:mnt_inc_g_horses }
-			set_local_variable = { name = mnt_inc_top2_idx value = 60 }
-		}
-		if = {
-			limit = { local_var:mnt_inc_g_fiber_crops > local_var:mnt_inc_top1_val }
-			set_local_variable = { name = mnt_inc_top2_val value = local_var:mnt_inc_top1_val }
-			set_local_variable = { name = mnt_inc_top2_idx value = local_var:mnt_inc_top1_idx }
-			set_local_variable = { name = mnt_inc_top1_val value = local_var:mnt_inc_g_fiber_crops }
-			set_local_variable = { name = mnt_inc_top1_idx value = 61 }
-		}
-		else_if = {
-			limit = { local_var:mnt_inc_g_fiber_crops > local_var:mnt_inc_top2_val }
-			set_local_variable = { name = mnt_inc_top2_val value = local_var:mnt_inc_g_fiber_crops }
-			set_local_variable = { name = mnt_inc_top2_idx value = 61 }
-		}
-		if = {
-			limit = { local_var:mnt_inc_g_wool > local_var:mnt_inc_top1_val }
-			set_local_variable = { name = mnt_inc_top2_val value = local_var:mnt_inc_top1_val }
-			set_local_variable = { name = mnt_inc_top2_idx value = local_var:mnt_inc_top1_idx }
-			set_local_variable = { name = mnt_inc_top1_val value = local_var:mnt_inc_g_wool }
-			set_local_variable = { name = mnt_inc_top1_idx value = 62 }
-		}
-		else_if = {
-			limit = { local_var:mnt_inc_g_wool > local_var:mnt_inc_top2_val }
-			set_local_variable = { name = mnt_inc_top2_val value = local_var:mnt_inc_g_wool }
-			set_local_variable = { name = mnt_inc_top2_idx value = 62 }
-		}
-		if = {
-			limit = { local_var:mnt_inc_g_wheat > local_var:mnt_inc_top1_val }
-			set_local_variable = { name = mnt_inc_top2_val value = local_var:mnt_inc_top1_val }
-			set_local_variable = { name = mnt_inc_top2_idx value = local_var:mnt_inc_top1_idx }
-			set_local_variable = { name = mnt_inc_top1_val value = local_var:mnt_inc_g_wheat }
-			set_local_variable = { name = mnt_inc_top1_idx value = 63 }
-		}
-		else_if = {
-			limit = { local_var:mnt_inc_g_wheat > local_var:mnt_inc_top2_val }
-			set_local_variable = { name = mnt_inc_top2_val value = local_var:mnt_inc_g_wheat }
-			set_local_variable = { name = mnt_inc_top2_idx value = 63 }
-		}
-		if = {
-			limit = { local_var:mnt_inc_g_fruit > local_var:mnt_inc_top1_val }
-			set_local_variable = { name = mnt_inc_top2_val value = local_var:mnt_inc_top1_val }
-			set_local_variable = { name = mnt_inc_top2_idx value = local_var:mnt_inc_top1_idx }
-			set_local_variable = { name = mnt_inc_top1_val value = local_var:mnt_inc_g_fruit }
-			set_local_variable = { name = mnt_inc_top1_idx value = 64 }
-		}
-		else_if = {
-			limit = { local_var:mnt_inc_g_fruit > local_var:mnt_inc_top2_val }
-			set_local_variable = { name = mnt_inc_top2_val value = local_var:mnt_inc_g_fruit }
-			set_local_variable = { name = mnt_inc_top2_idx value = 64 }
-		}
-		if = {
-			limit = { local_var:mnt_inc_g_fish > local_var:mnt_inc_top1_val }
-			set_local_variable = { name = mnt_inc_top2_val value = local_var:mnt_inc_top1_val }
-			set_local_variable = { name = mnt_inc_top2_idx value = local_var:mnt_inc_top1_idx }
-			set_local_variable = { name = mnt_inc_top1_val value = local_var:mnt_inc_g_fish }
-			set_local_variable = { name = mnt_inc_top1_idx value = 65 }
-		}
-		else_if = {
-			limit = { local_var:mnt_inc_g_fish > local_var:mnt_inc_top2_val }
-			set_local_variable = { name = mnt_inc_top2_val value = local_var:mnt_inc_g_fish }
-			set_local_variable = { name = mnt_inc_top2_idx value = 65 }
-		}
-		if = {
-			limit = { local_var:mnt_inc_g_wild_game > local_var:mnt_inc_top1_val }
-			set_local_variable = { name = mnt_inc_top2_val value = local_var:mnt_inc_top1_val }
-			set_local_variable = { name = mnt_inc_top2_idx value = local_var:mnt_inc_top1_idx }
-			set_local_variable = { name = mnt_inc_top1_val value = local_var:mnt_inc_g_wild_game }
-			set_local_variable = { name = mnt_inc_top1_idx value = 66 }
-		}
-		else_if = {
-			limit = { local_var:mnt_inc_g_wild_game > local_var:mnt_inc_top2_val }
-			set_local_variable = { name = mnt_inc_top2_val value = local_var:mnt_inc_g_wild_game }
-			set_local_variable = { name = mnt_inc_top2_idx value = 66 }
-		}
-		if = {
-			limit = { local_var:mnt_inc_g_legumes > local_var:mnt_inc_top1_val }
-			set_local_variable = { name = mnt_inc_top2_val value = local_var:mnt_inc_top1_val }
-			set_local_variable = { name = mnt_inc_top2_idx value = local_var:mnt_inc_top1_idx }
-			set_local_variable = { name = mnt_inc_top1_val value = local_var:mnt_inc_g_legumes }
-			set_local_variable = { name = mnt_inc_top1_idx value = 67 }
-		}
-		else_if = {
-			limit = { local_var:mnt_inc_g_legumes > local_var:mnt_inc_top2_val }
-			set_local_variable = { name = mnt_inc_top2_val value = local_var:mnt_inc_g_legumes }
-			set_local_variable = { name = mnt_inc_top2_idx value = 67 }
-		}
-		if = {
-			limit = { local_var:mnt_inc_g_beeswax > local_var:mnt_inc_top1_val }
-			set_local_variable = { name = mnt_inc_top2_val value = local_var:mnt_inc_top1_val }
-			set_local_variable = { name = mnt_inc_top2_idx value = local_var:mnt_inc_top1_idx }
-			set_local_variable = { name = mnt_inc_top1_val value = local_var:mnt_inc_g_beeswax }
-			set_local_variable = { name = mnt_inc_top1_idx value = 68 }
-		}
-		else_if = {
-			limit = { local_var:mnt_inc_g_beeswax > local_var:mnt_inc_top2_val }
-			set_local_variable = { name = mnt_inc_top2_val value = local_var:mnt_inc_g_beeswax }
-			set_local_variable = { name = mnt_inc_top2_idx value = 68 }
-		}
-		if = {
-			limit = { local_var:mnt_inc_g_camels > local_var:mnt_inc_top1_val }
-			set_local_variable = { name = mnt_inc_top2_val value = local_var:mnt_inc_top1_val }
-			set_local_variable = { name = mnt_inc_top2_idx value = local_var:mnt_inc_top1_idx }
-			set_local_variable = { name = mnt_inc_top1_val value = local_var:mnt_inc_g_camels }
-			set_local_variable = { name = mnt_inc_top1_idx value = 69 }
-		}
-		else_if = {
-			limit = { local_var:mnt_inc_g_camels > local_var:mnt_inc_top2_val }
-			set_local_variable = { name = mnt_inc_top2_val value = local_var:mnt_inc_g_camels }
-			set_local_variable = { name = mnt_inc_top2_idx value = 69 }
-		}
-		if = {
-			limit = { local_var:mnt_inc_g_elephants > local_var:mnt_inc_top1_val }
-			set_local_variable = { name = mnt_inc_top2_val value = local_var:mnt_inc_top1_val }
-			set_local_variable = { name = mnt_inc_top2_idx value = local_var:mnt_inc_top1_idx }
-			set_local_variable = { name = mnt_inc_top1_val value = local_var:mnt_inc_g_elephants }
-			set_local_variable = { name = mnt_inc_top1_idx value = 70 }
-		}
-		else_if = {
-			limit = { local_var:mnt_inc_g_elephants > local_var:mnt_inc_top2_val }
-			set_local_variable = { name = mnt_inc_top2_val value = local_var:mnt_inc_g_elephants }
-			set_local_variable = { name = mnt_inc_top2_idx value = 70 }
-		}
 		# Only take a 2nd good if it actually exists in the province (65% chance when >= 2 levels, 35% when 1 level)
 		if = {
 			limit = { local_var:mnt_inc_top2_val = 1 }
@@ -7162,7 +7246,7 @@ mnt_company_incorporate_from_province = {
 			random = { chance = 35 set_local_variable = { name = mnt_inc_top2_idx value = 0 } }
 		}
 
-		# Step 3: Pull 30% of local Burgher wealth across the province (clamped 400..2500g, max 50%/loc) — 100% zero-sum
+		# Step 3: Spawn the new International Trading Company HQ first, then pull 30% of local Burgher wealth (clamped 400..2500g, max 50%/loc) — 100% zero-sum even if spawn fails
 		set_local_variable = {
 			name = mnt_inc_target_seed
 			value = { value = local_var:mnt_inc_prov_burgher_w multiply = 0.30 min = 400 max = 2500 }
@@ -7172,26 +7256,7 @@ mnt_company_incorporate_from_province = {
 			value = { value = local_var:mnt_inc_target_seed divide = local_var:mnt_inc_prov_burgher_w min = 0.05 max = 0.50 }
 		}
 		set_local_variable = { name = mnt_inc_actual_seed value = 0 }
-		every_location_in_province = {
-			limit = { owner ?= scope:mnt_inc_host }
-			set_local_variable = { name = mnt_wealth_estate_key value = estate_type:burghers_estate }
-			set_local_variable = { name = mnt_inc_loc_bw value = mnt_wealth_get_estate_wealth }
-			if = {
-				limit = { local_var:mnt_inc_loc_bw > 1 }
-				set_local_variable = {
-					name = mnt_inc_loc_pull
-					value = { value = local_var:mnt_inc_loc_bw multiply = local_var:mnt_inc_pull_ratio min = 0 max = local_var:mnt_inc_loc_bw }
-				}
-				if = {
-					limit = { local_var:mnt_inc_loc_pull > 0.01 }
-					set_local_variable = { name = mnt_inc_neg_pull value = { value = local_var:mnt_inc_loc_pull multiply = -1 } }
-					mnt_wealth_change_estate_wealth = { ESTATE = estate_type:burghers_estate AMOUNT = local_var:mnt_inc_neg_pull }
-					change_local_variable = { name = mnt_inc_actual_seed add = local_var:mnt_inc_loc_pull }
-				}
-			}
-		}
 
-		# Step 4: Spawn the new International Trading Company HQ in the province capital
 		scope:mnt_inc_hq_loc = {
 			create_building_country_in_location = {
 				reforms = { mnt_international_trading_company }
@@ -7199,7 +7264,7 @@ mnt_company_incorporate_from_province = {
 				hidden_effect = {
 					change_government_type = government_type:republic
 					change_heir_selection = heir_selection:bank_selection
-					set_gold = local_var:mnt_inc_actual_seed
+					set_gold = 0
 					set_variable = { name = mnt_bbc_capitalized value = 1 }
 				}
 			}
@@ -7207,6 +7272,28 @@ mnt_company_incorporate_from_province = {
 
 		if = {
 			limit = { exists = scope:mnt_new_intl_company }
+			every_location_in_province = {
+				limit = { owner ?= scope:mnt_inc_host }
+				mnt_wealth_update_location = yes
+				set_local_variable = { name = mnt_wealth_estate_key value = estate_type:burghers_estate }
+				set_local_variable = { name = mnt_inc_loc_bw value = mnt_wealth_get_estate_wealth }
+				if = {
+					limit = { local_var:mnt_inc_loc_bw > 1 }
+					set_local_variable = {
+						name = mnt_inc_loc_pull
+						value = { value = local_var:mnt_inc_loc_bw multiply = local_var:mnt_inc_pull_ratio min = 0 max = local_var:mnt_inc_loc_bw }
+					}
+					if = {
+						limit = { local_var:mnt_inc_loc_pull > 0.01 }
+						set_local_variable = { name = mnt_inc_neg_pull value = { value = local_var:mnt_inc_loc_pull multiply = -1 } }
+						mnt_wealth_change_estate_wealth = { ESTATE = estate_type:burghers_estate AMOUNT = local_var:mnt_inc_neg_pull }
+						change_local_variable = { name = mnt_inc_actual_seed add = local_var:mnt_inc_loc_pull }
+					}
+				}
+			}
+			scope:mnt_new_intl_company = {
+				set_gold = local_var:mnt_inc_actual_seed
+			}
 			scope:mnt_inc_hq_loc = {
 				change_building_level_in_location = {
 					building = building_type:mnt_company_counting_house
@@ -7217,7 +7304,6 @@ mnt_company_incorporate_from_province = {
 			scope:mnt_new_intl_company = {
 				set_capital = scope:mnt_inc_hq_loc
 				scope:mnt_inc_hq_loc = { save_temporary_scope_as = mnt_name_loc }
-				mnt_assign_historical_company_name = yes
 				set_variable = { name = mnt_co_spec_initialized value = 1 }
 				set_variable = { name = mnt_co_spec_count value = 1 }
 				if = { limit = { local_var:mnt_inc_top1_idx = 1 } set_variable = { name = mnt_co_spec_beer value = 1 } set_variable = { name = mnt_co_spec_good_1 value = goods:beer } }
@@ -7278,18 +7364,6 @@ mnt_company_incorporate_from_province = {
 				else_if = { limit = { local_var:mnt_inc_top1_idx = 56 } set_variable = { name = mnt_co_spec_ivory value = 1 } set_variable = { name = mnt_co_spec_good_1 value = goods:ivory } }
 				else_if = { limit = { local_var:mnt_inc_top1_idx = 57 } set_variable = { name = mnt_co_spec_pearls value = 1 } set_variable = { name = mnt_co_spec_good_1 value = goods:pearls } }
 				else_if = { limit = { local_var:mnt_inc_top1_idx = 58 } set_variable = { name = mnt_co_spec_amber value = 1 } set_variable = { name = mnt_co_spec_good_1 value = goods:amber } }
-				else_if = { limit = { local_var:mnt_inc_top1_idx = 59 } set_variable = { name = mnt_co_spec_livestock value = 1 } set_variable = { name = mnt_co_spec_good_1 value = goods:livestock } }
-				else_if = { limit = { local_var:mnt_inc_top1_idx = 60 } set_variable = { name = mnt_co_spec_horses value = 1 } set_variable = { name = mnt_co_spec_good_1 value = goods:horses } }
-				else_if = { limit = { local_var:mnt_inc_top1_idx = 61 } set_variable = { name = mnt_co_spec_fiber_crops value = 1 } set_variable = { name = mnt_co_spec_good_1 value = goods:fiber_crops } }
-				else_if = { limit = { local_var:mnt_inc_top1_idx = 62 } set_variable = { name = mnt_co_spec_wool value = 1 } set_variable = { name = mnt_co_spec_good_1 value = goods:wool } }
-				else_if = { limit = { local_var:mnt_inc_top1_idx = 63 } set_variable = { name = mnt_co_spec_wheat value = 1 } set_variable = { name = mnt_co_spec_good_1 value = goods:wheat } }
-				else_if = { limit = { local_var:mnt_inc_top1_idx = 64 } set_variable = { name = mnt_co_spec_fruit value = 1 } set_variable = { name = mnt_co_spec_good_1 value = goods:fruit } }
-				else_if = { limit = { local_var:mnt_inc_top1_idx = 65 } set_variable = { name = mnt_co_spec_fish value = 1 } set_variable = { name = mnt_co_spec_good_1 value = goods:fish } }
-				else_if = { limit = { local_var:mnt_inc_top1_idx = 66 } set_variable = { name = mnt_co_spec_wild_game value = 1 } set_variable = { name = mnt_co_spec_good_1 value = goods:wild_game } }
-				else_if = { limit = { local_var:mnt_inc_top1_idx = 67 } set_variable = { name = mnt_co_spec_legumes value = 1 } set_variable = { name = mnt_co_spec_good_1 value = goods:legumes } }
-				else_if = { limit = { local_var:mnt_inc_top1_idx = 68 } set_variable = { name = mnt_co_spec_beeswax value = 1 } set_variable = { name = mnt_co_spec_good_1 value = goods:beeswax } }
-				else_if = { limit = { local_var:mnt_inc_top1_idx = 69 } set_variable = { name = mnt_co_spec_camels value = 1 } set_variable = { name = mnt_co_spec_good_1 value = goods:camels } }
-				else_if = { limit = { local_var:mnt_inc_top1_idx = 70 } set_variable = { name = mnt_co_spec_elephants value = 1 } set_variable = { name = mnt_co_spec_good_1 value = goods:elephants } }
 				if = {
 					limit = { local_var:mnt_inc_top2_idx > 0 }
 					set_variable = { name = mnt_co_spec_count value = 2 }
@@ -7351,28 +7425,17 @@ mnt_company_incorporate_from_province = {
 					else_if = { limit = { local_var:mnt_inc_top2_idx = 56 } set_variable = { name = mnt_co_spec_ivory value = 1 } set_variable = { name = mnt_co_spec_good_2 value = goods:ivory } }
 					else_if = { limit = { local_var:mnt_inc_top2_idx = 57 } set_variable = { name = mnt_co_spec_pearls value = 1 } set_variable = { name = mnt_co_spec_good_2 value = goods:pearls } }
 					else_if = { limit = { local_var:mnt_inc_top2_idx = 58 } set_variable = { name = mnt_co_spec_amber value = 1 } set_variable = { name = mnt_co_spec_good_2 value = goods:amber } }
-					else_if = { limit = { local_var:mnt_inc_top2_idx = 59 } set_variable = { name = mnt_co_spec_livestock value = 1 } set_variable = { name = mnt_co_spec_good_2 value = goods:livestock } }
-					else_if = { limit = { local_var:mnt_inc_top2_idx = 60 } set_variable = { name = mnt_co_spec_horses value = 1 } set_variable = { name = mnt_co_spec_good_2 value = goods:horses } }
-					else_if = { limit = { local_var:mnt_inc_top2_idx = 61 } set_variable = { name = mnt_co_spec_fiber_crops value = 1 } set_variable = { name = mnt_co_spec_good_2 value = goods:fiber_crops } }
-					else_if = { limit = { local_var:mnt_inc_top2_idx = 62 } set_variable = { name = mnt_co_spec_wool value = 1 } set_variable = { name = mnt_co_spec_good_2 value = goods:wool } }
-					else_if = { limit = { local_var:mnt_inc_top2_idx = 63 } set_variable = { name = mnt_co_spec_wheat value = 1 } set_variable = { name = mnt_co_spec_good_2 value = goods:wheat } }
-					else_if = { limit = { local_var:mnt_inc_top2_idx = 64 } set_variable = { name = mnt_co_spec_fruit value = 1 } set_variable = { name = mnt_co_spec_good_2 value = goods:fruit } }
-					else_if = { limit = { local_var:mnt_inc_top2_idx = 65 } set_variable = { name = mnt_co_spec_fish value = 1 } set_variable = { name = mnt_co_spec_good_2 value = goods:fish } }
-					else_if = { limit = { local_var:mnt_inc_top2_idx = 66 } set_variable = { name = mnt_co_spec_wild_game value = 1 } set_variable = { name = mnt_co_spec_good_2 value = goods:wild_game } }
-					else_if = { limit = { local_var:mnt_inc_top2_idx = 67 } set_variable = { name = mnt_co_spec_legumes value = 1 } set_variable = { name = mnt_co_spec_good_2 value = goods:legumes } }
-					else_if = { limit = { local_var:mnt_inc_top2_idx = 68 } set_variable = { name = mnt_co_spec_beeswax value = 1 } set_variable = { name = mnt_co_spec_good_2 value = goods:beeswax } }
-					else_if = { limit = { local_var:mnt_inc_top2_idx = 69 } set_variable = { name = mnt_co_spec_camels value = 1 } set_variable = { name = mnt_co_spec_good_2 value = goods:camels } }
-					else_if = { limit = { local_var:mnt_inc_top2_idx = 70 } set_variable = { name = mnt_co_spec_elephants value = 1 } set_variable = { name = mnt_co_spec_good_2 value = goods:elephants } }
 				}
+				mnt_assign_historical_company_name = yes
 			}
 
 			# Grant home Commercial Charter & founder opinion
 			scope:mnt_inc_host = {
 				if = {
 					limit = { NOT = { giving_scripted_relation = { type = relation_type:mnt_commercial_charter target = scope:mnt_new_intl_company } } }
-					set_local_variable = { name = mnt_cc_skip_offer_cb value = 1 }
+					scope:mnt_new_intl_company = { set_variable = { name = mnt_cc_skip_offer_cb value = 1 } }
 					create_relation = { first = this second = scope:mnt_new_intl_company type = relation_type:mnt_commercial_charter }
-					remove_local_variable = mnt_cc_skip_offer_cb
+					scope:mnt_new_intl_company = { remove_variable = mnt_cc_skip_offer_cb }
 				}
 				add_opinion = { target = scope:mnt_new_intl_company modifier = opinion_mnt_company_founded }
 			}
@@ -7482,18 +7545,6 @@ mnt_company_incorporate_from_province = {
 								building_type = building_type:RGO_building_ivory
 								building_type = building_type:RGO_building_pearls
 								building_type = building_type:RGO_building_amber
-								OR = { building_type = building_type:RGO_building_livestock building_type = building_type:mnt_livestock_enclosed_pasture building_type = building_type:mnt_livestock_selective_breeding }
-								OR = { building_type = building_type:RGO_building_horses building_type = building_type:mnt_horses_enclosed_pasture building_type = building_type:mnt_horses_selective_breeding }
-								building_type = building_type:RGO_building_fiber_crops
-								OR = { building_type = building_type:RGO_building_wool building_type = building_type:mnt_wool_enclosed_pasture building_type = building_type:mnt_wool_selective_breeding }
-								OR = { building_type = building_type:RGO_building_wheat building_type = building_type:mnt_wheat_field_drainage building_type = building_type:mnt_wheat_seed_drills }
-								OR = { building_type = building_type:RGO_building_fruit building_type = building_type:mnt_fruit_dwarf_stocks building_type = building_type:mnt_fruit_nursery_gardens }
-								OR = { building_type = building_type:RGO_building_fish building_type = building_type:mnt_fish_salting_at_sea building_type = building_type:mnt_fish_longlines }
-								OR = { building_type = building_type:RGO_building_wild_game building_type = building_type:mnt_wild_game_hunting_guns building_type = building_type:mnt_wild_game_steel_traps }
-								OR = { building_type = building_type:RGO_building_legumes building_type = building_type:mnt_legumes_convertible_husbandry building_type = building_type:mnt_legumes_clover_leys }
-								OR = { building_type = building_type:RGO_building_beeswax building_type = building_type:mnt_beeswax_bee_houses building_type = building_type:mnt_beeswax_box_hives }
-								OR = { building_type = building_type:RGO_building_camels building_type = building_type:mnt_camels_caravanserai_cisterns }
-								building_type = building_type:RGO_building_elephants
 							}
 						}
 						if = {
@@ -7519,29 +7570,65 @@ mnt_company_incorporate_from_province = {
 			# Step 6: Initialize stock market listing — owned by the host country's Burgher Estate!
 			scope:mnt_new_intl_company = {
 				set_variable = { name = mnt_co_fprod_levels_cached value = local_var:mnt_inc_taken_total }
+				set_variable = { name = mnt_stock_bldg_nav_dirty value = 1 }
 				mnt_stock_init_company = yes
 				set_variable = { name = mnt_stock_total_shares value = 100 }
 				if = {
 					limit = { mnt_stock_market_can_list_company = yes }
 					set_variable = { name = mnt_stock_is_listed value = 1 }
 					add_to_global_variable_list = { name = mnt_stock_new_listings target = this days = 360 }
-					set_variable = { name = mnt_stock_public_float value = 25 }
-					save_temporary_scope_as = mnt_stock_investor
-					set_local_variable = { name = mnt_stock_new_shares value = 15 }
-					mnt_stock_set_holding = yes
-					scope:mnt_inc_host = { save_temporary_scope_as = mnt_stock_investor }
-					set_local_variable = { name = mnt_stock_new_shares value = 60 }
-					mnt_stock_set_burgher_holding = yes
+					if = {
+						limit = {
+							has_local_variable = mnt_inc_crown_charter_stake
+							local_var:mnt_inc_crown_charter_stake = 1
+						}
+						# Royal Charter option: 20% Crown / 20% Public Float / 15% Company / 45% Burghers (100% conserved).
+						set_variable = { name = mnt_stock_public_float value = 20 }
+						save_temporary_scope_as = mnt_stock_investor
+						set_local_variable = { name = mnt_stock_new_shares value = 15 }
+						mnt_stock_set_holding = yes
+						scope:mnt_inc_host = { save_temporary_scope_as = mnt_stock_investor }
+						set_local_variable = { name = mnt_stock_new_shares value = 20 }
+						mnt_stock_set_holding = yes
+						set_local_variable = { name = mnt_stock_new_shares value = 45 }
+						mnt_stock_set_burgher_holding = yes
+					}
+					else = {
+						set_variable = { name = mnt_stock_public_float value = 25 }
+						save_temporary_scope_as = mnt_stock_investor
+						set_local_variable = { name = mnt_stock_new_shares value = 15 }
+						mnt_stock_set_holding = yes
+						scope:mnt_inc_host = { save_temporary_scope_as = mnt_stock_investor }
+						set_local_variable = { name = mnt_stock_new_shares value = 60 }
+						mnt_stock_set_burgher_holding = yes
+					}
 				}
 				else = {
 					set_variable = { name = mnt_stock_is_listed value = 0 }
 					set_variable = { name = mnt_stock_public_float value = 0 }
-					save_temporary_scope_as = mnt_stock_investor
-					set_local_variable = { name = mnt_stock_new_shares value = 20 }
-					mnt_stock_set_holding = yes
-					scope:mnt_inc_host = { save_temporary_scope_as = mnt_stock_investor }
-					set_local_variable = { name = mnt_stock_new_shares value = 80 }
-					mnt_stock_set_burgher_holding = yes
+					if = {
+						limit = {
+							has_local_variable = mnt_inc_crown_charter_stake
+							local_var:mnt_inc_crown_charter_stake = 1
+						}
+						# Royal Charter option (unlisted): 20% Crown / 20% Company / 60% Burghers (100% conserved).
+						save_temporary_scope_as = mnt_stock_investor
+						set_local_variable = { name = mnt_stock_new_shares value = 20 }
+						mnt_stock_set_holding = yes
+						scope:mnt_inc_host = { save_temporary_scope_as = mnt_stock_investor }
+						set_local_variable = { name = mnt_stock_new_shares value = 20 }
+						mnt_stock_set_holding = yes
+						set_local_variable = { name = mnt_stock_new_shares value = 60 }
+						mnt_stock_set_burgher_holding = yes
+					}
+					else = {
+						save_temporary_scope_as = mnt_stock_investor
+						set_local_variable = { name = mnt_stock_new_shares value = 20 }
+						mnt_stock_set_holding = yes
+						scope:mnt_inc_host = { save_temporary_scope_as = mnt_stock_investor }
+						set_local_variable = { name = mnt_stock_new_shares value = 80 }
+						mnt_stock_set_burgher_holding = yes
+					}
 				}
 				mnt_stock_refresh_shareholder_pcts = yes
 				mnt_stock_recalculate_company_valuation = yes
@@ -9050,6 +9137,31 @@ mnt_company_apply_opp_idx = {
 	else_if = { limit = { local_var:mnt_opp_apply_idx = 40 } set_variable = { name = mnt_co_spec_stone value = 1 } set_variable = { name = mnt_co_spec_good_$SLOT$ value = goods:stone } }
 	else_if = { limit = { local_var:mnt_opp_apply_idx = 41 } set_variable = { name = mnt_co_spec_marble value = 1 } set_variable = { name = mnt_co_spec_good_$SLOT$ value = goods:marble } }
 	else_if = { limit = { local_var:mnt_opp_apply_idx = 42 } set_variable = { name = mnt_co_spec_gems value = 1 } set_variable = { name = mnt_co_spec_good_$SLOT$ value = goods:gems } }
+	if = {
+		limit = {
+			has_variable = mnt_co_spec_good_1
+			OR = {
+				NOT = { has_variable = mnt_co_flag_good }
+				NOT = { var:mnt_co_flag_good ?= var:mnt_co_spec_good_1 }
+				AND = {
+					has_variable = mnt_co_spec_good_2
+					NOT = { var:mnt_co_spec_good_1 ?= var:mnt_co_spec_good_2 }
+					OR = {
+						NOT = { has_variable = mnt_co_flag_good_2 }
+						NOT = { var:mnt_co_flag_good_2 ?= var:mnt_co_spec_good_2 }
+					}
+				}
+				AND = {
+					has_variable = mnt_co_flag_good_2
+					OR = {
+						NOT = { has_variable = mnt_co_spec_good_2 }
+						var:mnt_co_spec_good_1 ?= var:mnt_co_spec_good_2
+					}
+				}
+			}
+		}
+		mnt_sync_company_good_identity = yes
+	}
 }
 
 # Yearly profit-smelling diversification for solvent wealthy companies with a free spec slot (good_3 or good_4).

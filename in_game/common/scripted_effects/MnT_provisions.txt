@@ -21,7 +21,7 @@ mnt_provisions_food_demand_month = {
 
 mnt_provisions_food_demand_market = {
 	mnt_provisions_sum_market_food = yes
-	mnt_provisions_set_food_demand = yes
+	mnt_provisions_apply_food_demand_market = yes
 }
 
 mnt_provisions_food_demand_from_total = {
@@ -38,9 +38,7 @@ mnt_provisions_food_demand_from_total = {
 	}
 	if = {
 		limit = { local_var:mnt_provisions_has_food_total = 1 }
-		# Food eaten and decayed this month, in provisions units
-		change_local_variable = { name = mnt_food divide = 10 }
-		mnt_provisions_set_food_demand = yes
+		mnt_provisions_apply_food_demand_market = yes
 	}
 }
 
@@ -54,7 +52,7 @@ mnt_provisions_sum_market_food = {
 		# The engine reports consumption as a negative number
 		change_local_variable = { name = mnt_food subtract = food_consumption }
 		# Decay on the province stockpile, counted only at the province capital and includes
-		# the country's decay rate plus the location's, reduced by the location's food preservation
+		# the country's decay rate plus the location's, reduced by the province's food preservation
 		if = {
 			limit = { is_province_capital = yes }
 			set_local_variable = { name = mnt_prov_food value = province.province_food }
@@ -68,12 +66,18 @@ mnt_provisions_sum_market_food = {
 
 mnt_provisions_add_capital_decay = {
 	# Location scope: a province capital, with local mnt_prov_food holding its province stockpile above 0.
+	set_local_variable = { name = mnt_prov_pres_sum value = 0 }
+	province = {
+		every_location_in_province = {
+			change_local_variable = { name = mnt_prov_pres_sum add = modifier:local_food_preservation_efficiency_modifier }
+		}
+	}
 	set_local_variable = {
-		name = mnt_food_pres_mult
+		name = mnt_food_pres_denom
 		value = {
-			value = 1
-			subtract = modifier:local_food_preservation_efficiency_modifier
+			value = local_var:mnt_prov_pres_sum
 			min = 0
+			add = 1
 		}
 	}
 	change_local_variable = {
@@ -82,36 +86,85 @@ mnt_provisions_add_capital_decay = {
 			value = owner.modifier:global_food_decay
 			add = modifier:local_food_decay
 			min = 0
-			multiply = local_var:mnt_food_pres_mult
+			divide = local_var:mnt_food_pres_denom
 			multiply = local_var:mnt_prov_food
 		}
 	}
 }
 
-mnt_provisions_set_food_demand = {
-	# Ping-pong between two identical temporary demand types so add_temporary_demand never collides with a demand
-	# removed on the same tick. The market's current type picks the next one.
+# Shared helper: converts accumulated local_var:mnt_food into provisions units and applies the ping-pong
+# temporary demand with a 0.5% relative deadband to avoid unnecessary engine demand churn.
+mnt_provisions_apply_food_demand_market = {
+	# Food eaten and decayed this month, in provisions units
+	change_local_variable = { name = mnt_food divide = 10 }
+
 	if = {
-		limit = { has_temporary_demand = demand:mnt_provisions_food_demand1 }
-		remove_temporary_demand = demand:mnt_provisions_food_demand1
+		limit = { local_var:mnt_food > 0 }
+		set_local_variable = { name = mnt_prov_need_update value = 1 }
 		if = {
-			limit = { local_var:mnt_food > 0 }
-			add_temporary_demand = {
-				type = demand:mnt_provisions_food_demand2
-				months = -1
-				scale = local_var:mnt_food
+			limit = {
+				OR = {
+					has_temporary_demand = demand:mnt_provisions_food_demand1
+					has_temporary_demand = demand:mnt_provisions_food_demand2
+				}
+				location = {
+					has_variable = mnt_provisions_food_demand_live
+					var:mnt_provisions_food_demand_live > 0
+				}
+			}
+			set_local_variable = { name = mnt_prov_live value = location.var:mnt_provisions_food_demand_live }
+			set_local_variable = {
+				name = mnt_prov_delta
+				value = { value = local_var:mnt_food subtract = local_var:mnt_prov_live }
+			}
+			if = {
+				limit = { local_var:mnt_prov_delta < 0 }
+				change_local_variable = { name = mnt_prov_delta multiply = -1 }
+			}
+			if = {
+				limit = {
+					local_var:mnt_prov_delta <= { value = local_var:mnt_prov_live multiply = 0.005 }
+				}
+				set_local_variable = { name = mnt_prov_need_update value = 0 }
+			}
+		}
+		if = {
+			limit = { local_var:mnt_prov_need_update = 1 }
+			# Ping-pong between two identical temporary demand types so add_temporary_demand never collides with a demand
+			# removed on the same tick. The market's current type picks the next one.
+			if = {
+				limit = { has_temporary_demand = demand:mnt_provisions_food_demand1 }
+				remove_temporary_demand = demand:mnt_provisions_food_demand1
+				add_temporary_demand = {
+					type = demand:mnt_provisions_food_demand2
+					months = -1
+					scale = local_var:mnt_food
+				}
+			}
+			else = {
+				remove_temporary_demand = demand:mnt_provisions_food_demand2
+				add_temporary_demand = {
+					type = demand:mnt_provisions_food_demand1
+					months = -1
+					scale = local_var:mnt_food
+				}
+			}
+			location = {
+				set_variable = { name = mnt_provisions_food_demand_live value = local_var:mnt_food }
 			}
 		}
 	}
-	else = {
-		remove_temporary_demand = demand:mnt_provisions_food_demand2
-		if = {
-			limit = { local_var:mnt_food > 0 }
-			add_temporary_demand = {
-				type = demand:mnt_provisions_food_demand1
-				months = -1
-				scale = local_var:mnt_food
+	else_if = {
+		limit = {
+			OR = {
+				has_temporary_demand = demand:mnt_provisions_food_demand1
+				has_temporary_demand = demand:mnt_provisions_food_demand2
 			}
+		}
+		remove_temporary_demand = demand:mnt_provisions_food_demand1
+		remove_temporary_demand = demand:mnt_provisions_food_demand2
+		location = {
+			set_variable = { name = mnt_provisions_food_demand_live value = 0 }
 		}
 	}
 }
@@ -348,6 +401,14 @@ mnt_food_update_province = {
 					is_starving = yes
 					province_food_percentage < 0.35
 				}
+				set_local_variable = { name = mnt_food_was_demoting value = 0 }
+				if = {
+					limit = {
+						has_variable = mnt_food_starvation_demotion
+						var:mnt_food_starvation_demotion > 0
+					}
+					set_local_variable = { name = mnt_food_was_demoting value = 1 }
+				}
 				if = {
 					limit = { NOT = { has_variable = mnt_food_starvation_demotion } }
 					set_variable = { name = mnt_food_starvation_demotion value = 0 }
@@ -359,6 +420,21 @@ mnt_food_update_province = {
 						multiply = 0.25
 						add = var:mnt_food_starvation_demotion
 						max = 1
+					}
+				}
+				if = {
+					limit = {
+						local_var:mnt_food_was_demoting = 0
+						var:mnt_food_starvation_demotion > 0
+						owner = {
+							is_ai = no
+							NOT = { has_variable = mnt_food_famine_alert_cd }
+						}
+					}
+					save_scope_as = mnt_food_famine_province
+					owner = {
+						set_variable = { name = mnt_food_famine_alert_cd value = yes days = 365 }
+						trigger_event_non_silently = { id = mnt_food.5 }
 					}
 				}
 			}
@@ -373,9 +449,11 @@ mnt_food_update_province = {
 		}
 	}
 
-	# A fed province with strong room to spare (>=10% surplus or >=90% stores) reopens a tenth of closed jobs
-	# and places each month; a fed province with a modest positive surplus reopens gradually (4%/month) instead
-	# of freezing jobs closed indefinitely.
+	# A fed province with strong room to spare (>=10% surplus or >=74% stores — just below EU5's
+	# FOOD_PROVINCE_LOCAL_RESERVE_RATIO = 0.75 cap for food-importing provinces) reopens 10% of closed jobs
+	# and places each month; a fed province with >=50% granaries (including import-fed urban provinces with
+	# local_surplus <= 0) reopens at 5%/month so cities never stay frozen in job-closure; a fed province with
+	# a modest positive surplus below 50% stores reopens gradually at 4%/month.
 	if = {
 		limit = {
 			has_variable = mnt_food_starvation_demotion
@@ -385,7 +463,7 @@ mnt_food_update_province = {
 			limit = {
 				OR = {
 					local_var:mnt_food_surplus_share >= 0.10
-					province_food_percentage >= 0.9
+					province_food_percentage >= 0.74
 					local_var:mnt_food_consumption <= 0
 				}
 			}
@@ -398,6 +476,16 @@ mnt_food_update_province = {
 			}
 		}
 		else_if = {
+			limit = { province_food_percentage >= 0.50 }
+			set_variable = {
+				name = mnt_food_starvation_demotion
+				value = {
+					value = var:mnt_food_starvation_demotion
+					multiply = 0.95
+				}
+			}
+		}
+		else_if = {
 			limit = { local_var:mnt_food_surplus_share > 0 }
 			set_variable = {
 				name = mnt_food_starvation_demotion
@@ -406,6 +494,9 @@ mnt_food_update_province = {
 					multiply = 0.96
 				}
 			}
+		}
+		else = {
+			change_variable = { name = mnt_food_starvation_demotion multiply = 0.97 }
 		}
 		if = {
 			limit = { var:mnt_food_starvation_demotion < 0.005 }

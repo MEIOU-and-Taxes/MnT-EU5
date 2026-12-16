@@ -1,0 +1,808 @@
+﻿# MEIOU & Taxes - Shared Benders Inner Projection V_j(P_j) & Local Administration/Policing AI
+# Used jointly by MnT_governor_ai.txt (2-hop every_neighbor_location + Benders V_j(P_j) solver)
+# and MnT_policing_ai_tick (exact per-location policing placement, upgrade & redundancy pruning).
+#
+# All triggers & iterators are strictly verified EU5 Clausewitz primitives.
+
+mnt_admin_ai_init_params = {
+	# Country scope. Lazily precomputes country-specific inflation, Crown power, effective Crown tax yield r_eff,
+	# global max control (overall + rural), and exact Crown monthly operating + 20-year amortized build costs
+	# for P1/P2/P3. Guarded by mnt_adm_params_init so Governor AI + Policing AI share one computation per yearly pulse.
+	if = {
+		limit = {
+			OR = {
+				NOT = { has_local_variable = mnt_adm_params_init }
+				local_var:mnt_adm_params_init = 0
+			}
+		}
+		set_local_variable = { name = mnt_adm_params_init value = 1 }
+		set_local_variable = { name = mnt_adm_infl value = mnt_epbm_inflation_factor }
+		set_local_variable = {
+			name = mnt_adm_cp
+			value = { value = "estate_power(estate_type:crown_estate)" min = 0.15 max = 0.85 }
+		}
+		set_local_variable = {
+			name = mnt_adm_upkeep_mult
+			value = { value = mnt_admin_effective_upkeep_mult min = 0.10 }
+		}
+		# Empirical Crown revenue per unit controlled location_potential_tax_base: ~0.42 + 0.36 * crown_power
+		set_local_variable = {
+			name = mnt_adm_r_eff
+			value = { value = local_var:mnt_adm_cp multiply = 0.36 add = 0.42 }
+		}
+		set_local_variable = { name = mnt_adm_global_mc value = modifier:global_max_control }
+		set_local_variable = { name = mnt_adm_global_rural_mc value = modifier:global_max_rural_control }
+		set_local_variable = { name = mnt_adm_global_urban_mc value = modifier:global_max_urban_control }
+
+		# True M&T Crown monthly operating cost = (100%-Crown salary * inflation) + (effective_upkeep_mult * M&T goods cost),
+		# where mnt_admin_effective_upkeep_mult captures EPBM crown share, inflation (epbm_inflation.txt), and upkeep efficiency.
+		# M&T halved produced-good base prices (paper=1.0, weaponry/books/firearms/cloth/leather=1.5, fine_cloth=3.0),
+		# so typical market goods costs are ~0.40 / 1.55 / 4.50.
+		set_local_variable = { name = mnt_adm_tmp value = { value = 0.30 multiply = local_var:mnt_adm_infl } }
+		set_local_variable = {
+			name = mnt_pol_op_1
+			value = { value = local_var:mnt_adm_upkeep_mult multiply = 0.40 add = local_var:mnt_adm_tmp }
+		}
+		set_local_variable = { name = mnt_adm_tmp value = { value = 1.75 multiply = local_var:mnt_adm_infl } }
+		set_local_variable = {
+			name = mnt_pol_op_2
+			value = { value = local_var:mnt_adm_upkeep_mult multiply = 1.55 add = local_var:mnt_adm_tmp }
+		}
+		set_local_variable = { name = mnt_adm_tmp value = { value = 5.50 multiply = local_var:mnt_adm_infl } }
+		set_local_variable = {
+			name = mnt_pol_op_3
+			value = { value = local_var:mnt_adm_upkeep_mult multiply = 4.50 add = local_var:mnt_adm_tmp }
+		}
+
+		# Upfront build prices, cash reserves, & 20-year (240mo) amortization
+		set_local_variable = { name = mnt_pol_can_1 value = 0 }
+		set_local_variable = { name = mnt_pol_can_2 value = 0 }
+		set_local_variable = { name = mnt_pol_can_3 value = 0 }
+		set_local_variable = { name = mnt_pol_bprice_1 value = 60 }
+		set_local_variable = { name = mnt_pol_bprice_2 value = 220 }
+		set_local_variable = { name = mnt_pol_bprice_3 value = 800 }
+		set_local_variable = { name = mnt_pol_amort_1 value = { value = 60 multiply = local_var:mnt_adm_infl divide = 240 } }
+		set_local_variable = { name = mnt_pol_amort_2 value = { value = 220 multiply = local_var:mnt_adm_infl divide = 240 } }
+		set_local_variable = { name = mnt_pol_amort_3 value = { value = 800 multiply = local_var:mnt_adm_infl divide = 240 } }
+
+		if = {
+			limit = { can_build_building = building_type:early_council_hall }
+			set_local_variable = { name = mnt_pol_can_1 value = 1 }
+			building_type:early_council_hall = { set_local_variable = { name = mnt_pol_bprice_1 value = building_base_cost_in_gold } }
+			set_local_variable = { name = mnt_pol_amort_1 value = { value = local_var:mnt_pol_bprice_1 multiply = local_var:mnt_adm_infl divide = 240 } }
+		}
+		if = {
+			limit = { can_build_building = building_type:council_hall }
+			set_local_variable = { name = mnt_pol_can_2 value = 1 }
+			building_type:council_hall = { set_local_variable = { name = mnt_pol_bprice_2 value = building_base_cost_in_gold } }
+			set_local_variable = { name = mnt_pol_amort_2 value = { value = local_var:mnt_pol_bprice_2 multiply = local_var:mnt_adm_infl divide = 240 } }
+		}
+		if = {
+			limit = { can_build_building = building_type:modern_council_hall }
+			set_local_variable = { name = mnt_pol_can_3 value = 1 }
+			building_type:modern_council_hall = { set_local_variable = { name = mnt_pol_bprice_3 value = building_base_cost_in_gold } }
+			set_local_variable = { name = mnt_pol_amort_3 value = { value = local_var:mnt_pol_bprice_3 multiply = local_var:mnt_adm_infl divide = 240 } }
+		}
+
+		set_local_variable = { name = mnt_pol_res_1 value = { value = local_var:mnt_pol_bprice_1 multiply = local_var:mnt_adm_infl multiply = 1.20 add = 40 min = 80 } }
+		set_local_variable = { name = mnt_pol_res_2 value = { value = local_var:mnt_pol_bprice_2 multiply = local_var:mnt_adm_infl multiply = 1.20 add = 100 min = 260 } }
+		set_local_variable = { name = mnt_pol_res_3 value = { value = local_var:mnt_pol_bprice_3 multiply = local_var:mnt_adm_infl multiply = 1.20 add = 200 min = 650 } }
+
+		# Full planning costs (operating + 20y amortized build cost) for Benders V_j(P)
+		set_local_variable = { name = mnt_pol_plan_1 value = { value = local_var:mnt_pol_op_1 add = local_var:mnt_pol_amort_1 } }
+		set_local_variable = { name = mnt_pol_plan_2 value = { value = local_var:mnt_pol_op_2 add = local_var:mnt_pol_amort_2 } }
+		set_local_variable = { name = mnt_pol_plan_3 value = { value = local_var:mnt_pol_op_3 add = local_var:mnt_pol_amort_3 } }
+		set_local_variable = { name = mnt_pol_cent_hurdle value = 0 }
+	}
+}
+
+mnt_admin_prep_loc_base = {
+	# Location scope. Extracts non-proximity, non-policing base max_control, current policing tier,
+	# urban flag, literacy, and location_potential_tax_base.
+	# IMPORTANT: in M&T (MnT_location.txt), proximity_to_capital contributes 0.0060 * proximity into
+	# modifier:local_max_control, so we subtract 0.0060 * proximity to avoid double-counting proximity,
+	# and add rural max_control modifiers on rural settlements.
+	set_local_variable = { name = mnt_vj_w value = location_potential_tax_base }
+	set_local_variable = { name = mnt_vj_lit value = average_location_literacy }
+	set_local_variable = { name = mnt_vj_is_urban value = 0 }
+	if = {
+		limit = { NOT = { location_rank ?= location_rank:rural_settlement } }
+		set_local_variable = { name = mnt_vj_is_urban value = 1 }
+	}
+	set_local_variable = { name = mnt_vj_cur_p value = 0 }
+	set_local_variable = { name = mnt_vj_cur_dc value = 0 }
+	set_local_variable = { name = mnt_vj_cur_op value = 0 }
+	if = {
+		limit = { has_building_with_at_least_one_level = modern_council_hall }
+		set_local_variable = { name = mnt_vj_cur_p value = 3 }
+		set_local_variable = { name = mnt_vj_cur_dc value = 0.28 }
+		set_local_variable = { name = mnt_vj_cur_op value = local_var:mnt_pol_op_3 }
+	}
+	else_if = {
+		limit = { has_building_with_at_least_one_level = council_hall }
+		set_local_variable = { name = mnt_vj_cur_p value = 2 }
+		set_local_variable = { name = mnt_vj_cur_dc value = 0.18 }
+		set_local_variable = { name = mnt_vj_cur_op value = local_var:mnt_pol_op_2 }
+	}
+	else_if = {
+		limit = { has_building_with_at_least_one_level = early_council_hall }
+		set_local_variable = { name = mnt_vj_cur_p value = 1 }
+		set_local_variable = { name = mnt_vj_cur_dc value = 0.10 }
+		set_local_variable = { name = mnt_vj_cur_op value = local_var:mnt_pol_op_1 }
+	}
+
+	set_local_variable = { name = mnt_vj_prox_mc value = { value = proximity multiply = 0.0060 } }
+	set_local_variable = {
+		name = mnt_vj_base_c
+		value = {
+			value = modifier:local_max_control
+			add = local_var:mnt_adm_global_mc
+			subtract = local_var:mnt_vj_prox_mc
+			subtract = local_var:mnt_vj_cur_dc
+		}
+	}
+	if = {
+		limit = { local_var:mnt_vj_is_urban = 0 }
+		change_local_variable = { name = mnt_vj_base_c add = modifier:local_max_rural_control }
+		change_local_variable = { name = mnt_vj_base_c add = local_var:mnt_adm_global_rural_mc }
+	}
+	else = {
+		change_local_variable = { name = mnt_vj_base_c add = modifier:local_max_urban_control }
+		change_local_variable = { name = mnt_vj_base_c add = local_var:mnt_adm_global_urban_mc }
+	}
+}
+
+mnt_admin_eval_vj = {
+	# Exact 4-state Benders inner maximization V_j(P) over p in {0, 1, 2, 3}.
+	# Expects: mnt_vj_prox (0..100), mnt_vj_base_c, mnt_vj_w, mnt_vj_is_urban, mnt_vj_lit, mnt_vj_cur_p,
+	#          mnt_vj_use_amort (1 = planning costs w/ 20y payback for non-current tiers, 0 = operating only).
+	# Sunk-cost exactness: when mnt_vj_use_amort = 1 and k == mnt_vj_cur_p, charges op_k (not plan_k)
+	# so governors never claim phantom build-cost savings on already-constructed policing seats.
+	# Outputs: mnt_vj_out (best net monthly Crown surplus).
+	set_local_variable = {
+		name = mnt_vj_c0
+		value = { value = local_var:mnt_vj_prox multiply = 0.0060 add = local_var:mnt_vj_base_c min = 0 max = 1 }
+	}
+	set_local_variable = {
+		name = mnt_vj_out
+		value = { value = local_var:mnt_vj_c0 multiply = local_var:mnt_adm_r_eff multiply = local_var:mnt_vj_w }
+	}
+
+	# Fast short-circuit: if control is already capped at 100% or tax_base < 7 (where P1 can never pay operating cost), skip tiers.
+	if = {
+		limit = {
+			local_var:mnt_vj_c0 < 0.999
+			local_var:mnt_vj_w >= 7.0
+		}
+		# P1 (+0.10, rural + urban)
+		if = {
+			limit = {
+				OR = {
+					local_var:mnt_pol_can_1 = 1
+					local_var:mnt_vj_cur_p = 1
+				}
+			}
+			set_local_variable = {
+				name = mnt_vj_ct
+				value = { value = local_var:mnt_vj_prox multiply = 0.0060 add = local_var:mnt_vj_base_c add = 0.10 min = 0 max = 1 }
+			}
+			if = {
+				limit = {
+					local_var:mnt_vj_use_amort = 1
+					NOT = { local_var:mnt_vj_cur_p = 1 }
+				}
+				set_local_variable = { name = mnt_vj_cost value = local_var:mnt_pol_plan_1 }
+			}
+			else = {
+				set_local_variable = { name = mnt_vj_cost value = local_var:mnt_pol_op_1 }
+			}
+			set_local_variable = {
+				name = mnt_vj_val
+				value = { value = local_var:mnt_vj_ct multiply = local_var:mnt_adm_r_eff multiply = local_var:mnt_vj_w subtract = local_var:mnt_vj_cost }
+			}
+			if = {
+				limit = { local_var:mnt_vj_val > local_var:mnt_vj_out }
+				set_local_variable = { name = mnt_vj_out value = local_var:mnt_vj_val }
+			}
+		}
+
+		# P2 (+0.18, urban + literacy >= 10, or already built)
+		if = {
+			limit = {
+				OR = {
+					local_var:mnt_vj_cur_p = 2
+					AND = {
+						local_var:mnt_pol_can_2 = 1
+						local_var:mnt_vj_is_urban = 1
+						local_var:mnt_vj_lit >= 10
+					}
+				}
+			}
+			set_local_variable = {
+				name = mnt_vj_ct
+				value = { value = local_var:mnt_vj_prox multiply = 0.0060 add = local_var:mnt_vj_base_c add = 0.18 min = 0 max = 1 }
+			}
+			if = {
+				limit = {
+					local_var:mnt_vj_use_amort = 1
+					NOT = { local_var:mnt_vj_cur_p = 2 }
+				}
+				set_local_variable = { name = mnt_vj_cost value = local_var:mnt_pol_plan_2 }
+			}
+			else = {
+				set_local_variable = { name = mnt_vj_cost value = local_var:mnt_pol_op_2 }
+			}
+			set_local_variable = {
+				name = mnt_vj_val
+				value = { value = local_var:mnt_vj_ct multiply = local_var:mnt_adm_r_eff multiply = local_var:mnt_vj_w subtract = local_var:mnt_vj_cost }
+			}
+			if = {
+				limit = { local_var:mnt_vj_val > local_var:mnt_vj_out }
+				set_local_variable = { name = mnt_vj_out value = local_var:mnt_vj_val }
+			}
+		}
+
+		# P3 (+0.28, urban + literacy >= 20, or already built)
+		if = {
+			limit = {
+				OR = {
+					local_var:mnt_vj_cur_p = 3
+					AND = {
+						local_var:mnt_pol_can_3 = 1
+						local_var:mnt_vj_is_urban = 1
+						local_var:mnt_vj_lit >= 20
+					}
+				}
+			}
+			set_local_variable = {
+				name = mnt_vj_ct
+				value = { value = local_var:mnt_vj_prox multiply = 0.0060 add = local_var:mnt_vj_base_c add = 0.28 min = 0 max = 1 }
+			}
+			if = {
+				limit = {
+					local_var:mnt_vj_use_amort = 1
+					NOT = { local_var:mnt_vj_cur_p = 3 }
+				}
+				set_local_variable = { name = mnt_vj_cost value = local_var:mnt_pol_plan_3 }
+			}
+			else = {
+				set_local_variable = { name = mnt_vj_cost value = local_var:mnt_pol_op_3 }
+			}
+			set_local_variable = {
+				name = mnt_vj_val
+				value = { value = local_var:mnt_vj_ct multiply = local_var:mnt_adm_r_eff multiply = local_var:mnt_vj_w subtract = local_var:mnt_vj_cost }
+			}
+			if = {
+				limit = { local_var:mnt_vj_val > local_var:mnt_vj_out }
+				set_local_variable = { name = mnt_vj_out value = local_var:mnt_vj_val }
+			}
+		}
+	}
+}
+
+mnt_admin_edge_cost_from_u = {
+	# Location scope (target neighbor v). Computes 1-hop terrain/road/river proximity cost from scope:mnt_gov_u.
+	# Uses exact pairwise has_road_to = scope:mnt_gov_u, with non-stacking road/river discount.
+	# Expects: local_var:mnt_gov_u_topo (11.5/18/21/30), local_var:mnt_gov_u_river (0/1).
+	# Outputs: local_var:mnt_gov_edge, local_var:mnt_gov_v_topo.
+	set_local_variable = { name = mnt_gov_v_topo value = 11.5 }
+	if = {
+		limit = { topography = mountains }
+		set_local_variable = { name = mnt_gov_v_topo value = 30.0 }
+	}
+	else_if = {
+		limit = { topography = wetlands }
+		set_local_variable = { name = mnt_gov_v_topo value = 21.0 }
+	}
+	else_if = {
+		limit = {
+			OR = {
+				topography = hills
+				topography = plateau
+			}
+		}
+		set_local_variable = { name = mnt_gov_v_topo value = 18.0 }
+	}
+
+	set_local_variable = {
+		name = mnt_gov_step_scale
+		value = { value = "distance_to(scope:mnt_gov_u)" divide = 46.0 min = 0.55 }
+	}
+	set_local_variable = {
+		name = mnt_gov_edge
+		value = {
+			value = local_var:mnt_gov_u_topo
+			add = local_var:mnt_gov_v_topo
+			multiply = 0.5
+			multiply = local_var:mnt_gov_step_scale
+		}
+	}
+	if = {
+		limit = { has_road_to = scope:mnt_gov_u }
+		change_local_variable = { name = mnt_gov_edge multiply = 0.68 }
+	}
+	else_if = {
+		limit = {
+			local_var:mnt_gov_u_river = 1
+			has_river = yes
+		}
+		change_local_variable = { name = mnt_gov_edge multiply = 0.80 }
+	}
+	if = {
+		limit = { local_var:mnt_gov_edge < 5.0 }
+		set_local_variable = { name = mnt_gov_edge value = 5.0 }
+	}
+}
+
+mnt_policing_ai_score_loc = {
+	# Location scope. Evaluates every affordable upgrade tier k > cur_p independently (so if T3/T2 fails
+	# reserve/balance/centralization hurdle, it gracefully falls back to the highest-ROI affordable lower tier).
+	if = {
+		limit = {
+			controller ?= scope:mnt_pol_country
+			location_potential_tax_base >= 8.0
+			num_civil_constructions < mnt_wealth_estate_max_location_construction_queue
+			NOT = {
+				any_buildings_in_location = {
+					building_levels_under_construction >= 1
+					OR = {
+						building_type = building_type:early_council_hall
+						building_type = building_type:council_hall
+						building_type = building_type:modern_council_hall
+					}
+				}
+			}
+		}
+		mnt_admin_prep_loc_base = yes
+		if = {
+			limit = { local_var:mnt_vj_cur_p < 3 }
+			set_local_variable = {
+				name = mnt_pol_cur_c
+				value = { value = proximity multiply = 0.0060 add = local_var:mnt_vj_base_c add = local_var:mnt_vj_cur_dc min = 0 max = 1 }
+			}
+			if = {
+				limit = { local_var:mnt_pol_cur_c < 0.999 }
+				set_local_variable = {
+					name = mnt_pol_cur_val
+					value = { value = local_var:mnt_pol_cur_c multiply = local_var:mnt_adm_r_eff multiply = local_var:mnt_vj_w subtract = local_var:mnt_vj_cur_op }
+				}
+				set_local_variable = { name = mnt_pol_loc_best_roi value = 0.15 }
+				set_local_variable = { name = mnt_pol_loc_best_tier value = 0 }
+				set_local_variable = { name = mnt_pol_loc_best_dop value = 0 }
+
+				# Candidate P1 (+0.10, rural + urban, no centralization hurdle)
+				if = {
+					limit = {
+						local_var:mnt_vj_cur_p = 0
+						local_var:mnt_pol_can_1 = 1
+						local_var:mnt_pol_gold >= local_var:mnt_pol_res_1
+						local_var:mnt_pol_bal >= { value = local_var:mnt_pol_op_1 multiply = 1.35 add = 0.5 }
+					}
+					set_local_variable = {
+						name = mnt_pol_ct
+						value = { value = proximity multiply = 0.0060 add = local_var:mnt_vj_base_c add = 0.10 min = 0 max = 1 }
+					}
+					set_local_variable = {
+						name = mnt_pol_roi
+						value = {
+							value = local_var:mnt_pol_ct
+							multiply = local_var:mnt_adm_r_eff
+							multiply = local_var:mnt_vj_w
+							subtract = local_var:mnt_pol_plan_1
+							subtract = local_var:mnt_pol_cur_val
+						}
+					}
+					if = {
+						limit = { local_var:mnt_pol_roi > local_var:mnt_pol_loc_best_roi }
+						set_local_variable = { name = mnt_pol_loc_best_roi value = local_var:mnt_pol_roi }
+						set_local_variable = { name = mnt_pol_loc_best_tier value = 1 }
+						set_local_variable = { name = mnt_pol_loc_best_dop value = local_var:mnt_pol_op_1 }
+					}
+				}
+
+				# Candidate P2 (+0.18, urban + literacy >= 10, Crown-empowering -> applies centralization hurdle)
+				if = {
+					limit = {
+						local_var:mnt_vj_cur_p < 2
+						local_var:mnt_pol_can_2 = 1
+						local_var:mnt_vj_is_urban = 1
+						local_var:mnt_vj_lit >= 10
+						local_var:mnt_pol_gold >= local_var:mnt_pol_res_2
+						market ?= {
+							OR = {
+								is_traded_in_market = goods:goods_gold
+								"stockpile_in_market(goods:goods_gold)" > 0
+							}
+						}
+					}
+					set_local_variable = { name = mnt_pol_dop value = { value = local_var:mnt_pol_op_2 subtract = local_var:mnt_vj_cur_op min = 0.1 } }
+					if = {
+						limit = { local_var:mnt_pol_bal >= { value = local_var:mnt_pol_dop multiply = 1.35 add = 1.0 } }
+						set_local_variable = {
+							name = mnt_pol_ct
+							value = { value = proximity multiply = 0.0060 add = local_var:mnt_vj_base_c add = 0.18 min = 0 max = 1 }
+						}
+						set_local_variable = {
+							name = mnt_pol_roi
+							value = {
+								value = local_var:mnt_pol_ct
+								multiply = local_var:mnt_adm_r_eff
+								multiply = local_var:mnt_vj_w
+								subtract = local_var:mnt_pol_plan_2
+								subtract = local_var:mnt_pol_cur_val
+								subtract = local_var:mnt_pol_cent_hurdle
+							}
+						}
+						if = {
+							limit = { local_var:mnt_pol_roi > local_var:mnt_pol_loc_best_roi }
+							set_local_variable = { name = mnt_pol_loc_best_roi value = local_var:mnt_pol_roi }
+							set_local_variable = { name = mnt_pol_loc_best_tier value = 2 }
+							set_local_variable = { name = mnt_pol_loc_best_dop value = local_var:mnt_pol_dop }
+						}
+					}
+				}
+
+				# Candidate P3 (+0.28, urban + literacy >= 20, Crown-empowering -> applies centralization hurdle)
+				if = {
+					limit = {
+						local_var:mnt_pol_can_3 = 1
+						local_var:mnt_vj_is_urban = 1
+						local_var:mnt_vj_lit >= 20
+						local_var:mnt_pol_gold >= local_var:mnt_pol_res_3
+						market ?= {
+							OR = {
+								is_traded_in_market = goods:goods_gold
+								"stockpile_in_market(goods:goods_gold)" > 0
+							}
+						}
+					}
+					set_local_variable = { name = mnt_pol_dop value = { value = local_var:mnt_pol_op_3 subtract = local_var:mnt_vj_cur_op min = 0.1 } }
+					if = {
+						limit = { local_var:mnt_pol_bal >= { value = local_var:mnt_pol_dop multiply = 1.35 add = 1.5 } }
+						set_local_variable = {
+							name = mnt_pol_ct
+							value = { value = proximity multiply = 0.0060 add = local_var:mnt_vj_base_c add = 0.28 min = 0 max = 1 }
+						}
+						set_local_variable = {
+							name = mnt_pol_roi
+							value = {
+								value = local_var:mnt_pol_ct
+								multiply = local_var:mnt_adm_r_eff
+								multiply = local_var:mnt_vj_w
+								subtract = local_var:mnt_pol_plan_3
+								subtract = local_var:mnt_pol_cur_val
+								subtract = local_var:mnt_pol_cent_hurdle
+							}
+						}
+						if = {
+							limit = { local_var:mnt_pol_roi > local_var:mnt_pol_loc_best_roi }
+							set_local_variable = { name = mnt_pol_loc_best_roi value = local_var:mnt_pol_roi }
+							set_local_variable = { name = mnt_pol_loc_best_tier value = 3 }
+							set_local_variable = { name = mnt_pol_loc_best_dop value = local_var:mnt_pol_dop }
+						}
+					}
+				}
+
+				# Update global Top-2 best policing upgrades for this tick
+				if = {
+					limit = { local_var:mnt_pol_loc_best_tier > 0 }
+					if = {
+						limit = { local_var:mnt_pol_loc_best_roi > local_var:mnt_pol_best1_roi }
+						if = {
+							limit = { local_var:mnt_pol_best1_tier > 0 }
+							set_local_variable = { name = mnt_pol_best2_roi value = local_var:mnt_pol_best1_roi }
+							set_local_variable = { name = mnt_pol_best2_tier value = local_var:mnt_pol_best1_tier }
+							set_local_variable = { name = mnt_pol_best2_dop value = local_var:mnt_pol_best1_dop }
+							scope:mnt_pol_best1_loc = { save_temporary_scope_as = mnt_pol_best2_loc }
+						}
+						set_local_variable = { name = mnt_pol_best1_roi value = local_var:mnt_pol_loc_best_roi }
+						set_local_variable = { name = mnt_pol_best1_tier value = local_var:mnt_pol_loc_best_tier }
+						set_local_variable = { name = mnt_pol_best1_dop value = local_var:mnt_pol_loc_best_dop }
+						save_temporary_scope_as = mnt_pol_best1_loc
+					}
+					else_if = {
+						limit = { local_var:mnt_pol_loc_best_roi > local_var:mnt_pol_best2_roi }
+						set_local_variable = { name = mnt_pol_best2_roi value = local_var:mnt_pol_loc_best_roi }
+						set_local_variable = { name = mnt_pol_best2_tier value = local_var:mnt_pol_loc_best_tier }
+						set_local_variable = { name = mnt_pol_best2_dop value = local_var:mnt_pol_loc_best_dop }
+						save_temporary_scope_as = mnt_pol_best2_loc
+					}
+				}
+			}
+		}
+	}
+}
+
+mnt_policing_ai_build_loc = {
+	# Location scope. Builds local_var:mnt_pol_build_tier (1/2/3) while mnt_pol_ai_authorizing is active.
+	if = {
+		limit = {
+			local_var:mnt_pol_build_tier = 1
+			can_build_building = building_type:early_council_hall
+		}
+		construct_building = {
+			building_type = building_type:early_council_hall
+			owner = scope:mnt_pol_country
+			payer = scope:mnt_pol_country
+		}
+	}
+	else_if = {
+		limit = {
+			local_var:mnt_pol_build_tier = 2
+			can_build_building = building_type:council_hall
+		}
+		construct_building = {
+			building_type = building_type:council_hall
+			owner = scope:mnt_pol_country
+			payer = scope:mnt_pol_country
+		}
+	}
+	else_if = {
+		limit = {
+			local_var:mnt_pol_build_tier = 3
+			can_build_building = building_type:modern_council_hall
+		}
+		construct_building = {
+			building_type = building_type:modern_council_hall
+			owner = scope:mnt_pol_country
+			payer = scope:mnt_pol_country
+		}
+	}
+}
+
+mnt_policing_ai_tick = {
+	# Country scope, AI only, non-building country, peacetime, non-bankrupt.
+	save_temporary_scope_as = mnt_pol_country
+	save_temporary_scope_as = actor
+
+	# Phase 1: Redundancy & Fiscal-Distress Pruning (always responsive, zero cooldown).
+	# Removes policing seats ONLY when strictly dominated by p=0 OR by an affordable rebuildable lower tier
+	# (charging full 20y rebuild amortization + hysteresis). Never demolishes profitable T2/T3 on transient
+	# literacy dips or temporary looting/devastation while Crown finances are healthy.
+	set_local_variable = { name = mnt_pol_pruned value = 0 }
+	if = {
+		limit = {
+			OR = {
+				total_effective_building_levels:early_council_hall > 0
+				total_effective_building_levels:council_hall > 0
+				total_effective_building_levels:modern_council_hall > 0
+			}
+		}
+		mnt_admin_ai_init_params = yes
+		set_local_variable = { name = mnt_pol_gold value = gold }
+		set_local_variable = { name = mnt_pol_distressed value = 0 }
+		if = {
+			limit = { monthly_balance < -2 }
+			set_local_variable = { name = mnt_pol_distressed value = 1 }
+		}
+
+		every_owned_location = {
+			limit = {
+				controller ?= scope:mnt_pol_country
+				OR = {
+					has_building_with_at_least_one_level = modern_council_hall
+					has_building_with_at_least_one_level = council_hall
+					has_building_with_at_least_one_level = early_council_hall
+				}
+				OR = {
+					local_var:mnt_pol_distressed = 1
+					AND = {
+						is_looted = no
+						prosperity >= -0.25
+					}
+				}
+				NOT = {
+					any_buildings_in_location = {
+						building_levels_under_construction >= 1
+						OR = {
+							building_type = building_type:early_council_hall
+							building_type = building_type:council_hall
+							building_type = building_type:modern_council_hall
+						}
+					}
+				}
+			}
+			if = {
+				limit = {
+					local_var:mnt_pol_pruned < 2
+				}
+				mnt_admin_prep_loc_base = yes
+				set_local_variable = {
+					name = mnt_pol_c0
+					value = { value = proximity multiply = 0.0060 add = local_var:mnt_vj_base_c min = 0 max = 1 }
+				}
+				set_local_variable = {
+					name = mnt_pol_cur_c
+					value = { value = proximity multiply = 0.0060 add = local_var:mnt_vj_base_c add = local_var:mnt_vj_cur_dc min = 0 max = 1 }
+				}
+				set_local_variable = {
+					name = mnt_pol_cur_val
+					value = { value = local_var:mnt_pol_cur_c multiply = local_var:mnt_adm_r_eff multiply = local_var:mnt_vj_w subtract = local_var:mnt_vj_cur_op }
+				}
+				# Baseline alternative: demolish to p = 0
+				set_local_variable = {
+					name = mnt_pol_best_down
+					value = { value = local_var:mnt_pol_c0 multiply = local_var:mnt_adm_r_eff multiply = local_var:mnt_vj_w }
+				}
+				# Alternative: demolish & rebuild an affordable lower tier (charges full 20y plan_k)
+				if = {
+					limit = {
+						local_var:mnt_vj_cur_p >= 2
+						local_var:mnt_pol_can_1 = 1
+						local_var:mnt_pol_gold >= local_var:mnt_pol_res_1
+					}
+					set_local_variable = {
+						name = mnt_pol_ct
+						value = { value = proximity multiply = 0.0060 add = local_var:mnt_vj_base_c add = 0.10 min = 0 max = 1 }
+					}
+					set_local_variable = {
+						name = mnt_pol_alt
+						value = { value = local_var:mnt_pol_ct multiply = local_var:mnt_adm_r_eff multiply = local_var:mnt_vj_w subtract = local_var:mnt_pol_plan_1 }
+					}
+					if = {
+						limit = { local_var:mnt_pol_alt > local_var:mnt_pol_best_down }
+						set_local_variable = { name = mnt_pol_best_down value = local_var:mnt_pol_alt }
+					}
+				}
+				if = {
+					limit = {
+						local_var:mnt_vj_cur_p = 3
+						local_var:mnt_pol_can_2 = 1
+						local_var:mnt_vj_is_urban = 1
+						local_var:mnt_vj_lit >= 10
+						local_var:mnt_pol_gold >= local_var:mnt_pol_res_2
+						market ?= {
+							OR = {
+								is_traded_in_market = goods:goods_gold
+								"stockpile_in_market(goods:goods_gold)" > 0
+							}
+						}
+					}
+					set_local_variable = {
+						name = mnt_pol_ct
+						value = { value = proximity multiply = 0.0060 add = local_var:mnt_vj_base_c add = 0.18 min = 0 max = 1 }
+					}
+					set_local_variable = {
+						name = mnt_pol_alt
+						value = { value = local_var:mnt_pol_ct multiply = local_var:mnt_adm_r_eff multiply = local_var:mnt_vj_w subtract = local_var:mnt_pol_plan_2 }
+					}
+					if = {
+						limit = { local_var:mnt_pol_alt > local_var:mnt_pol_best_down }
+						set_local_variable = { name = mnt_pol_best_down value = local_var:mnt_pol_alt }
+					}
+				}
+
+				set_local_variable = { name = mnt_pol_prune_hyst value = 0.25 }
+				if = { limit = { local_var:mnt_vj_cur_p = 2 } set_local_variable = { name = mnt_pol_prune_hyst value = 0.75 } }
+				else_if = { limit = { local_var:mnt_vj_cur_p = 3 } set_local_variable = { name = mnt_pol_prune_hyst value = 1.25 } }
+
+				if = {
+					limit = { local_var:mnt_pol_best_down > { value = local_var:mnt_pol_cur_val add = local_var:mnt_pol_prune_hyst } }
+					set_local_variable = { name = mnt_pol_rm_found value = 0 }
+					random_buildings_in_location = {
+						limit = {
+							building_level >= 1
+							OR = {
+								building_type = building_type:modern_council_hall
+								building_type = building_type:council_hall
+								building_type = building_type:early_council_hall
+							}
+						}
+						save_temporary_scope_as = mnt_pol_rm_bldg
+						set_local_variable = { name = mnt_pol_rm_found value = 1 }
+					}
+					if = {
+						limit = { local_var:mnt_pol_rm_found = 1 }
+						destroy_building = scope:mnt_pol_rm_bldg
+						change_local_variable = { name = mnt_pol_pruned add = 1 }
+					}
+				}
+			}
+		}
+	}
+
+	# Phase 2: Exact Top-2 Marginal-ROI Placement / Upgrade (2-year cooldown, healthy surplus).
+	# Skips placement on the same tick a Governor was just queued so both do not double-commit monthly_balance.
+	if = {
+		limit = {
+			OR = {
+				NOT = { has_local_variable = mnt_gov_acted }
+				NOT = { local_var:mnt_gov_acted = 1 }
+			}
+			NOT = { has_variable = mnt_pol_ai_cooldown }
+			monthly_balance >= 1.5
+			gold >= 80
+		}
+		mnt_admin_ai_init_params = yes
+		if = {
+			limit = {
+				OR = {
+					local_var:mnt_pol_can_1 = 1
+					local_var:mnt_pol_can_2 = 1
+					local_var:mnt_pol_can_3 = 1
+				}
+			}
+			# Slight ROI hurdle modulation from v3 AI centralization drive (feudal realms hesitate on Crown-empowering T2/T3).
+			# Cached once here (only on Phase-2-eligible 2y cooldown ticks) for minimal CPU cost.
+			set_local_variable = { name = mnt_pol_cd value = mnt_ai_centralization_drive }
+			set_local_variable = { name = mnt_pol_cent_hurdle value = 0 }
+			if = {
+				limit = { local_var:mnt_pol_cd < -10 }
+				set_local_variable = { name = mnt_pol_cent_hurdle value = 0.60 }
+			}
+			else_if = {
+				limit = { local_var:mnt_pol_cd < 15 }
+				set_local_variable = { name = mnt_pol_cent_hurdle value = 0.25 }
+			}
+
+			set_local_variable = { name = mnt_pol_gold value = gold }
+			set_local_variable = { name = mnt_pol_bal value = monthly_balance }
+
+			set_local_variable = { name = mnt_pol_best1_roi value = 0.15 }
+			set_local_variable = { name = mnt_pol_best1_tier value = 0 }
+			set_local_variable = { name = mnt_pol_best1_dop value = 0 }
+			set_local_variable = { name = mnt_pol_best2_roi value = 0.15 }
+			set_local_variable = { name = mnt_pol_best2_tier value = 0 }
+			set_local_variable = { name = mnt_pol_best2_dop value = 0 }
+
+			# Sweep all urban locations + rich rural locations (T >= 10, fast!)
+			every_owned_non_rural_location = {
+				mnt_policing_ai_score_loc = yes
+			}
+			if = {
+				limit = {
+					local_var:mnt_pol_can_1 = 1
+					local_var:mnt_pol_gold >= local_var:mnt_pol_res_1
+				}
+				every_owned_rural_location = {
+					limit = {
+						location_potential_tax_base >= 10.0
+						NOT = { has_building = building_type:early_council_hall }
+					}
+					mnt_policing_ai_score_loc = yes
+				}
+			}
+
+			if = {
+				limit = {
+					local_var:mnt_pol_best1_tier > 0
+					exists = scope:mnt_pol_best1_loc
+				}
+				set_variable = { name = mnt_pol_ai_authorizing value = yes }
+				set_local_variable = { name = mnt_pol_build_tier value = local_var:mnt_pol_best1_tier }
+				scope:mnt_pol_best1_loc = { mnt_policing_ai_build_loc = yes }
+				# Deduct #1's incremental operating cost from balance headroom before committing #2
+				change_local_variable = { name = mnt_pol_bal subtract = local_var:mnt_pol_best1_dop }
+
+				if = {
+					limit = {
+						local_var:mnt_pol_best2_tier > 0
+						exists = scope:mnt_pol_best2_loc
+						OR = {
+							AND = {
+								local_var:mnt_pol_best2_tier = 1
+								gold >= local_var:mnt_pol_res_1
+								local_var:mnt_pol_bal >= { value = local_var:mnt_pol_best2_dop multiply = 1.35 add = 0.5 }
+							}
+							AND = {
+								local_var:mnt_pol_best2_tier = 2
+								gold >= local_var:mnt_pol_res_2
+								local_var:mnt_pol_bal >= { value = local_var:mnt_pol_best2_dop multiply = 1.35 add = 1.0 }
+							}
+							AND = {
+								local_var:mnt_pol_best2_tier = 3
+								gold >= local_var:mnt_pol_res_3
+								local_var:mnt_pol_bal >= { value = local_var:mnt_pol_best2_dop multiply = 1.35 add = 1.5 }
+							}
+						}
+					}
+					set_local_variable = { name = mnt_pol_build_tier value = local_var:mnt_pol_best2_tier }
+					scope:mnt_pol_best2_loc = { mnt_policing_ai_build_loc = yes }
+				}
+				remove_variable = mnt_pol_ai_authorizing
+			}
+
+			set_variable = { name = mnt_pol_ai_cooldown value = yes days = 700 }
+		}
+	}
+}

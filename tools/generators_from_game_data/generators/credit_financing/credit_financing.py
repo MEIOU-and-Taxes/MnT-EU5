@@ -3,8 +3,8 @@ CREDIT FINANCING GENERATOR
 
 Writes the Financed copies of the production methods of the building types you name.
 A Financed copy makes 25% of its source method's output from 25% of its inputs, and adds a
-credit input. The credit input is 25% of the source's profit at base prices, divided by the
-credit break-even price.
+credit input. The credit input is the largest amount that leaves the copy a 0.2% markup over its
+cost at base prices.
 
     python3 credit_financing.py                          buildings from credit_financing_settings.txt
     python3 credit_financing.py RGO_building_iron mason  these buildings only
@@ -19,6 +19,7 @@ The script writes into the output folder and changes no mod file:
 Paste the sections over the matching sections of in_game/common/production_methods/MnT_credit_financing.txt.
 """
 
+import math
 import argparse
 import os
 import re
@@ -48,9 +49,10 @@ GOODS_FOLDER = "in_game/common/goods"
 ADVANCES_FOLDER = "in_game/common/advances"
 
 SCALE = 0.25
-# Credit for each ducat of profit. The copy breaks even at a credit price of 1 / 0.108 = 9.26 ducats,
-# when every other good sells at its base price.
-CREDIT_PER_PROFIT = 0.108
+# The game logs "too small a profit" at load for a method that sells below its cost at base prices.
+# The credit input leaves the copy this markup over its cost, so the copy breaks even at a credit
+# price just above the base price.
+BASE_PRICE_MARKUP = 0.002
 DECIMALS = 5
 NO_FINANCING = "mnt_no_credit_financing"
 PREFIX = "mnt_fin_"
@@ -67,8 +69,8 @@ OPERATORS = ("=", "<", ">", "<=", ">=", "!=", "?=", "==")
 FILE_HEADER = """\
 # Credit financing production methods.
 # Every Financing Slot pairs mnt_no_credit_financing (zero Credit dependency) with 25%-scale
-# Financed copies of the building's base Production Slot recipes, sized for a ~9.26d nominal
-# Credit break-even at 100% efficiency (~13-14d live break-even with production efficiency; Credit base price = 10d).
+# Financed copies of the building's base Production Slot recipes, sized for a ~10.02d nominal
+# Credit break-even at 100% efficiency (base-price margin >= +0.15%) (~13-14d live break-even with production efficiency; Credit base price = 10d).
 # TODO(icons): Create dedicated icons for Financed PMs (currently inheriting base PM icons; https://github.com/Genny4Real1/MnT-EU5/issues/2).
 
 mnt_no_credit_financing = {
@@ -335,9 +337,12 @@ def make_copy(game, name, statements):
     output = float(value_of(statements, "output") or 0)
     inputs = [(good, scaled(amount)) for good, amount in goods]
     scaled_output = scaled(output)
-    # The profit comes from the source amounts before rounding
-    profit = SCALE * (output * game.prices.get(produced, 0) - sum(game.prices[good] * amount for good, amount in goods))
-    credit = round(profit * CREDIT_PER_PROFIT, DECIMALS)
+    # The game checks the amounts the file holds, so the credit comes from the scaled amounts
+    revenue = scaled_output * game.prices.get(produced, 0)
+    input_cost = sum(game.prices[good] * amount for good, amount in inputs)
+    credit_cost = revenue / (1 + BASE_PRICE_MARKUP) - input_cost
+    # Rounding down keeps the markup at or above the minimum
+    credit = math.floor(credit_cost / game.prices[CREDIT] * 10 ** DECIMALS + 1e-7) / 10 ** DECIMALS
     lines = [f"\ticon_type = {value_of(statements, 'icon_type') or 'goods'}",
              f"\ticon = {value_of(statements, 'icon') or produced}",
              "\tpotential = {",
