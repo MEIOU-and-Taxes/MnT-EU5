@@ -14,11 +14,39 @@
 #
 # Between both factors the correlation between provisions and food was too low for the system to actually work.
 mnt_provisions_food_demand_month = {
-	# Game start fills every market at once; after that each market refreshes on its balanced pulse.
+	# Game start fills every market at once from its own locations, because no month of food has been counted yet.
+	# After that, each market takes its demand on its balanced pulse from last month's total (mnt_food_update_area).
 	every_market_in_world = { mnt_provisions_food_demand_market = yes }
 }
 
 mnt_provisions_food_demand_market = {
+	mnt_provisions_sum_market_food = yes
+	mnt_provisions_set_food_demand = yes
+}
+
+mnt_provisions_food_demand_from_total = {
+	# The areas add their food to a running total over the month, so a market reads last month's complete total. A
+	# market with no total yet is new since the last month started, so it keeps the demand it has. A market takes no
+	# variables, so the totals are on its center location.
+	set_local_variable = { name = mnt_provisions_has_food_total value = 0 }
+	location = {
+		if = {
+			limit = { has_variable = mnt_provisions_food_total }
+			set_local_variable = { name = mnt_food value = var:mnt_provisions_food_total }
+			set_local_variable = { name = mnt_provisions_has_food_total value = 1 }
+		}
+	}
+	if = {
+		limit = { local_var:mnt_provisions_has_food_total = 1 }
+		# Food eaten and decayed this month, in provisions units
+		change_local_variable = { name = mnt_food divide = 10 }
+		mnt_provisions_set_food_demand = yes
+	}
+}
+
+mnt_provisions_sum_market_food = {
+	# Sets local mnt_food: the food that the market's owned locations eat this month, plus the decay of each province
+	# stockpile whose capital lies here. Game start and the debug proof use it.
 	set_local_variable = { name = mnt_food value = 0 }
 
 	every_location_in_market = {
@@ -32,31 +60,35 @@ mnt_provisions_food_demand_market = {
 			set_local_variable = { name = mnt_prov_food value = province.province_food }
 			if = {
 				limit = { local_var:mnt_prov_food > 0 }
-				set_local_variable = {
-					name = mnt_food_pres_mult
-					value = {
-						value = 1
-						subtract = modifier:local_food_preservation_efficiency_modifier
-						min = 0
-					}
-				}
-				change_local_variable = {
-					name = mnt_food
-					add = {
-						value = owner.modifier:global_food_decay
-						add = modifier:local_food_decay
-						min = 0
-						multiply = local_var:mnt_food_pres_mult
-						multiply = local_var:mnt_prov_food
-					}
-				}
+				mnt_provisions_add_capital_decay = { TOTAL = mnt_food }
 			}
 		}
 	}
+}
 
-	# Food eaten and decayed this month, in provisions units
-	change_local_variable = { name = mnt_food divide = 10 }
+mnt_provisions_add_capital_decay = {
+	# Location scope: a province capital, with local mnt_prov_food holding its province stockpile above 0.
+	set_local_variable = {
+		name = mnt_food_pres_mult
+		value = {
+			value = 1
+			subtract = modifier:local_food_preservation_efficiency_modifier
+			min = 0
+		}
+	}
+	change_local_variable = {
+		name = $TOTAL$
+		add = {
+			value = owner.modifier:global_food_decay
+			add = modifier:local_food_decay
+			min = 0
+			multiply = local_var:mnt_food_pres_mult
+			multiply = local_var:mnt_prov_food
+		}
+	}
+}
 
+mnt_provisions_set_food_demand = {
 	# Ping-pong between two identical temporary demand types so add_temporary_demand never collides with a demand
 	# removed on the same tick. The market's current type picks the next one.
 	if = {
@@ -81,5 +113,584 @@ mnt_provisions_food_demand_market = {
 				scale = local_var:mnt_food
 			}
 		}
+	}
+}
+
+mnt_provisions_add_location_food = {
+	# Location scope, inside the area's food update: a location outside its province's main market. Its food goes to its own
+	# market and leaves the province sum that the main market takes. A location with no market adds to none, as before.
+	set_local_variable = { name = mnt_provisions_location_food value = 0 }
+	change_local_variable = { name = mnt_provisions_location_food subtract = food_consumption }
+	change_local_variable = { name = mnt_provisions_other_market_food add = local_var:mnt_provisions_location_food }
+	if = {
+		limit = { exists = market }
+		market.location = { mnt_provisions_add_market_food = { FOOD = local_var:mnt_provisions_location_food } }
+	}
+}
+
+mnt_provisions_add_province_food = {
+	# Province scope, inside the area's food update after the location loop: the main market takes the province's food
+	# minus what went to other markets, plus the stockpile decay at the capital.
+	set_local_variable = {
+		name = mnt_provisions_main_market_food
+		value = {
+			value = local_var:mnt_food_consumption
+			subtract = local_var:mnt_provisions_other_market_food
+		}
+	}
+	set_local_variable = { name = mnt_prov_food value = province_food }
+	if = {
+		limit = { local_var:mnt_prov_food > 0 }
+		province_capital = { mnt_provisions_add_capital_decay = { TOTAL = mnt_provisions_main_market_food } }
+	}
+	scope:mnt_provisions_main_market.location = { mnt_provisions_add_market_food = { FOOD = local_var:mnt_provisions_main_market_food } }
+}
+
+mnt_provisions_add_market_food = {
+	# Location scope: a market center, because a market takes no variables. It adds to this month's running total;
+	# mnt_food_roll_market_month moves it to last month's total on the first day of the next month.
+	if = {
+		limit = { has_variable = mnt_provisions_food_running }
+		change_variable = { name = mnt_provisions_food_running add = $FOOD$ }
+	}
+	else = {
+		set_variable = { name = mnt_provisions_food_running value = $FOOD$ }
+	}
+}
+
+# Food balance and the starvation penalty of each province, once a month. Each area has a fixed day of the month, and
+# the provinces of that area update on that day, so the work spreads over days 1 to 28 instead of one day.
+
+mnt_food_dispatch_month = {
+	# Called from mnt_schedule_dispatch_month on the first day of the month. Each area's host location queues the area
+	# pulse on its area's day. The host list is built once, because areas never change.
+	if = {
+		limit = { NOT = { has_global_variable = mnt_food_area_days_v1 } }
+		mnt_food_build_area_days = yes
+	}
+	every_in_global_list = {
+		variable = mnt_food_area_hosts
+		set_local_variable = { name = mnt_food_area_day value = var:mnt_food_area_day }
+		trigger_event_silently = { on_action = mnt_food_area_pulse days = local_var:mnt_food_area_day }
+	}
+}
+
+mnt_food_build_area_days = {
+	# An area cannot hold a variable, so one location of each area hosts the area's day. The areas go from the most province locations to the fewest and take the days in a snake order
+	# (1 to 28, then 28 to 1), so each day gets about the same number of locations.
+	clear_global_variable_list = mnt_food_area_hosts
+	set_local_variable = { name = mnt_food_area_index value = 0 }
+	ordered_area = {
+		limit = { any_province_in_area = { always = yes } }
+		order_by = mnt_food_area_location_count
+		max = 100000
+		check_range_bounds = no
+		set_local_variable = {
+			name = mnt_food_area_round
+			value = { value = local_var:mnt_food_area_index divide = 28 floor = yes modulo = 2 }
+		}
+		set_local_variable = { name = mnt_food_area_day value = { value = local_var:mnt_food_area_index modulo = 28 } }
+		if = {
+			limit = { local_var:mnt_food_area_round = 1 }
+			set_local_variable = { name = mnt_food_area_day value = { value = 27 subtract = local_var:mnt_food_area_day } }
+		}
+		random_location_in_area = {
+			set_variable = { name = mnt_food_area_day value = local_var:mnt_food_area_day }
+			add_to_global_variable_list = { name = mnt_food_area_hosts target = this }
+		}
+		change_local_variable = { name = mnt_food_area_index add = 1 }
+	}
+	set_global_variable = { name = mnt_food_area_days_v1 value = yes }
+}
+
+mnt_food_update_area = {
+	# Location scope: an area's host, on the area's day. The update always skips a location with no owner: it has no
+	# food balance to keep, and its food and burgher trade capacity count toward no market. A province has one owner,
+	# so the test is on the province.
+	area = {
+		every_province_in_area = {
+			limit = { exists = owner }
+			mnt_food_update_province = yes
+		}
+		if = {
+			limit = { has_global_variable = mnt_food_debug }
+			mnt_food_proof_count_area = yes
+		}
+	}
+}
+
+mnt_food_update_province = {
+	# Province scope. Updates the food balance, the AI weight and the starvation penalty. It also adds each location's
+	# food and burgher trade capacity to the running totals of the location's current market, so a location that moved
+	# counts in its new market.
+	set_local_variable = { name = mnt_food_production value = 0 }
+	set_local_variable = { name = mnt_food_consumption value = 0 }
+	set_local_variable = { name = mnt_food_surplus_share value = 0 }
+	# The same loop also gives each market its food total for the provisions demand, so the market pulse reads
+	# one stored number instead of reading every location again. Most provinces lie in one market: the market of
+	# the province capital takes the province's whole sum at once, and only a location in another market adds
+	# its own food to that market.
+	set_local_variable = { name = mnt_provisions_other_market_food value = 0 }
+	if = {
+		limit = { province_capital ?= { exists = market } }
+		province_capital.market = { save_temporary_scope_as = mnt_provisions_main_market }
+		every_location_in_province = {
+			change_local_variable = { name = mnt_food_production add = food_production }
+			change_local_variable = { name = mnt_food_consumption subtract = food_consumption }
+			if = {
+				limit = { num_pop_type:burghers > 0 }
+				mnt_credit_add_burgher_trade_capacity = yes
+			}
+			if = {
+				limit = { NOT = { market ?= scope:mnt_provisions_main_market } }
+				mnt_provisions_add_location_food = yes
+			}
+		}
+		mnt_provisions_add_province_food = yes
+	}
+	else = {
+		# With no market at the capital, the province has no main market and no stockpile decay goes to a market.
+		every_location_in_province = {
+			change_local_variable = { name = mnt_food_production add = food_production }
+			change_local_variable = { name = mnt_food_consumption subtract = food_consumption }
+			if = {
+				limit = { num_pop_type:burghers > 0 }
+				mnt_credit_add_burgher_trade_capacity = yes
+			}
+			mnt_provisions_add_location_food = yes
+		}
+	}
+	set_variable = {
+		name = mnt_food_local_surplus
+		value = {
+			value = local_var:mnt_food_production
+			subtract = local_var:mnt_food_consumption
+		}
+	}
+
+	if = {
+		limit = { local_var:mnt_food_consumption > 0 }
+		set_local_variable = {
+			name = mnt_food_surplus_share
+			value = {
+				value = var:mnt_food_local_surplus
+				divide = local_var:mnt_food_consumption
+			}
+		}
+		if = {
+			limit = { local_var:mnt_food_surplus_share >= 0.40 }
+			set_variable = { name = mnt_food_ai_weight value = 1 }
+			set_variable = { name = mnt_food_starvation_severity value = 0 }
+			if = {
+				limit = { has_province_modifier = mnt_food_starvation_severity }
+				remove_province_modifier = mnt_food_starvation_severity
+			}
+		}
+		else_if = {
+			limit = { local_var:mnt_food_surplus_share >= 0 }
+			# Ease the weight from 10 at break-even to 1 at a 40% surplus.
+			set_local_variable = {
+				name = mnt_food_weight_taper
+				value = {
+					value = 0.40
+					subtract = local_var:mnt_food_surplus_share
+					divide = 0.40
+				}
+			}
+			set_variable = {
+				name = mnt_food_ai_weight
+				value = {
+					value = 9
+					multiply = local_var:mnt_food_weight_taper
+					multiply = local_var:mnt_food_weight_taper
+					add = 1
+				}
+			}
+			set_variable = { name = mnt_food_starvation_severity value = 0 }
+			if = {
+				limit = { has_province_modifier = mnt_food_starvation_severity }
+				remove_province_modifier = mnt_food_starvation_severity
+			}
+		}
+		else = {
+			set_variable = { name = mnt_food_ai_weight value = 10 }
+			set_variable = {
+				name = mnt_food_starvation_severity
+				value = {
+					value = local_var:mnt_food_surplus_share
+					multiply = -1
+					max = 1
+				}
+			}
+			if = {
+				limit = {
+					province_food <= 0
+					is_starving = yes
+				}
+				add_province_modifier = {
+					modifier = mnt_food_starvation_severity
+					months = 1
+					mode = replace
+					size = var:mnt_food_starvation_severity
+				}
+			}
+			else_if = {
+				limit = { has_province_modifier = mnt_food_starvation_severity }
+				remove_province_modifier = mnt_food_starvation_severity
+			}
+
+			# Each starving month with genuinely low stores (<35% granary) closes more jobs and places, so the
+			# demotion share keeps rising until the province is fed without firing on routine winter drawdowns
+			# while granaries are still well stocked. Demotion takes months to catch up, so a quarter of the
+			# severity is added to avoid closing too many.
+			if = {
+				limit = {
+					is_starving = yes
+					province_food_percentage < 0.35
+				}
+				if = {
+					limit = { NOT = { has_variable = mnt_food_starvation_demotion } }
+					set_variable = { name = mnt_food_starvation_demotion value = 0 }
+				}
+				set_variable = {
+					name = mnt_food_starvation_demotion
+					value = {
+						value = var:mnt_food_starvation_severity
+						multiply = 0.25
+						add = var:mnt_food_starvation_demotion
+						max = 1
+					}
+				}
+			}
+		}
+	}
+	else = {
+		set_variable = { name = mnt_food_ai_weight value = 1 }
+		set_variable = { name = mnt_food_starvation_severity value = 0 }
+		if = {
+			limit = { has_province_modifier = mnt_food_starvation_severity }
+			remove_province_modifier = mnt_food_starvation_severity
+		}
+	}
+
+	# A fed province with strong room to spare (>=10% surplus or >=90% stores) reopens a tenth of closed jobs
+	# and places each month; a fed province with a modest positive surplus reopens gradually (4%/month) instead
+	# of freezing jobs closed indefinitely.
+	if = {
+		limit = {
+			has_variable = mnt_food_starvation_demotion
+			is_starving = no
+		}
+		if = {
+			limit = {
+				OR = {
+					local_var:mnt_food_surplus_share >= 0.10
+					province_food_percentage >= 0.9
+					local_var:mnt_food_consumption <= 0
+				}
+			}
+			set_variable = {
+				name = mnt_food_starvation_demotion
+				value = {
+					value = var:mnt_food_starvation_demotion
+					multiply = 0.9
+				}
+			}
+		}
+		else_if = {
+			limit = { local_var:mnt_food_surplus_share > 0 }
+			set_variable = {
+				name = mnt_food_starvation_demotion
+				value = {
+					value = var:mnt_food_starvation_demotion
+					multiply = 0.96
+				}
+			}
+		}
+		if = {
+			limit = { var:mnt_food_starvation_demotion < 0.005 }
+			remove_variable = mnt_food_starvation_demotion
+		}
+	}
+
+	# The demotion share closes that share of the noble, clergy and burgher places and of each location's laborer
+	# jobs. Modifiers persist (months = -1) and are only re-applied when the size changes, then removed when the
+	# share clears or on location ownership transfer (MnT_food_on_actions.txt).
+	if = {
+		limit = { has_variable = mnt_food_starvation_demotion }
+		set_local_variable = { name = mnt_food_demotion_share value = var:mnt_food_starvation_demotion }
+		if = {
+			limit = {
+				NAND = {
+					has_variable = mnt_food_applied_demotion
+					var:mnt_food_applied_demotion = local_var:mnt_food_demotion_share
+					has_province_modifier = mnt_food_starvation_demotion
+				}
+			}
+			add_province_modifier = {
+				modifier = mnt_food_starvation_demotion
+				months = -1
+				mode = replace
+				size = local_var:mnt_food_demotion_share
+			}
+			set_variable = { name = mnt_food_applied_demotion value = local_var:mnt_food_demotion_share }
+		}
+		every_location_in_province = {
+			# Laborer jobs are cached on the location (invalidated on building changes via MnT_food_on_actions.txt
+			# and refreshed yearly as a safety net for scripted building level changes).
+			if = {
+				limit = { has_variable = mnt_food_laborer_jobs_cached }
+				set_local_variable = { name = mnt_food_laborer_jobs value = var:mnt_food_laborer_jobs_cached }
+			}
+			else = {
+				set_local_variable = { name = mnt_food_laborer_jobs value = 0 }
+				every_buildings_in_location = {
+					limit = { building_pop_type = laborers }
+					change_local_variable = {
+						name = mnt_food_laborer_jobs
+						add = {
+							value = building_type.employment_size
+							multiply = building_level
+						}
+					}
+				}
+				set_variable = { name = mnt_food_laborer_jobs_cached value = local_var:mnt_food_laborer_jobs years = 1 }
+			}
+			if = {
+				limit = { local_var:mnt_food_laborer_jobs > 0 }
+				set_local_variable = {
+					name = mnt_food_closed_laborer_jobs
+					value = {
+						value = local_var:mnt_food_laborer_jobs
+						multiply = local_var:mnt_food_demotion_share
+					}
+				}
+				if = {
+					limit = {
+						NAND = {
+							has_variable = mnt_food_applied_closed_laborer_jobs
+							var:mnt_food_applied_closed_laborer_jobs = local_var:mnt_food_closed_laborer_jobs
+							has_location_modifier = mnt_food_starvation_laborer_demotion
+						}
+					}
+					add_location_modifier = {
+						modifier = mnt_food_starvation_laborer_demotion
+						months = -1
+						mode = replace
+						size = local_var:mnt_food_closed_laborer_jobs
+					}
+					set_variable = { name = mnt_food_applied_closed_laborer_jobs value = local_var:mnt_food_closed_laborer_jobs }
+				}
+			}
+			else_if = {
+				limit = { has_location_modifier = mnt_food_starvation_laborer_demotion }
+				remove_location_modifier = mnt_food_starvation_laborer_demotion
+				if = {
+					limit = { has_variable = mnt_food_applied_closed_laborer_jobs }
+					remove_variable = mnt_food_applied_closed_laborer_jobs
+				}
+			}
+		}
+	}
+	else_if = {
+		limit = {
+			OR = {
+				has_province_modifier = mnt_food_starvation_demotion
+				has_variable = mnt_food_applied_demotion
+			}
+		}
+		if = {
+			limit = { has_province_modifier = mnt_food_starvation_demotion }
+			remove_province_modifier = mnt_food_starvation_demotion
+		}
+		if = {
+			limit = { has_variable = mnt_food_applied_demotion }
+			remove_variable = mnt_food_applied_demotion
+		}
+		every_location_in_province = {
+			if = {
+				limit = { has_location_modifier = mnt_food_starvation_laborer_demotion }
+				remove_location_modifier = mnt_food_starvation_laborer_demotion
+			}
+			if = {
+				limit = { has_variable = mnt_food_applied_closed_laborer_jobs }
+				remove_variable = mnt_food_applied_closed_laborer_jobs
+			}
+		}
+	}
+}
+
+mnt_food_roll_market_month = {
+	# Market scope, from mnt_schedule_dispatch_month on the first day of the month, before any area adds to the new
+	# month. This month's running totals become last month's totals, which the market reads all month, and the
+	# running totals start again from 0. A market with no running total yet keeps last month's total. Another
+	# per-market sum of the area loop adds its own pair of totals here.
+	location = {
+		if = {
+			limit = { has_variable = mnt_provisions_food_running }
+			set_variable = { name = mnt_provisions_food_total value = var:mnt_provisions_food_running }
+			set_variable = { name = mnt_provisions_food_running value = 0 }
+		}
+		if = {
+			limit = { has_variable = mnt_credit_burgher_trade_capacity_running }
+			set_variable = { name = mnt_credit_burgher_trade_capacity_last_month value = var:mnt_credit_burgher_trade_capacity_running }
+			set_variable = { name = mnt_credit_burgher_trade_capacity_running value = 0 }
+		}
+	}
+	if = {
+		limit = { has_global_variable = mnt_food_debug }
+		mnt_food_proof_compare_market = yes
+	}
+}
+
+mnt_food_proof_count_area = {
+	# Area scope, debug only (mnt_food_debug), after the area's provinces. Marks each owned location with the month it
+	# was counted in, so the next month's start finds the missed ones. A location marked twice in one month counts twice.
+	every_province_in_area = {
+		limit = { exists = owner }
+		every_location_in_province = {
+			if = {
+				limit = {
+					has_variable = mnt_food_proof_month
+					var:mnt_food_proof_month = global_var:mnt_schedule_months_elapsed
+				}
+				mnt_wealth_dbg_count = { NAME = food_proof_twice VALUE = 1 }
+			}
+			set_variable = { name = mnt_food_proof_month value = global_var:mnt_schedule_months_elapsed }
+			mnt_wealth_dbg_count = { NAME = food_proof_counted VALUE = 1 }
+			# The rollover compares the locations each market counted this month with its owned locations then.
+			if = {
+				limit = { exists = market }
+				market.location = {
+					if = {
+						limit = { has_variable = mnt_food_proof_locations_running }
+						change_variable = { name = mnt_food_proof_locations_running add = 1 }
+					}
+					else = { set_variable = { name = mnt_food_proof_locations_running value = 1 } }
+				}
+			}
+		}
+	}
+}
+
+mnt_food_proof_start_month = {
+	# Debug only, on the first day of the month before the rollover. Counts the owned locations that last month did
+	# not reach, logs last month's coverage, and starts the market comparison of this rollover.
+	set_local_variable = { name = mnt_food_proof_last_month value = { value = global_var:mnt_schedule_months_elapsed subtract = 1 } }
+	set_local_variable = { name = mnt_food_proof_missed value = 0 }
+	set_local_variable = { name = mnt_food_proof_owned value = 0 }
+	every_country = {
+		every_owned_location = {
+			change_local_variable = { name = mnt_food_proof_owned add = 1 }
+			if = {
+				limit = {
+					NAND = {
+						has_variable = mnt_food_proof_month
+						var:mnt_food_proof_month = local_var:mnt_food_proof_last_month
+					}
+				}
+				change_local_variable = { name = mnt_food_proof_missed add = 1 }
+			}
+		}
+	}
+	set_local_variable = { name = mnt_food_proof_counted value = 0 }
+	if = { limit = { has_global_variable = mnt_wealth_dbg_food_proof_counted } set_local_variable = { name = mnt_food_proof_counted value = global_var:mnt_wealth_dbg_food_proof_counted } }
+	set_local_variable = { name = mnt_food_proof_twice value = 0 }
+	if = { limit = { has_global_variable = mnt_wealth_dbg_food_proof_twice } set_local_variable = { name = mnt_food_proof_twice value = global_var:mnt_wealth_dbg_food_proof_twice } }
+	debug_log = "FOODPROOF coverage owned_now=[SCOPE.GetLocalVariable('mnt_food_proof_owned').GetValue|0] counted=[SCOPE.GetLocalVariable('mnt_food_proof_counted').GetValue|0] twice=[SCOPE.GetLocalVariable('mnt_food_proof_twice').GetValue|0] missed=[SCOPE.GetLocalVariable('mnt_food_proof_missed').GetValue|0]"
+	set_global_variable = { name = mnt_wealth_dbg_food_proof_counted value = 0 }
+	set_global_variable = { name = mnt_wealth_dbg_food_proof_twice value = 0 }
+	set_local_variable = { name = mnt_food_proof_markets value = 0 }
+	set_local_variable = { name = mnt_food_proof_food_max value = 0 }
+	set_local_variable = { name = mnt_food_proof_burgher_max value = 0 }
+}
+
+mnt_food_proof_compare_market = {
+	# Market scope, debug only, right after the rollover. Compares last month's totals with the old full loops of
+	# today, over owned locations only, as the areas count. They differ by design, because the areas count on their
+	# own days, but a large difference is a defect.
+	change_local_variable = { name = mnt_food_proof_markets add = 1 }
+	location = { save_temporary_scope_as = mnt_food_proof_center }
+	# -1 marks a total the market could not compare.
+	set_local_variable = { name = mnt_food_proof_food_relative value = -1 }
+	set_local_variable = { name = mnt_food_proof_burgher_relative value = -1 }
+	mnt_provisions_sum_market_food = yes
+	if = {
+		limit = {
+			local_var:mnt_food > 0
+			scope:mnt_food_proof_center = { has_variable = mnt_provisions_food_total }
+		}
+		set_local_variable = {
+			name = mnt_food_proof_relative
+			value = { value = scope:mnt_food_proof_center.var:mnt_provisions_food_total subtract = local_var:mnt_food divide = local_var:mnt_food }
+		}
+		if = { limit = { local_var:mnt_food_proof_relative < 0 } change_local_variable = { name = mnt_food_proof_relative multiply = -1 } }
+		set_local_variable = { name = mnt_food_proof_food_relative value = local_var:mnt_food_proof_relative }
+		if = {
+			limit = { local_var:mnt_food_proof_relative > local_var:mnt_food_proof_food_max }
+			set_local_variable = { name = mnt_food_proof_food_max value = local_var:mnt_food_proof_relative }
+			scope:mnt_food_proof_center = { save_temporary_scope_as = mnt_food_proof_food_max_center }
+		}
+	}
+	set_local_variable = { name = mnt_food_proof_old_capacity value = 0 }
+	set_local_variable = { name = mnt_food_proof_locations_now value = 0 }
+	every_location_in_market = {
+		limit = { has_owner = yes }
+		change_local_variable = { name = mnt_food_proof_locations_now add = 1 }
+		if = {
+			limit = { num_pop_type:burghers > 0 }
+			change_local_variable = {
+				name = mnt_food_proof_old_capacity
+				add = {
+					value = 1
+					add = modifier:local_trades_per_burgher
+					add = owner.modifier:global_trades_per_burgher
+					min = 0
+					multiply = num_pop_type:burghers
+				}
+			}
+		}
+	}
+	if = {
+		limit = {
+			local_var:mnt_food_proof_old_capacity > 0
+			scope:mnt_food_proof_center = { has_variable = mnt_credit_burgher_trade_capacity_last_month }
+		}
+		set_local_variable = {
+			name = mnt_food_proof_relative
+			value = { value = scope:mnt_food_proof_center.var:mnt_credit_burgher_trade_capacity_last_month subtract = local_var:mnt_food_proof_old_capacity divide = local_var:mnt_food_proof_old_capacity }
+		}
+		if = { limit = { local_var:mnt_food_proof_relative < 0 } change_local_variable = { name = mnt_food_proof_relative multiply = -1 } }
+		set_local_variable = { name = mnt_food_proof_burgher_relative value = local_var:mnt_food_proof_relative }
+		if = {
+			limit = { local_var:mnt_food_proof_relative > local_var:mnt_food_proof_burgher_max }
+			set_local_variable = { name = mnt_food_proof_burgher_max value = local_var:mnt_food_proof_relative }
+			scope:mnt_food_proof_center = { save_temporary_scope_as = mnt_food_proof_burgher_max_center }
+		}
+	}
+	# One line per market, so the run analysis can take the median and tell a market whose members changed from drift.
+	set_local_variable = { name = mnt_food_proof_locations_counted value = 0 }
+	scope:mnt_food_proof_center = {
+		if = {
+			limit = { has_variable = mnt_food_proof_locations_running }
+			set_local_variable = { name = mnt_food_proof_locations_counted value = var:mnt_food_proof_locations_running }
+			set_variable = { name = mnt_food_proof_locations_running value = 0 }
+		}
+		debug_log = "FOODPROOF market center=[THIS.GetLocation.GetTag] food_relative=[SCOPE.GetLocalVariable('mnt_food_proof_food_relative').GetValue|3] burgher_relative=[SCOPE.GetLocalVariable('mnt_food_proof_burgher_relative').GetValue|3] locations_now=[SCOPE.GetLocalVariable('mnt_food_proof_locations_now').GetValue|0] locations_counted=[SCOPE.GetLocalVariable('mnt_food_proof_locations_counted').GetValue|0]"
+	}
+}
+
+mnt_food_proof_end_month = {
+	# Debug only, after every market rolled over: logs the largest relative difference of the month.
+	set_local_variable = { name = mnt_food_proof_food_max_percent value = { value = local_var:mnt_food_proof_food_max multiply = 100 } }
+	set_local_variable = { name = mnt_food_proof_burgher_max_percent value = { value = local_var:mnt_food_proof_burgher_max multiply = 100 } }
+	debug_log = "FOODPROOF totals markets=[SCOPE.GetLocalVariable('mnt_food_proof_markets').GetValue|0] food_max_diff_percent=[SCOPE.GetLocalVariable('mnt_food_proof_food_max_percent').GetValue|3] burgher_max_diff_percent=[SCOPE.GetLocalVariable('mnt_food_proof_burgher_max_percent').GetValue|3]"
+	if = {
+		limit = { exists = scope:mnt_food_proof_food_max_center }
+		scope:mnt_food_proof_food_max_center = { debug_log = "FOODPROOF food_max_market_center=[THIS.GetLocation.GetTag]" }
+	}
+	if = {
+		limit = { exists = scope:mnt_food_proof_burgher_max_center }
+		scope:mnt_food_proof_burgher_max_center = { debug_log = "FOODPROOF burgher_max_market_center=[THIS.GetLocation.GetTag]" }
 	}
 }
