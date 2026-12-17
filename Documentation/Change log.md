@@ -774,8 +774,7 @@ Date: 21/05/2026
 - Use REPLACE_OR_CREATE for both pop_types and goods, to make our mod more easily compatible with other mods
   
 ##### 0.3.0
-- Major feature patch focussed on systems, mainly a Food/Farming rework, the addition of Local Wealth Pools and a Banking/Credit system rework. 
-
+- Major feature patch focussed on systems, mainly a Food/Farming rework, the addition of Local Wealth Pools and a Banking/Credit system rework.
 
 ### Food/Farming rework
 - New good: Provisions introduced. Provisions are the only source of food.
@@ -847,14 +846,19 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
   - Holdings of these companies can be impacted by the Looting mechanics
   - Nations can become a Bank's Patron, after which the banks will lower rates for them and raise interest rates for their enemies and rivals in offer for protection. In case a Bank join a Patron in a war they are able to raise mercenaries to assist in the fighting. 
   - BBCs that are struggling financially can be bought out/merged by other BBCs and fully annexed if all of their shares have been bought.
-  - BBCs can, after Global Trade, target even profitable other BBCs for a hostile takeover 
+  - BBCs can, after Global Trade, target even profitable other BBCs for a hostile takeover
+
 ### Balance
 - Adjusted red turban situation integration action, ensuring China has some possibility of unifying.
-
-### Fixes
-- Stop repeated script errors from the missing Proclaim Pase Foral cabinet action and Battle for the Strait situation.
-
+- Major balancing done in regards to goods production/demand via Buildings, PMs and technologies
+- Towns, Cities and Megapoleis now reduce Max Local Control (-2.5, -5 and -10 respectively)
+- Great Pestilence tweaked (aka made more deadly)
+- Each Location's size in KM^2 is now taken into account for their proximity cost over land (divided into 10 tiers)
+- Local governors now give only 35 proximity, but there is no limit on their amount
+  - The state directly pays full buildings maintenance for the governors though
 
 ### Quality of Life
 - Added background coloring for Construction map markers in the color of the Estate who is building them (Purple for the Nation)
 - Introduce a Nation Dashboard showing different plots, stats, and tables regarding your nation. It features 4 sections: Macroeconomics, Microeconomics, Production, and Consumption.
+- UI adjustments to make seeing which PMs are being used by buildings easier at a glance.
+- UI adjustments in the balance tabs, e.g. updated graphs and a breakdown of what types of buildings you are paying maintenance for.
