@@ -1136,6 +1136,8 @@ mnt_econ_dash_refresh = {
 	mnt_econ_dash_refresh_provinces = yes
 	set_variable = { name = mnt_dash_last_year value = current_year }
 	set_variable = { name = mnt_dash_last_refresh_m value = { value = current_year multiply = 12 add = current_month } }
+	set_variable = { name = mnt_dash_peer_gdp value = var:mnt_dash_gdp }
+	set_variable = { name = mnt_dash_peer_gdp_m value = var:mnt_dash_last_refresh_m }
 	set_variable = { name = mnt_dash_rich_lvl_ready value = 2 }
 }
 
@@ -2282,7 +2284,9 @@ mnt_econ_dash_refresh_rivals_and_rank = {
 		}
 	}
 	# Single-pass Known World GDP Rank + Top Discovered Majors peer selection (excludes undiscovered nations)
+	# Uses per-month cached mnt_dash_peer_gdp_m so repeated tag switches or observer batches sweep each major at most once/month.
 	set_local_variable = { name = d_rank value = 1 }
+	set_local_variable = { name = d_rank_cur_m value = { value = current_year multiply = 12 add = current_month } }
 	ordered_country = {
 		limit = {
 			country_exists = this
@@ -2294,14 +2298,26 @@ mnt_econ_dash_refresh_rivals_and_rank = {
 		max = 35
 		check_range_bounds = no
 		save_temporary_scope_as = d_rc
-		set_local_variable = { name = o_gdp value = 0 }
-		every_owned_location = {
-			if = {
-				limit = { has_variable = mnt_wealth_local_gross_output }
-				change_local_variable = { name = o_gdp add = var:mnt_wealth_local_gross_output }
+		if = {
+			limit = {
+				has_variable = mnt_dash_peer_gdp_m
+				var:mnt_dash_peer_gdp_m = local_var:d_rank_cur_m
+				has_variable = mnt_dash_peer_gdp
 			}
+			set_local_variable = { name = o_gdp value = var:mnt_dash_peer_gdp }
 		}
-		change_local_variable = { name = o_gdp multiply = 12 }
+		else = {
+			set_local_variable = { name = o_gdp value = 0 }
+			every_owned_location = {
+				if = {
+					limit = { has_variable = mnt_wealth_local_gross_output }
+					change_local_variable = { name = o_gdp add = var:mnt_wealth_local_gross_output }
+				}
+			}
+			change_local_variable = { name = o_gdp multiply = 12 }
+			set_variable = { name = mnt_dash_peer_gdp value = local_var:o_gdp }
+			set_variable = { name = mnt_dash_peer_gdp_m value = local_var:d_rank_cur_m }
+		}
 		if = {
 			limit = { local_var:o_gdp > scope:d_player.var:mnt_dash_gdp }
 			change_local_variable = { name = d_rank add = 1 }
@@ -6669,10 +6685,15 @@ mnt_econ_dash_sort_phubs = {
 	}
 }
 
-# Build global sorted country registry (up to 250 countries) for the Dashboard Tag Selector & Observer Mode.
-# Stamps 1-based mnt_dash_reg_idx (for O(1) 10-bit pure-UI DataModelSkipFirst), continent code, and BBC flag.
+# Build global sorted country registry (up to 250 countries) + pre-bucketed filter lists for the Dashboard Tag Selector & Observer Mode.
+# Stamps 1-based mnt_dash_reg_idx (for O(1) 8-bit pure-UI DataModelSkipFirst), continent code, and BBC flag.
 mnt_econ_dash_build_country_registry = {
 	clear_global_variable_list = mnt_dash_all_countries
+	clear_global_variable_list = mnt_dash_reg_eur
+	clear_global_variable_list = mnt_dash_reg_asia
+	clear_global_variable_list = mnt_dash_reg_afr
+	clear_global_variable_list = mnt_dash_reg_ame
+	clear_global_variable_list = mnt_dash_reg_bbc
 	set_local_variable = { name = d_reg_i value = 0 }
 	ordered_country = {
 		limit = {
@@ -6694,6 +6715,7 @@ mnt_econ_dash_build_country_registry = {
 		if = {
 			limit = { country_type = building }
 			set_variable = { name = mnt_dash_reg_is_bbc value = 1 }
+			add_to_global_variable_list = { name = mnt_dash_reg_bbc target = this }
 		}
 		else = {
 			set_variable = { name = mnt_dash_reg_is_bbc value = 0 }
@@ -6701,18 +6723,22 @@ mnt_econ_dash_build_country_registry = {
 		if = {
 			limit = { capital ?= { continent = continent:europe } }
 			set_variable = { name = mnt_dash_reg_cont value = 1 }
+			add_to_global_variable_list = { name = mnt_dash_reg_eur target = this }
 		}
 		else_if = {
 			limit = { capital ?= { continent = continent:asia } }
 			set_variable = { name = mnt_dash_reg_cont value = 2 }
+			add_to_global_variable_list = { name = mnt_dash_reg_asia target = this }
 		}
 		else_if = {
 			limit = { capital ?= { continent = continent:africa } }
 			set_variable = { name = mnt_dash_reg_cont value = 3 }
+			add_to_global_variable_list = { name = mnt_dash_reg_afr target = this }
 		}
 		else_if = {
 			limit = { capital ?= { OR = { continent = continent:america continent = continent:oceania } } }
 			set_variable = { name = mnt_dash_reg_cont value = 4 }
+			add_to_global_variable_list = { name = mnt_dash_reg_ame target = this }
 		}
 		else = {
 			set_variable = { name = mnt_dash_reg_cont value = 0 }
@@ -6723,11 +6749,10 @@ mnt_econ_dash_build_country_registry = {
 }
 
 # Staggered Observer-mode dashboard telemetry (only runs when no human player exists & game rule != off).
-# Seeds top 8 majors on first observer month, then refreshes 5/mo (Top 25) or 10/mo (Top 50) in isolated TopScopes.
+# Seeds top 5 majors on first observer month, then refreshes 3/mo (Top 25) or 5/mo (Top 50) in isolated TopScopes.
 mnt_econ_dash_observer_pulse = {
 	if = {
 		limit = {
-			NOT = { any_country = { is_ai = no } }
 			NOT = { has_game_rule = mnt_dash_obs_off }
 		}
 		if = {
@@ -6741,11 +6766,11 @@ mnt_econ_dash_observer_pulse = {
 			mnt_econ_dash_build_country_registry = yes
 		}
 		set_local_variable = { name = d_obs_pool value = 25 }
-		set_local_variable = { name = d_obs_batch value = 5 }
+		set_local_variable = { name = d_obs_batch value = 3 }
 		if = {
 			limit = { has_game_rule = mnt_dash_obs_top50 }
 			set_local_variable = { name = d_obs_pool value = 50 }
-			set_local_variable = { name = d_obs_batch value = 10 }
+			set_local_variable = { name = d_obs_batch value = 5 }
 		}
 		if = {
 			limit = {
@@ -6758,7 +6783,7 @@ mnt_econ_dash_observer_pulse = {
 		if = {
 			limit = { NOT = { has_global_variable = mnt_dash_obs_seeded } }
 			set_global_variable = { name = mnt_dash_obs_seeded value = 1 }
-			set_local_variable = { name = d_obs_seed_hi value = { value = 8 max = local_var:d_obs_pool } }
+			set_local_variable = { name = d_obs_seed_hi value = { value = 5 max = local_var:d_obs_pool } }
 			set_local_variable = { name = d_obs_seed_next value = local_var:d_obs_seed_hi }
 			if = {
 				limit = { local_var:d_obs_seed_next >= local_var:d_obs_pool }
