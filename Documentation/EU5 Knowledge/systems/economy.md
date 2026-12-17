@@ -254,7 +254,7 @@ Exe 1.4.9, vanilla files and a save, 2026-12-10. Each fact names how it was conf
 
 ## Buildings
 
-Keywords: buildings, levels, building modifier, raw_modifier, max_levels, employment, allow, location_potential, construction cost, construct_building, estate buildings, setup buildings
+Keywords: buildings, levels, building modifier, raw_modifier, max_levels, employment, allow, location_potential, construction cost, construct_building, estate buildings, setup buildings, is_profitable, building_profit, is_opened, is_subsidized
 Related: [Token Notes](../script/language.md#token-notes), [When Modifiers Take Effect](../script/modifiers.md#when-modifiers-take-effect), [Proximity and Roads](map-and-setup.md#proximity-and-roads), [Moving Pops Between Countries: add_pop Merges, Destroy Before Copy](pops.md#moving-pops-between-countries-add_pop-merges-destroy-before-copy), [INJECT Adds Values and Merges Only Modifier Blocks](../script/files-and-overrides.md#inject-adds-values-and-merges-only-modifier-blocks), [One Override per Block per Mod](../script/files-and-overrides.md#one-override-per-block-per-mod), [Which Override to Use](../script/files-and-overrides.md#which-override-to-use), [Production Methods](#production-methods), [Building Prices, Prices, and Goods Demands](#building-prices-prices-and-goods-demands), [Prices, Demand and Markets](#prices-demand-and-markets), [Markets and trade](#markets-and-trade), [Building obsolete](#building-obsolete), [AI building choice](../ai/building-choice.md#ai-building-choice), [Estate buildings](government-and-estates.md#estate-buildings), [Building establishment](#building-establishment)
 
 - A building's `modifier` block applies once per built level *(user)*. Levels still under construction do not apply it yet *(user)*.
@@ -271,6 +271,7 @@ Related: [Token Notes](../script/language.md#token-notes), [When Modifiers Take 
 - A building's rank flag can be `setup_only` as well as yes or no (vanilla cathedral: `town = setup_only`). The building may exist at that rank from setup, but nobody can build a new one there. This also silences `building_manager.cpp:66 "cannot be built in X but one exists"`, which `allow_wrong_startup` does not.
 - `can_build_building = building_type:X` evaluates `country_potential` first, so pre-checking buildability before setting a country variable gated in `country_potential` always returns false (tested 1.4.10, 2026-12-11).
 - Foreign buildings (`is_foreign = yes`) gated via `allow = { owner ?= { ... } }` instead of `stronger_power_projection = yes` emit a benign startup warning at `building_type.cpp:2677`; construction still works normally (tested 1.4.10, 2026-12-10).
+- `is_profitable = no` matches every building whose `building_profit` is 0 or less, so it also matches the many buildings that earn nothing, such as buildings that produce no goods. In a 1737 save it matched 214,132 of 410,414 buildings: 208,839 with a profit of 0 and 5,293 with a negative profit. `building_profit < 0` alone matched the 5,293. In a building loop, `is_profitable` cost about 1.4 us per building and `building_profit < 0` about 0.7 us; `is_opened`, `is_subsidized` and `has_tag` cost about 0.25 us (1.4.10, 2026-12-16).
 
 ## Production Methods
 
