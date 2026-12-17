@@ -17,6 +17,10 @@ Scripted effects must live in `common/scripted_effects`. A block defined in an o
 
 The building hooks in `_hardcoded.txt` (`on_building_built`, `on_building_construction_ended`, `on_building_destroyed`, root = building) fire globally for every building, so a mod can list its own on_actions there. A building type's own `on_built` field is only needed for logic that belongs to that one type. Tested 2026-12-15 over 24 months: 12,470 built, 14,603 construction ended and 9,663 destroyed calls. `on_building_construction_started` is declared the same way but has no test yet.
 
+Script that changes buildings does not always fire these hooks. Tested 2026-12-16 in 1742, paused: `destroy_building` fires `on_building_destroyed` at once, inside the same effect. `change_building_level_in_location` (up or down by 1) and `construct_building` with `instant = yes` fire no hook in the same effect, and none had fired by a second effect call before any day passed. A mod that keeps building data from these hooks must also update it in its own effects that place or remove levels.
+
+A variable map keyed by a building loses that entry at once when `destroy_building` removes the building: the key count went from 1 to 0 in the same effect (tested 2026-12-16). A building rebuilt in its place is a new scope and is not in the map.
+
 ## On_Action Events Can Be Dropped
 
 Keywords: dropped events, delayed events, unreliable, on_action events

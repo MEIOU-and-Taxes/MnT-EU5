@@ -370,6 +370,18 @@ Each fact names how it was confirmed. "Emulated" means the engine function ran o
 Keywords: food price, FOOD_PRICE, food stockpile, food balance, months of food, expensive_food_in_location, cheap_food_in_location, FOOD_PRICE_IMPACT_ON_PRICES
 Related: Market price of a good; Market stockpile; pops.md engine-applied static modifiers
 
+### Province food balance (tested in game, 2026-12-16)
+
+- `province_monthly_food_production` (province scope) is the province's net food change per month, not its production. It equals the GUI value `Province.GetMonthlyFoodChange` and the headline of the province food tooltip.
+- Value = the sum over the province's locations of `food_production` + `food_consumption` (the trigger returns consumption as a negative number), minus the stockpile decay. Market purchases and sales and food eaten by armies are not in it. 5,011 of 5,011 provinces matched within 0.01.
+- Decay = max(0, owner `global_food_decay` + capital `local_food_decay`) / (1 + max(0, sum of `local_food_preservation_efficiency_modifier` over the province's locations)) x `province_food`. The province food tooltip lists the decay in the province capital's line, so the capital shows less than its production minus consumption.
+- A location's `GetFoodsOutput` equals its `food_production` + `food_consumption` at every location except the province capital, which also carries the decay.
+- `Province.GetMonthlyFood` is last month's realized value, and `GetMonthlyFoodChange` minus food used by armies gives this trigger. `GetMonthlyFoodIncludingMarket` and `GetLastMonthFoodChange` include market trade.
+- Cost: one `province_monthly_food_production` read costs about as much as reading `food_production` at every location of the province (14 us against 13 us per province, profiler). The engine computes the sum on each read.
+
+Keywords: province_monthly_food_production, food_production, food_consumption, food decay, local_food_decay, global_food_decay, local_food_preservation_efficiency_modifier, province_food, GetMonthlyFoodChange, GetFoodsOutput
+Related: Market food price; Market stockpile
+
 ### Market stockpile (exe 1.4.9, 2026-12-10)
 
 - Each good in a market has its own stockpile. The cap is the same for every good: the `maximum_stockpile_capacity` modifier of the market center location (decoded 0x1425dec40). Vanilla GUI reads the same value (`Market.GetCenterLocation.GetModifierValueFixed('maximum_stockpile_capacity')`).
