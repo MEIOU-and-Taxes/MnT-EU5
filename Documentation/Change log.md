@@ -857,3 +857,4 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 
 ### Quality of Life
 - Added background coloring for Construction map markers in the color of the Estate who is building them (Purple for the Nation)
+- Introduce a Nation Dashboard showing different plots, stats, and tables regarding your nation. It features 4 sections: Macroeconomics, Microeconomics, Production, and Consumption.
