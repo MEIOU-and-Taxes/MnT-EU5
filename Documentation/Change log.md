@@ -862,3 +862,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Introduce a Nation Dashboard showing different plots, stats, and tables regarding your nation. It features 4 sections: Macroeconomics, Microeconomics, Production, and Consumption.
 - UI adjustments to make seeing which PMs are being used by buildings easier at a glance.
 - UI adjustments in the balance tabs, e.g. updated graphs and a breakdown of what types of buildings you are paying maintenance for.
+
+##### 0.3.1
+
+### Fixes
+- Add fruit and olive output malus to raised_levies modifier
