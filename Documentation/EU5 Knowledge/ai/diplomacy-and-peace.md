@@ -1,0 +1,109 @@
+# AI: Diplomacy and Peace Deals
+
+## AI peace deals (exe 1.4.9, static, 2026-12-06)
+
+Keywords: AI peace, peace treaty, war score, demands, surrender, defeat, win chance, defines, exe trace
+Related: [When Things Fire](../script/events-and-on-actions.md#when-things-fire), [1. What the AI values, and what it is blind to](overview.md#1-what-the-ai-values-and-what-it-is-blind-to)
+
+How an AI country builds the peace deal it demands. Static decode only; no in-game test yet.
+
+**1. Budget: how much warscore the AI wants** (`0x148053390`). The AI uses its win chance (`0x147fefac0`, `WAR_WIN_CHANCE_SENSITIVITY`) and its war enthusiasm (`0x142acef50`):
+- Win chance above 80%: 100.
+- 60% to 80%: 53.5 + 25 × war enthusiasm.
+- 40% to 60%: (current warscore + 16.5 + 33 × war enthusiasm) / 2.
+- Below 40%: 0, or the current warscore when that is negative.
+- The budget is never below the current warscore. Then × (1 + `expected_warscore_modifier`).
+- In the first `EARLY_PEACE_TIME_MONTHS` (4) the AI asks for (budget + `EARLY_PEACE_TIME_BASE`) × `EARLY_PEACE_TIME_FACTOR`, unless warscore is below `MINIMUM_WAR_SCORE_TO_CONSIDER_DEFEAT` or win chance below `MINIMUM_WIN_CHANCE_TO_CONSIDER_DEFEAT`.
+- Below `MIN_WARSCORE_TO_DEMAND` (10) the AI demands nothing.
+
+**2. Score of each possible item** (builder `0x14804c4d0`, score `0x1481ab400`). Every treaty the AI could demand gets a cost and a score. Score = desire × reach × integration × geography × loser share. All factors multiply, so any factor of 0 removes the item. Scripted treaties use only their `ai_desire`; the other four factors are 1.
+
+**Desire of a location** (cede location, `0x142c67750`):
+- (war worth × `AI_CONQUER_LOCATION_TREATY_WAR_WORTH_FACTOR` 0.5 + `AI_CONQUER_LOCATION_TREATY_BASE_SCORE` 3)
+- × (1 + `AI_CONQUER_TREATY_DESIRE_LOCATION_DISTANCE_FACTOR` × min(distance from the taker's capital, `..._DISTANCE_MAX` 1500) / `..._DISTANCE_DIVIDER` 250), so 1.0 down to 0.4.
+- × conquer desire / 100. Conquer desire is the 0 to 100 number from `0x14806f860`, built from the `CONQUER_DESIRE_*` defines. Their define comments match the code. The map tooltip `LocationMapTooltip_ai_conquer_desire` shows its breakdown.
+- × `AI_CONQUER_TREATY_DESIRE_FROM_WORTH_MULT` (5).
+- × war goal factor: 1 + `AI_CONQUER_TREATY_DESIRE_WARGOAL_BASE` = 3 inside the war goal, `AI_CONQUER_TREATY_DESIRE_NOT_WARGOAL_MULT` 0.5 outside it, 1 if the war has no goal area.
+- + the war CB's `ai_cede_location_desire` script value (root = taker, scope:location, scope:war). Vanilla sets -1000 on CBs that must not take land.
+
+**Reach** (`0x142c697a0`): 1 or 0. The location gets 1 when one of these is true:
+- A neighbor belongs to the taker and has max control above 0 (`0x143108480` is location max control).
+- A path search finds a connection. The search can cross locations already offered to the same taker in this deal (cede location and treaty type 0x19). It ends at a taker location with max control above 0.
+- The CB has `allow_ports_for_reach_ai = yes` (CB +0xb11), the taker has ports, and the location is coastal. Vanilla sets this only on the crusade CB.
+- A taker with no locations uses only the deal's own locations for the search.
+
+**Integration** (`0x142c6aa90`): 0.5 when the deal's new land is over (taker +0x2d4, the cabinet size per the define comment, + `PEACE_DEAL_ADDITIONAL_INTEGRATION_LIMIT`) × `PEACE_DEAL_INTEGRATION_LIMIT_MULTIPLIER`; otherwise 1. It is a score cut, not a block, despite the define comment.
+
+**Geography** (`0x142c6b6b0`). It starts at 1 and compares against the taker's land plus the locations already in the deal:
+- Potential bordergore: the loser's locations around this one would no longer connect to each other. × `AI_CONQUER_TREATY_DESIRE_POTENTIAL_BORDERGORE` (0.005, doubled to 0.01 in one sub-case).
+- Same province as the taker's land or the deal: × `AI_CONQUER_TREATY_DESIRE_SAME_PROVINCE` (3).
+- The loser holds `..._SMALL_AREA_THRESHOLD` (5) or fewer locations in the area: × `..._SMALL_AREA_FACTOR` (1.5).
+- Borders the taker or the deal: × `AI_CONQUER_TREATY_DESIRE_ADJECENT` (5). Not bordering: × 1/5.
+- Far land: the location does not border the taker, and its straight-line map distance from the taker's capital is over `AI_CONQUER_DESIRE_DISTANCE_BASE` + `_PER_AGE` × age index + `_PER_COUNTRY_SIZE` × taker location count. Inside the war goal, nothing changes. Outside the war goal the factor becomes 0. One exception: a positive entry for that location in an AI per-location table (taker +20000, gated by AI flags +0x626c..+0x627c, not named).
+- Enclave bonus: the location borders the taker and no gore was found. With no loser neighbors left, add 10; with one, add 5.
+- Neighbor ratio, last: × (0.5 + 0.5 × T / (T + L)). T counts neighbors that belong to the taker or are already in the deal. L counts neighbors that stay with the current owner. A location mostly surrounded by the loser loses up to half its factor.
+
+**Loser share** (`0x142c6e090`): with k loser locations already in the deal out of N, × N / (N - k) once k > N/2 (100 at k = N). The AI pushes toward full annexation once it holds over half.
+
+**3. Selection** (`0x14804c4d0`, add test `0x148050650`, budget test `0x14804f040`):
+- Sort all items by score, highest first; equal scores put the cheaper first.
+- Go down the list. Add an item if its score is above 0, the deal stays at or under 100 warscore, and the deal cost stays at or under the budget.
+- After each land item, the AI scores the rest again against the bigger deal and sorts again (`0x148050cf0`).
+- Cost only limits; it never ranks. Any positive-score item that still fits goes in, even at × 0.005.
+- `PEACE_KNAPSACK_EXTRAS` (0) extra passes each force one item in first; up to `PEACE_KNAPSACK_EXTRAS_MAX` (3) when the first pass finds nothing. The best total score wins.
+
+**Cost of a location** (`0x142c66cd0` → `0x14289a4c0`):
+- Cost = war goal `conquer_cost` (attacker or defender block of the war goal type) × war worth / (1 + efficiency), clamped to 0.1..99.
+- A location the taker already owns costs its plain war worth.
+
+**War worth** (`0x1426f8960`), the sum of:
+- `WAR_WORTH_BASE` 2
+- min(tax base × `_TAX_BASE_SCALE` 0.13, `_TAX_BASE_CAP` 6)
+- min(population × `_POPULATION_SCALE` 0.02, `_POPULATION_CAP` 4)
+- min(building levels × `_BUILDING_SCALE` 0.025, `_BUILDING_CAP` 10)
+- `_PORT` 1 for a port
+- `_COUNTRY_CAPITAL` 5 for the owner's capital, `_PROVINCE_CAPITAL` 1 for a province capital
+- clamp((development − the taker's average development) × `_DEVELOPMENT_SCALE` 0.05, `_DEVELOPMENT_MIN` -1, `_DEVELOPMENT_MAX` 5)
+- RGO size × `WAR_WORTH_DEVELOPMENT_RGO`. This define is engine-registered but absent from the vanilla file, so it is 0.
+- Some locations are worth 0 (three location flags, not named).
+- `WAR_WORTH_FORT_BASE` and `WAR_WORTH_FORT_LEVEL_SCALE` have no code readers.
+
+**Efficiency** (`0x143172550`), a sum floored at -0.99:
+- Revolt war: only `PEACE_COST_EFFICIENCY_FOR_REVOLT_WAR` (5); nothing else counts.
+- Loser with no overlord (+0x3a00 = -1): + war worth / loser total war worth (`PEACE_COST_ON_SMALL_NATION`). Plus the size discount: clamp((loser total war worth − `PEACE_COST_SIZE_DISCOUNT_THRESHOLD` 100) × `_PER_UNIT` 0.001, 0, `_MAX` 0.5).
+- Fort in the location, controlled by its owner: `_UNOCCUPIED_FORT` -0.15. If no siege was attempted, also `_FORT_NEVER_SIEGED` -0.18.
+- Location culture = taker primary culture: `_FOR_SAME_CULTURE` +0.10. Location religion = taker religion: `_FOR_SAME_RELIGION` +0.10.
+- (taker `power_projection` − loser `power_projection`) × `_FOR_POWER_PROJECTION_DIFFERENCE` 0.001, floored at -1.
+- Loser is the taker's rival: `_VS_RIVAL` +0.33.
+- Taker `global_war_score_efficiency` + location `local_war_score_efficiency`.
+- Different religions: + taker `war_score_vs_other_religion_efficiency`.
+- Taker `lack_of_control_impact_on_warscore` × (1 − location control).
+- Loser is not the war target and not the target's overlord: `_FOR_NON_TARGET` -0.5.
+- Taker is a defender of the war: `_FOR_DECISIVE_DEFENDER` +0.25.
+
+**When the AI sends peace** (`0x147fad390`), checked for each AI and enemy:
+- Cadence: the check runs when the day number matches a per-pair offset modulo `AI_PEACE_CHECK_DAYS` (90) OR modulo `AI_PEACE_CHECK_DAYS_HIGH_WARSCORE` (30). No warscore test gates the second one. 30 divides 90, so every AI checks every 30 days.
+- Override: warscore at 100, the AI fully occupied, or some war-state flags. With an override, the two holds below do not apply.
+- Hold 1: war enthusiasm (`0x142acee40`) over `PEACE_OFFER_ALLY_LEAVE_WAR_ENTHUSIASM` (0.25) and enemy occupation at or under `PEACE_OFFER_OCCUPATION_PERCENTAGE_THRESHOLD` (0.25): no offer.
+- Hold 2: the war is younger than 60 months (`0x14251be60` counts months), the war goal has not hit `WARGOAL_MAX_TICKING_WAR_SCORE` (`0x142cc8770`), and enthusiasm is over `PEACE_OFFER_WAR_ENTHUSIASM_THRESHOLD` (0.6): no offer.
+- Small deal: occupation is under 0.25 and the built deal costs under `PEACE_OFFER_WARSCORE_PERCENTAGE_THRESHOLD` (0.33) of warscore. Then the AI sends only when enthusiasm is at or under `PEACE_OFFER_WAR_ENTHUSIASM_STALE_WAR` (0.5). When required treaties are missing, it compares strengths × `PEACE_OFFER_MISSING_IMPORTANT_TREATIES_STRENGTH_COMPARISON_MULT` (0.1) instead.
+- The CB trigger `ai_wait_with_sending_peace` (vanilla CB readme) also holds the offer until the war stalls.
+
+**Ally shares** (`0x148051de0`). When the leader builds a deal for its side, it splits the budget:
+- Fairness = clamp(`PEACE_OFFER_ALLY_DEFAULT_FAIRNESS` 0.40 + leader `peace_offer_fairness`, 0, 1).
+- Promised allies first: each gets participation × `PEACE_DEAL_PROMISED_LAND_GUARANTEED_PARTICIPATION` (0.75) off the top. P is the sum of these; R = 1 − P.
+- Weight of the leader: participation × `PEACE_DEAL_CONTRIBUTION_PARTICIPATION_FACTOR`.
+- Weight of an ally: (`PEACE_DEAL_BASE_CONTRIBUTION` + participation × `_PARTICIPATION_FACTOR`) × (`_BASE_MODIFIER` 1 + side tax base share × `_TAX_BASE_FACTOR` 0.25 + ally `peace_offer_negotiation_power` × `_NEGOTIATION_POWER_FACTOR` 1 + opinion / `OPINION_MAX` × `_OPINION_FACTOR` 0.5).
+- Each share = R × fairness × weight / total weight. The leader also gets R × (1 − fairness).
+- A non-promised ally under `PEACE_OFFER_ALLY_NOT_ENOUGH_TO_CARE_THRESHOLD` (0.03) gets 0.
+
+**Defines no code reads in 1.4.9** (only the define loader and the console dump touch them): `PEACE_CEDE_CITY_BASE_MULTIPLIER`, `PEACE_CEDE_PROVINCE_ALLY_DESIRE_BASE`, `IDEAL_WARSCORE_DIFFERENCE_THRESHOLD_TO_CONSIDER_PEACE`, `EXPECTED_WAR_SCORE_BASE`, `PEACE_OFFER_WAR_SCORE_THRESHOLD`, `PEACE_TREATY_PROVINCE_BONUS`, `PEACE_OFFER_SEND_PEACE_ENEMY_STRENGTH_FACTOR`, `PEACE_OFFER_ACCEPTANCE_THRESHOLD`, `PEACE_OFFER_TOO_MUCH_ALLY_WARSCORE_THRESHOLD`, `TRANSFER_OCCUPATION_*`, `WAR_WORTH_FORT_BASE`, `WAR_WORTH_FORT_LEVEL_SCALE`. Changing them does nothing.
+
+**Why scattered deals still happen.** Selection fills leftover budget with whatever still fits, in score order. A non-bordering or gore location scores low but stays positive, so it goes in when nothing better fits. The levers:
+- Make gore impossible, not just low: the CB's `ai_cede_location_desire` can subtract 1000 for locations that do not border the taker. Script sees current ownership only, so it also blocks chains of new land inside one deal.
+- Set `AI_CONQUER_TREATY_DESIRE_POTENTIAL_BORDERGORE = 0`. Gore locations then score 0, and the AI never adds them. Any value above 0 only lowers them.
+- Raise `AI_CONQUER_TREATY_DESIRE_ADJECENT` to widen the gap between bordering land (× value) and other land (× 1/value). Do not set it to 0: the code then uses a huge factor for non-bordering land.
+- Lower `expected_warscore_modifier` or the budget defines so less budget is left over.
+- Raise the war goal's `conquer_cost` so each location eats more budget. This also makes the deal smaller for players.
+- The war goal's `allowed_locations` trigger makes a location an invalid demand for everyone, the AI included.
+- Far land outside the war goal already scores 0. Lower `AI_CONQUER_DESIRE_DISTANCE_*` to apply that to nearer land.
