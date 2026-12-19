@@ -183,7 +183,7 @@ mnt_provisions_add_location_food = {
 
 mnt_provisions_add_province_food = {
 	# Province scope, inside the area's food update after the location loop: the main market takes the province's food
-	# minus what went to other markets, plus the stockpile decay at the capital.
+	# minus what went to other markets, plus the stockpile decay at the capital, and the burgher trade capacity.
 	set_local_variable = {
 		name = mnt_provisions_main_market_food
 		value = {
@@ -194,9 +194,36 @@ mnt_provisions_add_province_food = {
 	set_local_variable = { name = mnt_prov_food value = province_food }
 	if = {
 		limit = { local_var:mnt_prov_food > 0 }
-		province_capital = { mnt_provisions_add_capital_decay = { TOTAL = mnt_provisions_main_market_food } }
+		set_local_variable = {
+			name = mnt_food_pres_denom
+			value = { value = local_var:mnt_food_preservation_sum min = 0 add = 1 }
+		}
+		province_capital = {
+			change_local_variable = {
+				name = mnt_provisions_main_market_food
+				add = {
+					value = owner.modifier:global_food_decay
+					add = modifier:local_food_decay
+					min = 0
+					divide = local_var:mnt_food_pres_denom
+					multiply = local_var:mnt_prov_food
+				}
+			}
+		}
 	}
-	scope:mnt_provisions_main_market.location = { mnt_provisions_add_market_food = { FOOD = local_var:mnt_provisions_main_market_food } }
+	scope:mnt_provisions_main_market.location = {
+		mnt_provisions_add_market_food = { FOOD = local_var:mnt_provisions_main_market_food }
+		if = {
+			limit = { local_var:mnt_food_trade_capacity > 0 }
+			if = {
+				limit = { has_variable = mnt_credit_burgher_trade_capacity_running }
+				change_variable = { name = mnt_credit_burgher_trade_capacity_running add = local_var:mnt_food_trade_capacity }
+			}
+			else = {
+				set_variable = { name = mnt_credit_burgher_trade_capacity_running value = local_var:mnt_food_trade_capacity }
+			}
+		}
+	}
 }
 
 mnt_provisions_add_market_food = {
@@ -274,39 +301,46 @@ mnt_food_update_area = {
 }
 
 mnt_food_update_province = {
-	# Province scope. Updates the food balance, the AI weight and the starvation penalty. It also adds each location's
-	# food and burgher trade capacity to the running totals of the location's current market, so a location that moved
-	# counts in its new market.
-	set_local_variable = { name = mnt_food_production value = 0 }
+	# Province scope. Adds the province's food and burgher trade capacity to the running totals of its markets, then
+	# updates the starvation penalty. A location that moved counts in its new market.
 	set_local_variable = { name = mnt_food_consumption value = 0 }
-	set_local_variable = { name = mnt_food_surplus_share value = 0 }
-	# The same loop also gives each market its food total for the provisions demand, so the market pulse reads
-	# one stored number instead of reading every location again. Most provinces lie in one market: the market of
-	# the province capital takes the province's whole sum at once, and only a location in another market adds
-	# its own food to that market.
-	set_local_variable = { name = mnt_provisions_other_market_food value = 0 }
+	set_local_variable = { name = mnt_food_preservation_sum value = 0 }
+	set_local_variable = { name = mnt_food_trade_capacity value = 0 }
+	owner = {
+		set_local_variable = {
+			name = mnt_food_trades_per_burgher
+			value = { value = 1 add = modifier:global_trades_per_burgher }
+		}
+	}
+	# Most provinces lie in one market: the market of the province capital takes the province's whole sum at once, and
+	# only a location in another market adds its own food and trade capacity to that market.
+	set_local_variable = { name = mnt_food_has_main_market value = 0 }
 	if = {
 		limit = { province_capital ?= { exists = market } }
 		province_capital.market = { save_temporary_scope_as = mnt_provisions_main_market }
-		every_location_in_province = {
-			change_local_variable = { name = mnt_food_production add = food_production }
-			change_local_variable = { name = mnt_food_consumption subtract = food_consumption }
-			if = {
-				limit = { num_pop_type:burghers > 0 }
-				mnt_credit_add_burgher_trade_capacity = yes
+		set_local_variable = { name = mnt_food_has_main_market value = 1 }
+	}
+	set_local_variable = { name = mnt_provisions_other_market_food value = 0 }
+	every_location_in_province = {
+		# The engine reports consumption as a negative number.
+		change_local_variable = { name = mnt_food_consumption subtract = food_consumption }
+		change_local_variable = { name = mnt_food_preservation_sum add = modifier:local_food_preservation_efficiency_modifier }
+		if = {
+			limit = {
+				local_var:mnt_food_has_main_market = 1
+				market ?= scope:mnt_provisions_main_market
 			}
-			if = {
-				limit = { NOT = { market ?= scope:mnt_provisions_main_market } }
-				mnt_provisions_add_location_food = yes
+			change_local_variable = {
+				name = mnt_food_trade_capacity
+				add = {
+					value = local_var:mnt_food_trades_per_burgher
+					add = modifier:local_trades_per_burgher
+					min = 0
+					multiply = num_pop_type:burghers
+				}
 			}
 		}
-		mnt_provisions_add_province_food = yes
-	}
-	else = {
-		# With no market at the capital, the province has no main market and no stockpile decay goes to a market.
-		every_location_in_province = {
-			change_local_variable = { name = mnt_food_production add = food_production }
-			change_local_variable = { name = mnt_food_consumption subtract = food_consumption }
+		else = {
 			if = {
 				limit = { num_pop_type:burghers > 0 }
 				mnt_credit_add_burgher_trade_capacity = yes
@@ -314,52 +348,46 @@ mnt_food_update_province = {
 			mnt_provisions_add_location_food = yes
 		}
 	}
-	set_variable = {
-		name = mnt_food_local_surplus
-		value = {
-			value = local_var:mnt_food_production
-			subtract = local_var:mnt_food_consumption
-		}
+	# With no market at the capital, the province has no main market and no stockpile decay goes to a market.
+	if = {
+		limit = { local_var:mnt_food_has_main_market = 1 }
+		mnt_provisions_add_province_food = yes
 	}
+
+	# Only a starving province, or one that still has a penalty, needs its food balance here. The AI reads the balance
+	# of the others through mnt_food_construction_weight when it weighs a food building.
+	if = {
+		limit = {
+			OR = {
+				is_starving = yes
+				has_variable = mnt_food_starvation_demotion
+				has_variable = mnt_food_applied_demotion
+				has_province_modifier = mnt_food_starvation_severity
+				has_province_modifier = mnt_food_starvation_demotion
+			}
+		}
+		mnt_food_update_starvation = yes
+	}
+}
+
+mnt_food_update_starvation = {
+	# Province scope, after mnt_food_update_province counted the food the province eats.
+	set_local_variable = { name = mnt_food_production value = 0 }
+	set_local_variable = { name = mnt_food_surplus_share value = 0 }
+	every_location_in_province = { change_local_variable = { name = mnt_food_production add = food_production } }
 
 	if = {
 		limit = { local_var:mnt_food_consumption > 0 }
 		set_local_variable = {
 			name = mnt_food_surplus_share
 			value = {
-				value = var:mnt_food_local_surplus
+				value = local_var:mnt_food_production
+				subtract = local_var:mnt_food_consumption
 				divide = local_var:mnt_food_consumption
 			}
 		}
 		if = {
-			limit = { local_var:mnt_food_surplus_share >= 0.40 }
-			set_variable = { name = mnt_food_ai_weight value = 1 }
-			set_variable = { name = mnt_food_starvation_severity value = 0 }
-			if = {
-				limit = { has_province_modifier = mnt_food_starvation_severity }
-				remove_province_modifier = mnt_food_starvation_severity
-			}
-		}
-		else_if = {
 			limit = { local_var:mnt_food_surplus_share >= 0 }
-			# Ease the weight from 10 at break-even to 1 at a 40% surplus.
-			set_local_variable = {
-				name = mnt_food_weight_taper
-				value = {
-					value = 0.40
-					subtract = local_var:mnt_food_surplus_share
-					divide = 0.40
-				}
-			}
-			set_variable = {
-				name = mnt_food_ai_weight
-				value = {
-					value = 9
-					multiply = local_var:mnt_food_weight_taper
-					multiply = local_var:mnt_food_weight_taper
-					add = 1
-				}
-			}
 			set_variable = { name = mnt_food_starvation_severity value = 0 }
 			if = {
 				limit = { has_province_modifier = mnt_food_starvation_severity }
@@ -367,7 +395,6 @@ mnt_food_update_province = {
 			}
 		}
 		else = {
-			set_variable = { name = mnt_food_ai_weight value = 10 }
 			set_variable = {
 				name = mnt_food_starvation_severity
 				value = {
@@ -442,7 +469,6 @@ mnt_food_update_province = {
 		}
 	}
 	else = {
-		set_variable = { name = mnt_food_ai_weight value = 1 }
 		set_variable = { name = mnt_food_starvation_severity value = 0 }
 		if = {
 			limit = { has_province_modifier = mnt_food_starvation_severity }
@@ -453,7 +479,7 @@ mnt_food_update_province = {
 	# A fed province with strong room to spare (>=10% surplus or >=74% stores — just below EU5's
 	# FOOD_PROVINCE_LOCAL_RESERVE_RATIO = 0.75 cap for food-importing provinces) reopens 10% of closed jobs
 	# and places each month; a fed province with >=50% granaries (including import-fed urban provinces with
-	# local_surplus <= 0) reopens at 5%/month so cities never stay frozen in job-closure; a fed province with
+	# no food surplus) reopens at 5%/month so cities never stay frozen in job-closure; a fed province with
 	# a modest positive surplus below 50% stores reopens gradually at 4%/month.
 	if = {
 		limit = {
