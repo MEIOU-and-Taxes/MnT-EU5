@@ -865,5 +865,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 
 ##### 0.3.1
 
+### Balance
+- Reduce T1 Local Governor and Lieutenancy upkeep cost
+
 ### Fixes
 - Add fruit and olive output malus to raised_levies modifier
