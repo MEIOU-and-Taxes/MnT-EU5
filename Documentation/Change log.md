@@ -876,6 +876,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Making bribing mercs cost more than hiring them
   - In Vanilla bribing mercs cost 0.6x base unit price because logic, cheaper than origanally hiring them which is 0.8x
   - Make this cost 1.6x to be twice as much for bribing to your side than its original hirer paid
+- Nerf base inflation from -0.2% back to Vanilla's -0.1%
+  - Aka nerf minting a lot, try to stop too much influx of money into the economic loop
 
 ### Fixes
 - Add fruit and olive output malus to raised_levies modifier
