@@ -872,7 +872,10 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
   - Allow peasants to crew them too, not just laborers and take peasants into account too for calculating size of the levy
   - Allow to build in coastal locations that have at least one level of the fish RGO building (any of its 3 tiers) or Pearls RGO-building or fishing village 
   - Increase amount of boats but decrease number of dudes it can transport to 100 (to make it truly worse than cog)
-  - Change intended to help mainly small coastal nations be able to transport troops over sea without needing a professional navy 
+  - Change intended to help mainly small coastal nations be able to transport troops over sea without needing a professional navy
+- Making bribing mercs cost more than hiring them
+  - In Vanilla bribing mercs cost 0.6x base unit price because logic, cheaper than origanally hiring them which is 0.8x
+  - Make this cost 1.6x to be twice as much for bribing to your side than its original hirer paid
 
 ### Fixes
 - Add fruit and olive output malus to raised_levies modifier
