@@ -867,6 +867,7 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 
 ### Balance
 - Reduce T1 Local Governor and Lieutenancy upkeep cost
+- Buff assaulting forts so that its actually somewhat viable sometimes instead of just being press button to delete your army
 
 ### Fixes
 - Add fruit and olive output malus to raised_levies modifier
