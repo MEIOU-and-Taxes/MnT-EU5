@@ -878,6 +878,9 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
   - Make this cost 1.6x to be twice as much for bribing to your side than its original hirer paid
 - Nerf base inflation from -0.2% back to Vanilla's -0.1%
   - Aka nerf minting a lot, try to stop too much influx of money into the economic loop
+- Added fur as a currency type, with one as pure fur and one as fur and silver, for countries with limited access to silver, gold, and copper
+  - Russian language (including Novgorodian dialect) culture countries now use fur as currency by default, and the mint the denga event as Muscow now allows you to change to a mix of silver and fur as currency
+  - Swedish copper coins minting option now nerfed to normal minting levels instead of being randomly 2x better
 
 ### Fixes
 - Add fruit and olive output malus to raised_levies modifier
