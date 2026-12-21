@@ -872,7 +872,7 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - War score efficiency grows with the average tax base per location in the world so late game conquest scaling is more reasonable.
   - Conquered land now adds +25% separatism instead of +50%
   - Increase settler pull from newly conquered land has been removed
-  - Looting causes five times the antagonism and war exhaustion
+  - Looting wealth causes five times the antagonism and twice the amount of war exhaustion
 - Restore Kingdom of Lombardy Cabinet Action for Milan nerfed to be less OP within our Autonomous Integration system
   - From 1.5 montly integration to 0.5
 
