@@ -892,3 +892,6 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Wanting the land of a country counts four times as much against offering it an alliance and against keeping one
 <!-- TODO(AI-Writing Needs Review) -->
 - Great powers keep an ally whose land they want four times less readily, regional powers twice less, and hegemons ten times less
+<!-- TODO(AI-Writing Needs Review) -->
+- New alliance line "Their Enemies Would Become Ours": a country is less willing to ally or stay allied with a partner whose rivals and hostile neighbors are not yet its own enemies. Strong and nearby enemies count the most
+- New alliance line "Allied to Their Enemy": -30 when a country is already allied to an enemy of the other
