@@ -904,3 +904,6 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Aggressive and expansionist AIs plan wars more often, and defensive, friendly and cautious AIs less often. Isolationist AIs never plan a war on their own
 <!-- TODO(AI-Writing Needs Review) -->
 - AI great powers and regional powers annex their vassals and stop releasing new ones
+<!-- TODO(AI-Writing Needs Review) -->
+- AI gold importance now compares a country's treasury to its own tax base, not to a world average. A country in debt or with a small treasury values gold more. Monthly income no longer counts, because the game already values gold more when the balance is low
+- A small country counts its treasury against at least 250 gold, so it does not feel rich before it can pay for a building
