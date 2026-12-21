@@ -920,6 +920,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Buildings without their own price cost 250 gold in the first two ages, then 500, 1,000, 1,500 and 2,000 gold
 <!-- TODO(AI-Writing Needs Review) -->
 - A new level of a building costs the same as the first level, for all building kinds
+<!-- TODO(AI-Writing Needs Review) -->
+- Each level of a guild, workshop or manufactory, and of its company version, gives the burghers +5% power in the location
 
 ### Fixes
 - Add fruit and olive output malus to raised_levies modifier
