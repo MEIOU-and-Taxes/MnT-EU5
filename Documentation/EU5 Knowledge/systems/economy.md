@@ -24,6 +24,8 @@ A price is a block in `in_game/common/prices/`. The readme lists the fields: `go
 
 Many systems use prices: buildings, roads (`build_paved_road`), RGO expansion (`expand_rgo_farming`), privileges, and diplomacy.
 
+A price field takes only a number or the name of a constant script value, as in `gold = build_price_age_of_tradition`. A script value that reads the game, such as `value = 100 add = total_building_levels`, fails at load with "Malformed token" and "Matching scriptvalue, but of wrong type", and the price charges 0 gold. So a price cannot change per location (tested 1.4.10, 2026-12-17).
+
 Every price has these parts. Vanilla and the mod both follow this pattern (example: `build_price_farming_village` in MnT):
 
 1. The block: `my_price = { gold = 100 }`.
@@ -118,11 +120,21 @@ User explanation, 2026-10-28. Exact formulas are not relevant for design work.
 - TRADE_SEA_MULTIPLIER scales the sea part of every path in a new game (0.1 against vanilla 0.3 gives exactly one third). An earlier test showed no effect because Happy's Bugfixes `hb_defines.txt` sets it to 0.2 and loads after `01_dws_defines.txt`. Define files load in name order, so the last file wins. The trade_sea_efficiency modifier also divides the sea part of the route by (1 + value).
 - At game start about 75% of trades already pay distance cost (base trade_range 300, divisor 800). About 8% of sea trades change between land and boat more than twice.
 - Midgame (user's 1573 Byzantium save, vanilla values): trade range advances raise range to about 1050, so only about 20% of goods move past range. The world uses 76% to 89% of its merchant capacity. Early game and midgame need separate tests for any trade capacity change.
-- The save stores the path and cost of every market pair (trade_path_manager, market_pair_costs: path, trade_port_cost, trade_sea_cost, trade_land_cost, cost). The game builds this table at game start. Loading a save keeps the old table, so TRADE_PORT_COST and the TRADE_PATH_* defines change nothing in an existing save (tested: port cost 30, 60, 100 and 150 gave identical route costs on a 1573 save). create_market does not rebuild the old pairs. Test path defines only in a new game.
+- The save stores the path and cost of every market pair (trade_path_manager, market_pair_costs: path, trade_port_cost, trade_sea_cost, trade_land_cost, cost). The game builds this table at game start. Loading a save keeps the old table, so TRADE_PORT_COST and the TRADE_PATH_* defines change nothing in an existing save (tested: port cost 30, 60, 100 and 150 gave identical route costs on a 1573 save). create_market does not rebuild the old pairs. Test path defines only in a new game, or run the save for at least 12 months (see the next line).
+- The monthly tick of the trade path manager refreshes the pair table in parts (decoded, 1.4.10 0x1434f4870; not checked in game). While the set of markets stays the same, it takes the next N / 12 markets (rounded up) each month and searches the path from each of them to every other market again, so every pair refreshes once a year. When the set of markets changes, it builds the pairs of the new markets at once instead. The earlier save tests above did not see this refresh. The rebuild is 0x1434fc420 and the search per source market is 0x1434ffa50. The task is `941_TradePathMonthlyUpdate`: about 48 ms a month at about 130 markets (1787 save).
 - Route cost = (trade_port_cost + trade_sea_cost / (1 + trade_sea_efficiency) + trade_land_cost) x MERCHANT_ROUTE_COST_MULTIPLIER (5). trade_port_cost is TRADE_PORT_COST per change between land and boat. The pair "cost" field is the same sum x TRADE_PATH_TRAVEL_COST_MULT (10), without sea efficiency.
 - The trade path search is not an exact shortest-path search, and it is not symmetric. In an MnT 1337 save, 203 of 939 land-only market pairs had a different path back than out, at a different cost (save, 1.4.10). Land step costs are the same in both directions; sea step costs are not.
 - New game path tables (15006 pairs): at TRADE_PORT_COST 5, 17% of pairs have 3+ sea legs and 54% cross land between two sea legs. At 30: 0% and 35%, route cost x1.20. At 60: 28%, x1.45. At 100: 17%, x1.75. Suez is about two thirds of the crossings left at 30; Tehuantepec stays even at 100.
 - The flat trade_range of advances uses INJECT add semantics: INJECT trade_range = -125 on a 250 advance gives 125 (measured: BYZ 1050 vanilla, 525 with all three age advances halved).
+
+### Who may trade in a market (exe 1.4.10, 2026-12-19)
+
+- A country may trade in a market when its capital is in that market, when it owns the market center, or when the gate 0x1434eb5b0 passes for the owner of the market center (decoded). The gate fails when the two countries are enemies, when an embargo stands between them, or when the market owner has `trade_isolation` and gives the trader no exemption.
+- A scripted relation with `is_exempt_from_isolation = yes` gives the exemption, from the giver (the market owner) to the receiver. Vanilla has one: `exclusive_trade_rights_with_isolated`. Script can make and remove relations with `create_relation` and `remove_relation`. So `trade_isolation` on every market owner plus such a relation closes all foreign markets by default and opens them one country at a time (decoded, not tested in game).
+- The gate looks only at the two end markets, not at the countries along the route. The AI applies it when it collects candidate markets, and the monthly trade update (0x1440a2250) applies it to the source and the target of every trade and cancels the trade when it fails (decoded).
+- The AI candidate filter (0x1432597b0) also drops a market whose center the country has not discovered (decoded).
+- Nothing in the route search (0x1432fbd50) reads a country or a modifier: it uses only the map and the state of canals. So script cannot close the route between two given markets (decoded).
+- `in_trade_range_of` compares the route cost with the country's trade range (0x1434ebcf0). Trades past the range are still possible; they use more capacity (decoded).
 
 ### Burgher trade, transport cost and tax base (exe 1.4.9 and game, 2026-12-02)
 
@@ -156,6 +168,11 @@ Each fact names how it was confirmed.
 - `location_potential_tax_base` reads location field +0x11d0, and `location_tax_base` reads +0x11d8 (decoded trigger evaluators). The payout routine adds the full amount to +0x11d0 and amount x control to +0x11d8.
 - Potential tax base stays the same all month and changes only on the 1st (daily game samples, 1345).
 - Potential tax base at a month tick = last month's sum of `building_profit` over `every_buildings_in_location` + burgher trade profit (1487 save, 3,926 locations). With burgher trade off, the two sides match to 0.001. `building_profit` already includes building levels.
+- `building_profit` and `building_potential_profit` leave out the cost of maintenance goods, so both read about 0 for a building that only has upkeep (1787 save, 2026-12-18). They cannot replace a script that prices building maintenance.
+- `location_net_building_profit` = the tax the location pays to the treasury (each estate's tax base here x its `estate_tax_percentage`) - the sum of `Building.GetUpkeep` over all buildings here, estate and foreign buildings included (decoded 0x141dc5490, 0x1430cf860; game test on 411 locations, 1638: largest error 0.00003, exe 1.4.9).
+- `Building.GetUpkeep` = `building_goods_input` x price, summed over the maintenance inputs, / min(1, location `market_access`) x `Building.GetInputGoodsAccess` (the share of the inputs that arrived) x the owner's `building_upkeep_multiplier` (game test, five months of 1638, about 1,200 buildings a month: 92% to 96% within 2%). It changes only on the 1st.
+- The country value `last_months_building_maintenance` leaves out estate buildings and includes buildings abroad (1637 save: median 0.996 of the summed `upkeep`, 0.80 with estate buildings added).
+- Script cannot read an estate's tax base in one location. It can rebuild the split from pops x `tax_per_pop`: laborers, soldiers and peasants count for the peasants, and (1 - `peasant_enfranchisment`) of that weight goes to the nobles. The rebuilt tax is within 0.1% in 75% of locations and within 0.9% in 95% (game test 1638, 261 locations).
 - Burgher trade was about 1% of potential tax base in the 1487 save (countries with 150+ locations). 425 of 3,926 locations earned more than 0.05. It reached 60% to 74% of potential tax base in small trade posts (Manigango, Onyuu, Batang).
 - Burgher trade per location in script = potential tax base - last month's cached `building_profit` sum. Not tested: whether a monthly on_action reads `building_profit` before or after the engine update.
 
@@ -260,6 +277,9 @@ Related: [Token Notes](../script/language.md#token-notes), [When Modifiers Take 
 
 - A building's `modifier` block applies once per built level *(user)*. Levels still under construction do not apply it yet *(user)*.
 - `raw_modifier` is not a plain level count: it scales with staffing or input access (see the INJECT notes on the script language page). A one-level production building gave 0.85 or 0 of its `raw_modifier` line (tested 2026-10-03). For an exact level count, read `"location_building_level(building_type:X)"` in a script value.
+- `"location_building_level(building_type:X)"` as a value, and the trigger without `owner`, count only the location owner's buildings. A foreign building type returns 0. A second argument (`|scope:owner`) is ignored and also returns 0. Iterate `every_foreign_buildings_in_location` with a `building_type` limit and `add = building_level` instead; `is_building_owned_by = scope:owner` picks one owner. This works in a `max_levels` value (tested 1.4.10, 2026-12-19).
+- Supported building levels: the levels that count toward a location's limit (`Location.GetNumBuildingLevelsTowardLimit`) are the levels of every building there except `is_foreign` types, plus a per-building extra that is probably its levels under construction (UNVERIFIED). No other building type field exempts a building. (decoded, 1.4.10 0x1430d9800, type +0xd8d)
+- `free_building_levels` in a building's `modifier` block gives level x input fulfillment x employment share, so an empty building uses a level and gives none back (decoded, 1.4.9 0x1431b07c0; not checked in game).
 - Lowering `max_levels` below the levels already built removes nothing; the built levels stay *(user)*.
 - A building's skill and expertise use always equals its employment: 1 per 1,000 workers. There is no separate use amount or conversion rate to tune. To change what a building uses, change its `employment_size`.
 - `allow` is the country gate (can the country see the building), and `location_potential` is the placement gate. Both run at location scope, with `scope:actor` set to the building country when a country builds. `country_potential` is the gate at country scope.
@@ -370,6 +390,30 @@ Each fact names how it was confirmed. "Emulated" means the engine function ran o
 Keywords: food price, FOOD_PRICE, food stockpile, food balance, months of food, expensive_food_in_location, cheap_food_in_location, FOOD_PRICE_IMPACT_ON_PRICES
 Related: Market price of a good; Market stockpile; pops.md engine-applied static modifiers
 
+### Market food capacity (exe 1.4.10, 2026-12-19)
+
+- Market food maximum = the sum over its provinces of `FOOD_CAPACITY_FACTOR` (1.0) x the province's food capacity. A province counts in the market of its capital location, even when its other locations belong to another market. Market access does not matter (decoded 0x14324cb30, 0x14335e5f0; market +0x68, province +0x5c0).
+- Province food capacity = the sum over its locations of `local_food_capacity` x max(0, 1 + owner `global_food_capacity_modifier` + the location's `local_food_capacity_modifier`). The owner's `global_food_capacity` is added once per province, not once per location, and is scaled by the global modifier in the same way (decoded 0x143356580, 0x144007500).
+- The market store and the province stores are separate. So a province's capacity counts twice in the world's food storage: once for its own store and once for its market's store.
+- Once a month, after the food purchases, the engine clamps the market food to 0..maximum. Food above the maximum is deleted (decoded 0x143255640).
+- Population, market center, roads and `maximum_stockpile_capacity` play no part. `maximum_stockpile_capacity` caps goods, not food. No engine code reads the define `REGIONAL_FOOD_BASE_CAPACITY`.
+- Save check of the market sum only: the stored province capacities add up to the stored maximum of every market in two MnT saves, 1437 (121 markets) and 1787 (136 markets). The province formula is from the code alone. The save leaves out a province capacity of exactly 100, the default.
+
+Keywords: market food stockpile, maximum food stockpile, food capacity, market_max_food, GetMaxFoodStockpile, local_food_capacity, global_food_capacity, local_food_capacity_modifier, global_food_capacity_modifier, FOOD_CAPACITY_FACTOR, province_max_food, granary
+Related: Market food price; Food sales and purchases between provinces; Market stockpile
+
+### Food sales and purchases between provinces (exe 1.4.10, 2026-12-19)
+
+- Each month a province with access to its market sells all stored food above `FOOD_PROVINCE_LOCAL_RESERVE_RATIO` (0.75) x its capacity. The sale is also the only way its food reaches the market store (decoded 0x14335e5f0, province +0x5d8 negative). A province below that level with a food deficit buys from the market store (decoded 0x143255640, province +0x5d8 positive).
+- Sale income = food sold x market food price, shared between the crown (by crown power) and the estates. No modifier and no define of its own enters the crown's share (decoded 0x1427613d0). `food_purchase_efficiency` acts on purchases only (decoded 0x142780d30).
+- The sale income cannot be switched off alone. The price target has a fixed floor of 0.01, so `FOOD_PRICE` 0 still settles near 0.01. `MONTHLY_PRICE_CHANGE` 0 would freeze the price, but goods prices use the same define (decoded 0x14324e450). A reserve ratio of 1 or more stops the sale, and with it the supply of the market store.
+- New markets start at a food price of `FOOD_PRICE` (decoded 0x1425d5e30).
+- `market_monthly_food_balance` (market scope) reads market +0x30: food sold to the market minus food bought from it, plus the store's own decay (decoded 0x141de71b0). `market_food_traded` reads +0x78, a different field. In a 1437 MnT save the balances summed to 181,054, equal to province sales (209,754) minus province purchases (28,700).
+- So `market_monthly_food_balance` x `food_price` is the net gold the food trade adds to the world in that market, as long as `food_purchase_efficiency` is 0.
+
+Keywords: food sale, food income, food expense, food_purchase_efficiency, FOOD_PROVINCE_LOCAL_RESERVE_RATIO, market_monthly_food_balance, market_food_traded, FOOD_INCOME, crown power
+Related: Market food price; Province food balance
+
 ### Province food balance (tested in game, 2026-12-16)
 
 - `province_monthly_food_production` (province scope) is the province's net food change per month, not its production. It equals the GUI value `Province.GetMonthlyFoodChange` and the headline of the province food tooltip.
@@ -390,4 +434,7 @@ Related: Market food price; Market stockpile
 - Merchant trades take goods out of the exporting stockpile and put them into the importing stockpile in the same pass (decoded 0x1425ddfd0). A merchant trade moves at most the exporting stockpile, at most a per-good export amount (entry +0x70, not decoded) and at most its planned volume.
 - Stockpile release ("extra trade" supply): when a stockpile is at least `MARKET_MIN_STOCKPILE_TO_ALLOW_EXTRA_TRADE` (0.5) of the cap, the market offers stockpile x `MARKET_STOCKPILE_PERCENTAGE_FOR_EXTRA_TRADE` (0.05) x ramp as extra supply for trade. The ramp rises from 0 at fill 0.5 to 1 at `MARKET_STOCKPILE_FULL_EXTRA_TRADE_THRESHOLD` (0.75) (decoded 0x14325d690; emulated).
 - A release that ran last month continues below 0.5. Then the ramp goes from 0 at fill 0.4 to 1 at fill 0.5. The 0.1 band is fixed in the engine (emulated: fill 0.45 gives 1.125 of a 100 cap with last month's release, 0 without).
+- Re-read on 1.4.10 (0x1432609d0): above the 0.5 threshold, release = stockpile x 0.05 x (fill - 0.5) / (0.75 - 0.5), capped at a ramp of 1. The continuing release below 0.5 uses (fill - 0.4) / 0.1. So a stockpile that falls just below 0.5 releases almost the full 5%, and one just above 0.5 releases almost nothing. A market with a cap of 0 releases nothing. The save stores the release as `extra_supply_from_stockpile`; in two MnT saves no provisions release was above 5% of its stockpile.
+- No define ties demand to a good's own stockpile. The three release defines have one reader (0x1432609d0), and `STOCKPILE_TRADE_IMPACT_ON_SUPPLY_SCALE` has one reader, the supply used for the price (0x14324df80). All four are global: they act on every good in every market.
+- Save check with the scale at 1 (MnT 1387, 1.4.10, start 0, full 1.0, share 0.01): the release followed stockpile x 0.01 x fill, and it lowers prices in step with release / supply. Against a run with the scale at 0, the median price fell 6% where the release was near 0, 16% where it was 10% to 30% of supply, and 46% where it was above supply. One capacity serves every good, so a good with a small monthly supply is affected most.
 - The release only feeds trade routing. It changes the price only through `STOCKPILE_TRADE_IMPACT_ON_SUPPLY_SCALE`, which is 0 in vanilla.
