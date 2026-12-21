@@ -910,6 +910,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - The wage rate and the gross output tooltip leave out subsistence output
 <!-- TODO(AI-Writing Needs Review) -->
 - The market food price and the cost of buying food go back to their vanilla values
+<!-- TODO(AI-Writing Needs Review) -->
+- A full goods stockpile now lowers the price of its good by adding 1% of its capacity to the supply
 
 ### Fixes
 - Add fruit and olive output malus to raised_levies modifier
