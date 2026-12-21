@@ -957,6 +957,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Market buildings and development give five times as much market stockpile capacity
 <!-- TODO(AI-Writing Needs Review) -->
 - The trade range advances give 833 range in the Renaissance and Discovery and 667 in the Reformation and Revolutions, up from 100 and 80, so trade reach grows with the ages
+<!-- TODO(AI-Writing Needs Review) -->
+- Population capacity rework: location size is the base, climate, terrain, vegetation and location rank scale it by a share, the equator line corrects the size of northern land, buildings lower it per level, and the main farming tech of each age raises it by 25%
 
 ### Fixes
 - Add fruit and olive output malus to raised_levies modifier
