@@ -955,6 +955,9 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
   - Rubble no longer employs laborers or has a stone producing production method.
   - Estates can always clear rubble, even with no wealth or while in debt in the location
 - Caravan stop now requires camels instead of horses to build and its trade capacity got a nerf (1 -> 0.8)
+- Requirements for Locations to be able to build Horse RGO-buildings loosened
+  - Hills and Plateau topography Locations are now eligible
+  - Cold Steppe and Hot Steppe Climates are now eligible
 
 #### Government and Estates
 - Reduce T1 Local Governor and Lieutenancy upkeep cost
