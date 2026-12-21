@@ -884,3 +884,7 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 
 ### Fixes
 - Add fruit and olive output malus to raised_levies modifier
+
+### Diplomacy
+<!-- TODO(AI-Writing Needs Review) -->
+- Wanting an ally's land now counts against an alliance at any opinion, not only below 150 opinion
