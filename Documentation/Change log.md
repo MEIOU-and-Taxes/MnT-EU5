@@ -939,6 +939,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 
 ### Fixes
 - Add fruit and olive output malus to raised_levies modifier
+<!-- TODO(AI-Writing Needs Review) -->
+- A company can buy out a building in a location that has no free building levels, because the buyout moves levels and adds none
 
 ### Diplomacy
 <!-- TODO(AI-Writing Needs Review) -->
