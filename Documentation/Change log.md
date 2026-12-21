@@ -934,6 +934,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - The RGO of a location's own raw material gets +0.5 Ideal RGO Size. The RGO max level tooltip shows it as its own line
 <!-- TODO(AI-Writing Needs Review) -->
 - Development raises RGO size a fifth as much as before, and the extra copper size is gone
+<!-- TODO(AI-Writing Needs Review) -->
+- Farming RGO size from its building goes from 0.15 to 0.05
 
 ### Fixes
 - Add fruit and olive output malus to raised_levies modifier
