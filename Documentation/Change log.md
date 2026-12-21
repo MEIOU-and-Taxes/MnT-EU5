@@ -932,6 +932,11 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Base trade range modifiers reverted to vanilla values. This means a lower base trade distance and larger relative increases over time. Trade capacity costs now grow half as fast with route distance past the trade range
   - Each generic light ship advance now gives +10% sea trade efficiency, and each generic supply cart advance now gives +10% land trade efficiency
   - Merchants' Quarters now give +2 trade advantage, trade capacity and burgher trade capacity, up from +1.5, and Grand Marketplaces give +3, up from +2
+- Market/Staple Town Rights tweaks:
+  - No longer gives double the amount of intended marketplace levels
+  - Harbor capacity -> trade embark/disembark efficiency (for the staple rights)
+  - Market access -> local trade capacity modifier (for the market rights)
+  - All give some local burgher power
 
 #### Buildings and RGOs
 - RGO tiers are now more expensive with each upgrade. Cost per level scaling has been removed due to AI being unable to understand it.
@@ -978,7 +983,6 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Setup issues with the locations of Barletta, Famagusta and Mechelen resolved
 - The gross output tooltip of the location window now lists local goods again
 - The economy dashboard was corrected to account for changes with how subsistence agriculture is valued by local wealth.
-- Market/Staple right no longer give twice the amount of extra marketplace building levels
 
 ### Diplomacy
 - AI Conquer desire now affects the decision to accept or maintain an alliance 4x more strongly
