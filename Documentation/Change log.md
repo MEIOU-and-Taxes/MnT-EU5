@@ -945,6 +945,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Estates no longer have a national limit on how much gold they move into their locations each month
 <!-- TODO(AI-Writing Needs Review) -->
 - A neglected estate lowers pop demand by 10% instead of 5%
+<!-- TODO(AI-Writing Needs Review) -->
+- Neglected peasants lower the growth of peasants, laborers and soldiers by 5% instead of 0.05%
 
 ### Fixes
 - Add fruit and olive output malus to raised_levies modifier
