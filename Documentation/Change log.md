@@ -1001,3 +1001,7 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - One level of a provisions building can be converted into another kind at once for 25 gold, with buttons in the building tooltip. The AI converts levels when the other kind pays more
 <!-- TODO(AI-Writing Needs Review) -->
 - Estates take down one level of their worst building in a location when it does not pay, and get half of its price back. In the largest locations they also take down one level of their second worst building
+
+### Quality of Life
+<!-- TODO(AI-Writing Needs Review) -->
+- The economy dashboard counts subsistence output on its own and leaves it out of the surplus of estate owners and enterprises
