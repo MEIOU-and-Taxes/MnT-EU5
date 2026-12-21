@@ -939,6 +939,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 <!-- TODO(AI-Writing Needs Review) -->
 - Each estate pays every month for the provisions its pops buy in a location, at the price of provisions there (Provisions Demand). Tribesmen eat none
 - Location wealth charges the same provisions price as its tooltips show, until the next update of the location
+<!-- TODO(AI-Writing Needs Review) -->
+- Estates start a new kind of building less readily the more kinds a location already has: 2% less weight for each building there
 
 ### Fixes
 - Add fruit and olive output malus to raised_levies modifier
