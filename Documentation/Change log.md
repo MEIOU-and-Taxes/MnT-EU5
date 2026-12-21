@@ -1012,3 +1012,5 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 <!-- TODO(AI-Writing Needs Review) -->
 - The building tooltip has a lock button that keeps the production methods as the player set them
 - Production method slots with many methods wrap to a new row
+<!-- TODO(AI-Writing Needs Review) -->
+- The location population tooltip lists its population capacity modifiers line by line
