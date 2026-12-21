@@ -902,3 +902,5 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 <!-- TODO(AI-Writing Needs Review) -->
 - AI personality now matters more for how often the AI plans wars. Each 10% of aggressiveness changes the chance to plan a war by 10%, instead of by 1%
 - Aggressive and expansionist AIs plan wars more often, and defensive, friendly and cautious AIs less often. Isolationist AIs never plan a war on their own
+<!-- TODO(AI-Writing Needs Review) -->
+- AI great powers and regional powers annex their vassals and stop releasing new ones
