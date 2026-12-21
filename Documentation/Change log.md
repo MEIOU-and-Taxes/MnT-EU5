@@ -936,6 +936,9 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Development raises RGO size a fifth as much as before, and the extra copper size is gone
 <!-- TODO(AI-Writing Needs Review) -->
 - Farming RGO size from its building goes from 0.15 to 0.05
+<!-- TODO(AI-Writing Needs Review) -->
+- Each estate pays every month for the provisions its pops buy in a location, at the price of provisions there (Provisions Demand). Tribesmen eat none
+- Location wealth charges the same provisions price as its tooltips show, until the next update of the location
 
 ### Fixes
 - Add fruit and olive output malus to raised_levies modifier
