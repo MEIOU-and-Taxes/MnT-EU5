@@ -940,3 +940,7 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 ### Backend changes
 <!-- TODO(AI-Writing Needs Review) -->
 - The unit maintenance generator writes the recruitment goods of each land unit age from its monthly goods
+
+### Features
+<!-- TODO(AI-Writing Needs Review) -->
+- Markets get goods stockpile capacity from the food they can store: 1 for every 10 food (Market Food Capacity)
