@@ -976,3 +976,9 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Company buildings now share the max level of the domestic building they copy. Levels that companies own count against the domestic max level, and the other way around. The max level tooltip shows both
 <!-- TODO(AI-Writing Needs Review) -->
 - New good: Packaged Provisions, which lets prepared food be traded between markets. Banning food exports also bans it
+<!-- TODO(AI-Writing Needs Review) -->
+- Three buildings now handle provisions. They replace the windmill, fishmonger, butcher, game warden and produce market
+  - Provisions Market: turns food goods into provisions, now also from a single food good
+  - Provisions Export Market: turns food goods and packaging into packaged provisions
+  - Provisions Import Market: turns packaged provisions into provisions
+  - The Provisions Market and Provisions Export Market share a max level from the food farms in the location. The Provisions Import Market's max level comes from the food its population eats

@@ -39,6 +39,8 @@ from tools.generators_from_game_data.generators.building_setup.building_setup im
     Problem, long_path, read_multipliers, read_number, read_settings_file)
 from tools.shared.fetch_logs import get_from_config  # noqa: E402
 from pdx_tree import get, load_folder  # noqa: E402
+sys.path.insert(0, str(SCRIPT_FOLDER.parent))
+from provisions_files import VALUE_FILES, copies_that_differ, read_game_values  # noqa: E402
 
 SETTINGS_FILE = SCRIPT_FOLDER / "provisions_methods_settings.txt"
 BACKUP_FOLDER = SCRIPT_FOLDER / "backups"
@@ -48,6 +50,10 @@ BACKUP_NAME = re.compile(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d(_\d+)?")
 METHOD_FOLDERS = ["in_game/common/building_types", "in_game/common/production_methods"]
 SCRIPT_VALUE_FOLDERS = ["main_menu/common/script_values", "in_game/common/script_values"]
 PROVISIONS = "provisions"
+# Provisions packed for trade. The good itself carries almost no food; food_per_unit in the settings
+# has the food that the Provisions Import Market makes from one unit.
+PACKAGED = "packaged_provisions"
+FOOD_OUTPUTS = (PROVISIONS, PACKAGED)
 # A recipe entry with no input good: food the method makes from nothing, such as milk
 MILK = "milk"
 GENERAL_SETTINGS = ("food_per_unit", "milk_food", "efficiency", "min_profit", "max_profit", "round_food_inputs", "round_percent_inputs", "fixed",
@@ -67,7 +73,7 @@ BUILDING_EFFICIENCY = {}
 SETTINGS_HEADER = """\
 # PROVISIONS METHODS SETTINGS
 #
-# Every production method that makes provisions. The script works out each method's input amounts
+# Every production method that makes provisions or packaged provisions. The script works out each method's input amounts
 # from these settings.
 # Run after editing (py on Windows):
 #     python3 tools/generators_from_game_data/generators/provisions_methods/provisions_methods.py
@@ -96,7 +102,7 @@ SETTINGS_HEADER = """\
 #                     provisions slot: the building's own good with no inputs, at spare_labor_output from
 #                     [general]. It adds the method when it is missing.
 # One section per method, named like the method:
-#     food_out        Food the method makes per building level. 10 food is 1 provisions.
+#     food_out        Food the method makes per building level. 10 food is 1 provisions or 1 packaged provisions.
 #     recipe          Each good's percent of the input food. The total must be 100.
 #                     With fixed = inputs: each good's amount, like { "fish": 0.2 }. food_out then comes from the inputs and is not read.
 #                     "milk" needs no input good. A method with no recipe and no food_out makes nothing.
@@ -187,8 +193,8 @@ def read_game():
     methods = {}
 
     def add(name, block, owner):
-        if isinstance(block, list) and get(block, "produced") == PROVISIONS:
-            entry = methods.setdefault(name, {"block": block, "owners": []})
+        if isinstance(block, list) and get(block, "produced") in FOOD_OUTPUTS:
+            entry = methods.setdefault(name, {"block": block, "owners": [], "produced": get(block, "produced")})
             if owner:
                 entry["owners"].append(owner)
 
@@ -454,9 +460,18 @@ def differs(old, new):
     return abs(old - new) > SAME * max(abs(old), abs(new), 1e-9)
 
 
-def margin(inputs, output, prices):
+def output_food(method, food_per_unit, food_per_provisions):
+    """Food in one unit of what the method makes."""
+    if method["produced"] == PROVISIONS:
+        return food_per_provisions
+    if method["produced"] not in food_per_unit:
+        raise Problem(f'In [general], food_per_unit needs {method["produced"]}, because some methods make it.')
+    return food_per_unit[method["produced"]]
+
+
+def margin(inputs, output, prices, produced=PROVISIONS):
     """Share of the output's value left after paying for the inputs. None when the output is worth nothing."""
-    value_out = output * prices.get(PROVISIONS, 0)
+    value_out = output * prices.get(produced, 0)
     if value_out <= 0:
         return None
     return 1 - sum(prices.get(good, 0) * amount for good, amount in inputs.items()) / value_out
@@ -473,13 +488,14 @@ def same_profit(old, new):
 def check(name, method, setting, places, food_per_unit, food_per_provisions, prices, script_values):
     """Findings for one method: food match, pending changes, margin and its profit range."""
     inputs, output = method["inputs"], method["output"]
-    result = {"name": name, "inputs": inputs, "output": output, "changes": [], "mismatch": None,
+    food_per_provisions = output_food(method, food_per_unit, food_per_provisions)
+    result = {"name": name, "produced": method["produced"], "inputs": inputs, "output": output, "changes": [], "mismatch": None,
               "min_profit": None, "max_profit": profit_value(method["max_profit"], script_values),
               "setting": setting, "places": places, "owners": method["owners"], "efficiency": 1.0}
     food_out = output * food_per_provisions
     if setting is None:
         result["food_out"] = food_out
-        result["margin"] = margin(inputs, output, prices)
+        result["margin"] = margin(inputs, output, prices, method["produced"])
         return result
     efficiency = result["efficiency"] = setting["efficiency"]
     for key in ("min_profit", "max_profit"):
@@ -513,7 +529,7 @@ def check(name, method, setting, places, food_per_unit, food_per_provisions, pri
         result["changes"].append(("generator note", None, ""))
     result["amounts"], result["new_output"], result["milk"] = amounts, new_output, milk_types
     result["food_out"] = setting["food_out"]
-    result["margin"] = margin(amounts, new_output, prices)
+    result["margin"] = margin(amounts, new_output, prices, method["produced"])
     return result
 
 
@@ -1236,7 +1252,7 @@ def derive_food_values(methods, food_per_provisions, known):
         food_inputs = [good for good in method["inputs"] if good in food]
         if len(food_inputs) == 1 and food_inputs[0] not in known and method["inputs"][food_inputs[0]] > 0:
             good = food_inputs[0]
-            value = round(method["output"] * food_per_provisions / method["inputs"][good], 2)
+            value = round(method["output"] * output_food(method, known, food_per_provisions) / method["inputs"][good], 2)
             values[good] = max(values.get(good, 0), value)
     return values
 
@@ -1265,7 +1281,7 @@ def import_methods(methods, food_per_provisions, food_per_unit, settings):
         lines = [f"# {owner} ({where})"] if owner != last_owner else []
         last_owner = owner
         lines += [f"[{name}]",
-                  f"food_out = {number(method['output'] * food_per_provisions)}",
+                  f"food_out = {number(method['output'] * output_food(method, food_per_unit, food_per_provisions))}",
                   "recipe = " + map_text(recipe)]
         if other:
             lines.append("other = " + map_text(other))
@@ -1357,6 +1373,7 @@ def main():
     to_change, results = report(prices, food_per_provisions, methods, food_per_unit, settings, script_values)
     spare = spare_labor(building_names, goods, prices, results)
     army = army_report(army_plans(army_food(), food_per_provisions))
+    value_report()
     slot_text = slot_names(building_names, methods)
     description_texts = descriptions(methods, food_per_unit, settings)
     if arguments.apply and (to_change or spare or army or slot_text or description_texts):
