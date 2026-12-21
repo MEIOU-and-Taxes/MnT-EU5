@@ -908,6 +908,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 <!-- TODO(AI-Writing Needs Review) -->
 - Subsistence output pays no wages. The workers own it, so what is left after the unemployed peasants eat goes into local wealth and is split between the estates like wages
 - The wage rate and the gross output tooltip leave out subsistence output
+<!-- TODO(AI-Writing Needs Review) -->
+- The market food price and the cost of buying food go back to their vanilla values
 
 ### Fixes
 - Add fruit and olive output malus to raised_levies modifier
