@@ -955,6 +955,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Buildings no longer get production efficiency for their own levels. Instead each level of a building raises the output of its main good in the location by 0.5%, shared by every building there that makes it. An upgrade no longer starts the new building without the bonus
 <!-- TODO(AI-Writing Needs Review) -->
 - Market buildings and development give five times as much market stockpile capacity
+<!-- TODO(AI-Writing Needs Review) -->
+- The trade range advances give 833 range in the Renaissance and Discovery and 667 in the Reformation and Revolutions, up from 100 and 80, so trade reach grows with the ages
 
 ### Fixes
 - Add fruit and olive output malus to raised_levies modifier
