@@ -39,8 +39,13 @@ systems to interact with wealth without accidentally breaking it or needing to u
                                 have below 20% relative power. A building the location does not have yet loses weight for every kind of
                                 building already there, so estates in crowded places only start something new when it is really worth it. Much of this is recognized based on building tags.
 - Reclaiming:                   Every five years the estates look for buildings that are not worth keeping. Each estate takes down one level of the worst building
-                                it could have built itself, if that building earns far less than the rest of the location or has hardly any workers. The estate gets half
-                                of the current price back in local wealth. Farms are left alone while the province is short of food.
+                                it could have built itself, if its workers would earn at least as much without it. While under 75% of the population works, the
+                                workers would farm for subsistence and keep what they do not eat. From 75%, labor is tight and they would take other jobs of their pop type, so the building must also
+                                earn a quarter of what those jobs earn per worker. The estate gets half of the current price back in local wealth. Farms are left alone
+                                while the province is short of food. Estate buildings are an upkeep cost, not producers, so this test skips them. It also skips trade, infrastructure, government and special
+                                buildings, and buildings that cannot be looted.
+                                Instead an estate with at least 2 levels of neglect that still loses gold in the location takes down a level of its own
+                                estate building that earns the least per level.
 - Looting Reach:                How many pixels of location size 1000 soldiers can loot per occupation. Base rates for each looting effect can be tuned in wealth tuning script values
 - Looting Intensity:            How much 1000 soldiers can loot from each pixel of location size. Base rates for each looting effect can be tuned in wealth tuning script values
 
