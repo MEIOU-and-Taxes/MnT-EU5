@@ -410,8 +410,10 @@ Related: Market food price; Food sales and purchases between provinces; Market s
 - New markets start at a food price of `FOOD_PRICE` (decoded 0x1425d5e30).
 - `market_monthly_food_balance` (market scope) reads market +0x30: food sold to the market minus food bought from it, plus the store's own decay (decoded 0x141de71b0). `market_food_traded` reads +0x78, a different field. In a 1437 MnT save the balances summed to 181,054, equal to province sales (209,754) minus province purchases (28,700).
 - So `market_monthly_food_balance` x `food_price` is the net gold the food trade adds to the world in that market, as long as `food_purchase_efficiency` is 0.
+- The market sells food to its provinces in three passes (exe 1.4.10, decoded 0x143255640, 2026-12-21). Pass 1 tops a province up to `FOOD_PROVINCE_LOCAL_RESERVE_RATIO` x its capacity. Pass 2 shares only the market food above `FOOD_PROPORTION_TO_PRESERVE_IN_MARKET_IF_POSSIBLE` (0.25) x the market maximum, in proportion to each request. A province with a deficit asks in pass 2 for at most `FOOD_PASS2_MAX_MONTHS_OF_DEFICIT` (3) months of its deficit. A province with no deficit asks for its whole free capacity.
+- So a market above 25% full refills its surplus provinces to 100%, and the next month they sell everything above 75% back. Market food and province food then swap about 25% of the provinces' capacity every month (tested in game, Castile 1586: +10,500 and -7,600 in turn). Setting `FOOD_PROPORTION_TO_PRESERVE_IN_MARKET_IF_POSSIBLE` to 1 switches pass 2 off.
 
-Keywords: food sale, food income, food expense, food_purchase_efficiency, FOOD_PROVINCE_LOCAL_RESERVE_RATIO, market_monthly_food_balance, market_food_traded, FOOD_INCOME, crown power
+Keywords: food sale, food income, food expense, food_purchase_efficiency, FOOD_PROVINCE_LOCAL_RESERVE_RATIO, market_monthly_food_balance, market_food_traded, FOOD_INCOME, crown power, FOOD_PROPORTION_TO_PRESERVE_IN_MARKET_IF_POSSIBLE, FOOD_PASS2_MAX_MONTHS_OF_DEFICIT, food oscillation
 Related: Market food price; Province food balance
 
 ### Province food balance (tested in game, 2026-12-16)
