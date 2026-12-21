@@ -947,6 +947,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - A neglected estate lowers pop demand by 10% instead of 5%
 <!-- TODO(AI-Writing Needs Review) -->
 - Neglected peasants lower the growth of peasants, laborers and soldiers by 5% instead of 0.05%
+<!-- TODO(AI-Writing Needs Review) -->
+- A wage burden raises pop demand by 5%
 
 ### Fixes
 - Add fruit and olive output malus to raised_levies modifier
