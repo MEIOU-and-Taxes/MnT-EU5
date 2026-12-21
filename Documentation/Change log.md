@@ -924,6 +924,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Each level of a guild, workshop or manufactory, and of its company version, gives the burghers +5% power in the location
 <!-- TODO(AI-Writing Needs Review) -->
 - Banks give +50% burgher power in their location
+<!-- TODO(AI-Writing Needs Review) -->
+- Local markets and artisan guilds give +50% burgher power in total
 
 ### Fixes
 - Add fruit and olive output malus to raised_levies modifier
