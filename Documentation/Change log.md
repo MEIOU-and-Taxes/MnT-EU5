@@ -901,6 +901,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Land units now need goods to recruit for each age of their unit type. Each month of training costs 1.5 times the goods the unit uses in a month, provisions included
 <!-- TODO(AI-Writing Needs Review) -->
 - The goods that land units and ships use each month change with the age of their unit type
+<!-- TODO(AI-Writing Needs Review) -->
+- Infantry, cavalry, auxiliary and artillery maintenance cost more gold
 
 ### Fixes
 - Add fruit and olive output malus to raised_levies modifier
