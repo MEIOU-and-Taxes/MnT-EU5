@@ -929,3 +929,7 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 <!-- TODO(AI-Writing Needs Review) -->
 - AI gold importance now compares a country's treasury to its own tax base, not to a world average. A country in debt or with a small treasury values gold more. Monthly income no longer counts, because the game already values gold more when the balance is low
 - A small country counts its treasury against at least 250 gold, so it does not feel rich before it can pay for a building
+
+### Backend changes
+<!-- TODO(AI-Writing Needs Review) -->
+- The unit maintenance generator writes the recruitment goods of each land unit age from its monthly goods

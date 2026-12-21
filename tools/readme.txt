@@ -24,3 +24,40 @@ MnT Unit Maintenance.bat
     demand, manpower and sailors. Apply writes the goods demands, the unit type changes and the
     maintenance prices. Land unit gold follows the value of the goods. Run Apply again after you
     change a goods price.
+
+
+The generators from a terminal
+==============================
+generators.py reads and changes what the generator windows do. Only the step that starts the game to
+gather new setup data needs the building setup window. On Windows write py in place of python3.
+
+    cd tools/generators_from_game_data/generators
+    python3 generators.py GENERATOR COMMAND
+
+GENERATOR is provisions, buildings, units or credit. rgo-setup, rgo-levels and profit-table run the
+three scripts that have no window. credit writes only its own output folder, so it has no report and
+no backups.
+
+Read
+    list                  each section with its result, such as a method's profit or a unit's cost
+    show NAME --json      the settings and results of a section, a building or a production method
+    names KIND            the names that settings accept. "names settings" lists what each setting takes
+Change
+    diff EDITS            every line that apply would change. It writes nothing
+    report EDITS          the generator's own report. It writes nothing
+    apply EDITS           writes the edits and the generated files, with a backup
+    backups, restore N    lists the backups, and undoes to one
+Other
+    import                provisions and units: reads the game files into the settings
+    game-data             buildings: how old the saved game data is
+
+Edits are options such as --set, and "generators.py provisions apply --help" lists them all. No command
+remembers the edits of an earlier one, so give apply the same edits as diff:
+
+    python3 generators.py provisions diff  --set general.food_per_unit.wheat=13 --pop nobles.total=9
+    python3 generators.py provisions apply --set general.food_per_unit.wheat=13 --pop nobles.total=9
+    python3 generators.py units diff --good artillery_maintenance.cannons=1.2
+    python3 generators.py buildings diff --set RGO_building_alum.level_ceiling=2
+    python3 generators.py credit apply --set general.buildings.mason=yes
+
+A command with a problem prints it and ends with exit code 1.
