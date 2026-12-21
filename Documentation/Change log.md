@@ -987,3 +987,5 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
   - The Provisions Market and Provisions Export Market share a max level from the food farms in the location. The Provisions Import Market's max level comes from the food its population eats
 <!-- TODO(AI-Writing Needs Review) -->
 - One level of a provisions building can be converted into another kind at once for 25 gold, with buttons in the building tooltip. The AI converts levels when the other kind pays more
+<!-- TODO(AI-Writing Needs Review) -->
+- Estates take down one level of their worst building in a location when it does not pay, and get half of its price back. In the largest locations they also take down one level of their second worst building

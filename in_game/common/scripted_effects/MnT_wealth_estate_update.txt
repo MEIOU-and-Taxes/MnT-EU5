@@ -208,7 +208,6 @@ mnt_wealth_cache_estates = {
 		}
 	}
 	set_local_variable = { name = mnt_wealth_drift_running_total value = 0 }
-	set_local_variable = { name = mnt_wealth_drift_pool value = var:mnt_wealth_pool }
 	# A small location takes its service only every second year (mnt_schedule_dispatch_location). Its estates may then
 	# start the levels of both years at once, so the planner multiplies the start limit by these whole years.
 	set_local_variable = {
@@ -221,6 +220,9 @@ mnt_wealth_cache_estates = {
 			min = 1
 		}
 	}
+	# Before the pool is read, so the gold from reclaimed buildings drifts and pays for new buildings in this cache.
+	mnt_wealth_reclaim_buildings = yes
+	set_local_variable = { name = mnt_wealth_drift_pool value = var:mnt_wealth_pool }
 	# The waiting estates finish their planning after this cache (mnt_wealth_plan_take_answer), so the location keeps the
 	# years, and the starts of each estate, until the next cache.
 	set_variable = { name = mnt_wealth_plan_cache_years value = local_var:mnt_wealth_cache_years }
@@ -2430,6 +2432,232 @@ mnt_wealth_plan_price_estate_building = {
 		set_local_variable = { name = mnt_wealth_plan_source value = 0 }
 		mnt_wealth_plan_wait_without_plan = yes
 	}
+}
+
+# Reclaiming buildings. On its turn each estate takes down one level of its worst building here, if that building does
+# not pay, and gets part of the price back. In the largest locations it also takes one level of its second worst building.
+
+mnt_wealth_reclaim_buildings = {
+	# Location scope. The service counter spreads the locations over the years. A small location is serviced every
+	# second year, so it also takes the turn of the year it skipped.
+	set_local_variable = { name = mnt_wealth_reclaim_interval value = mnt_wealth_reclaim_interval_years }
+	if = {
+		limit = { has_variable = mnt_wealth_reclaim_busy_interval }
+		set_local_variable = { name = mnt_wealth_reclaim_interval value = var:mnt_wealth_reclaim_busy_interval }
+	}
+	set_local_variable = {
+		name = mnt_wealth_reclaim_phase
+		value = { value = var:mnt_schedule_service_counter modulo = local_var:mnt_wealth_reclaim_interval }
+	}
+	if = {
+		limit = {
+			local_var:mnt_wealth_reclaim_phase < local_var:mnt_wealth_cache_years
+			has_global_variable_map = mnt_wealth_plan_building_output_goods
+			has_global_variable_map = mnt_wealth_plan_rgo_building_output_goods
+		}
+		save_temporary_scope_as = mnt_wealth_planning_location
+		set_local_variable = { name = mnt_wealth_reclaim_levels_taken value = 0 }
+		mnt_wealth_reclaim_list_failing_buildings = yes
+		if = {
+			limit = { has_local_variable_list = mnt_wealth_reclaim_failing_buildings }
+			set_local_variable = { name = mnt_wealth_reclaim_two_levels value = 0 }
+			if = {
+				limit = { num_buildings >= mnt_wealth_reclaim_two_levels_min_buildings }
+				set_local_variable = { name = mnt_wealth_reclaim_two_levels value = 1 }
+			}
+			mnt_wealth_reclaim_each_estate = yes
+			if = {
+				limit = {
+					local_var:mnt_wealth_reclaim_two_levels = 1
+					local_var:mnt_wealth_reclaim_levels_taken > 0
+				}
+				mnt_wealth_reclaim_each_estate = yes
+			}
+		}
+		# A turn that took nothing puts the location back on the slow interval. A failing building that no estate here can
+		# build does not count, because it would keep the location busy forever.
+		if = {
+			limit = { local_var:mnt_wealth_reclaim_levels_taken > 0 }
+			set_variable = { name = mnt_wealth_reclaim_busy_interval value = mnt_wealth_reclaim_busy_interval_years }
+		}
+		else_if = {
+			limit = { has_variable = mnt_wealth_reclaim_busy_interval }
+			remove_variable = mnt_wealth_reclaim_busy_interval
+		}
+	}
+}
+
+mnt_wealth_reclaim_each_estate = {
+	# Location scope.
+	every_key_in_variable_map = {
+		variable = mnt_wealth_cached_local_relative_estate_power
+		save_temporary_scope_as = mnt_wealth_cached_power_key
+		scope:mnt_wealth_planning_location = {
+			set_local_variable = { name = mnt_wealth_estate_key value = scope:mnt_wealth_cached_power_key }
+			mnt_wealth_run_effect_with_estate_name = { EFFECT = mnt_wealth_reclaim_estate_building }
+		}
+	}
+}
+
+mnt_wealth_reclaim_list_failing_buildings = {
+	# Location scope. Lists the buildings that earn too little for this location. The engine reads the profit of a
+	# building that makes no goods as about 0, so those buildings are not judged.
+	clear_local_variable_map = mnt_wealth_reclaim_profits
+	clear_local_variable_list = mnt_wealth_reclaim_failing_buildings
+	set_local_variable = { name = mnt_wealth_reclaim_location_profit value = 0 }
+	set_local_variable = { name = mnt_wealth_reclaim_location_levels value = 0 }
+	every_buildings_in_location = {
+		limit = {
+			building_level >= 1
+			owner ?= { this = scope:mnt_wealth_planning_location.owner }
+			OR = {
+				is_key_in_global_variable_map = { name = mnt_wealth_plan_building_output_goods target = building_type }
+				is_key_in_global_variable_map = { name = mnt_wealth_plan_rgo_building_output_goods target = building_type }
+			}
+		}
+		set_local_variable = { name = mnt_wealth_reclaim_profit value = building_potential_profit }
+		change_local_variable = { name = mnt_wealth_reclaim_location_profit add = local_var:mnt_wealth_reclaim_profit }
+		change_local_variable = { name = mnt_wealth_reclaim_location_levels add = building_level }
+		# A location always keeps one level of the building for its own raw material.
+		if = {
+			limit = {
+				building_levels_under_construction = 0
+				NAND = {
+					building_level < 2
+					building_category = rgo_building_category
+					scope:mnt_wealth_planning_location = { exists = raw_material }
+					building_produced_goods = scope:mnt_wealth_planning_location.raw_material
+				}
+			}
+			change_local_variable = { name = mnt_wealth_reclaim_profit divide = building_level }
+			# The potential profit assumes full staffing, so a building without workers must not count it.
+			set_local_variable = {
+				name = mnt_wealth_reclaim_needed_workers
+				value = { value = building_employment_size_amount multiply = mnt_wealth_reclaim_staffed_share }
+			}
+			if = {
+				limit = { building_employed_amount < local_var:mnt_wealth_reclaim_needed_workers }
+				set_local_variable = {
+					name = mnt_wealth_reclaim_profit
+					value = { value = local_var:mnt_wealth_reclaim_profit max = 0 }
+				}
+			}
+			add_to_local_variable_map = {
+				name = mnt_wealth_reclaim_profits
+				key = building_type
+				value = local_var:mnt_wealth_reclaim_profit
+			}
+		}
+	}
+	if = {
+		limit = { has_local_variable_map = mnt_wealth_reclaim_profits }
+		set_local_variable = {
+			name = mnt_wealth_reclaim_required_profit
+			value = {
+				value = local_var:mnt_wealth_reclaim_location_profit
+				multiply = mnt_wealth_reclaim_average_profit_share
+				divide = local_var:mnt_wealth_reclaim_location_levels
+				min = mnt_wealth_reclaim_minimum_profit_per_level
+			}
+		}
+		every_key_in_local_variable_map = {
+			variable = mnt_wealth_reclaim_profits
+			limit = {
+				"local_variable_map(mnt_wealth_reclaim_profits|this)" < local_var:mnt_wealth_reclaim_required_profit
+				# The estates build food buildings for a province that needs food, so a farm there is not worthless.
+				NAND = {
+					has_tag = mnt_weight_food
+					scope:mnt_wealth_planning_location = { mnt_food_construction_weight > 1 }
+				}
+			}
+			add_to_local_variable_list = { name = mnt_wealth_reclaim_failing_buildings target = this }
+		}
+	}
+}
+
+mnt_wealth_reclaim_estate_building = {
+	# Call: mnt_wealth_reclaim_estate_building = { ESTATE = nobles|clergy|burghers|peasants|... }
+	# Location scope. The estate looks only at the kinds of building it can build: its tagged buildings and, with the
+	# owner's permission, the RGO buildings.
+	set_local_variable = { name = mnt_wealth_reclaim_found value = 0 }
+	set_local_variable = { name = mnt_wealth_reclaim_estate_builds_rgos value = 0 }
+	if = {
+		limit = { owner = { modifier:$ESTATE$_estate_allowed_to_build_rgo = yes } }
+		set_local_variable = { name = mnt_wealth_reclaim_estate_builds_rgos value = 1 }
+	}
+	if = {
+		limit = {
+			has_local_variable_list = mnt_wealth_reclaim_failing_buildings
+			owner = { country_has_estate = estate_type:$ESTATE$_estate }
+		}
+		every_in_local_list = {
+			variable = mnt_wealth_reclaim_failing_buildings
+			limit = {
+				OR = {
+					has_tag = mnt_wealth_$ESTATE$_estate_construction_allowed
+					AND = {
+						local_var:mnt_wealth_reclaim_estate_builds_rgos = 1
+						is_key_in_global_variable_map = { name = mnt_wealth_plan_rgo_building_output_goods target = this }
+					}
+				}
+				OR = {
+					local_var:mnt_wealth_reclaim_found = 0
+					"local_variable_map(mnt_wealth_reclaim_profits|this)" < local_var:mnt_wealth_reclaim_lowest_profit
+				}
+			}
+			set_local_variable = { name = mnt_wealth_reclaim_found value = 1 }
+			set_local_variable = {
+				name = mnt_wealth_reclaim_lowest_profit
+				value = "local_variable_map(mnt_wealth_reclaim_profits|this)"
+			}
+			save_temporary_scope_as = mnt_wealth_building_candidate
+		}
+	}
+	if = {
+		limit = { local_var:mnt_wealth_reclaim_found = 1 }
+		change_local_variable = { name = mnt_wealth_reclaim_levels_taken add = 1 }
+		# One level of a building goes per turn, so the next estate must not take a level of the same one.
+		remove_list_local_variable = { name = mnt_wealth_reclaim_failing_buildings target = scope:mnt_wealth_building_candidate }
+		# The price depends on the levels here, so it is read before the level goes.
+		set_local_variable = {
+			name = mnt_wealth_reclaim_refund
+			value = { value = mnt_wealth_estate_building_required_budget multiply = mnt_wealth_reclaim_refund_share }
+		}
+		"building(scope:mnt_wealth_building_candidate|owner)" = { save_temporary_scope_as = mnt_wealth_reclaimed_building }
+		if = {
+			limit = { scope:mnt_wealth_reclaimed_building = { building_level < 2 } }
+			destroy_building = scope:mnt_wealth_reclaimed_building
+		}
+		else = {
+			change_building_level_in_location = { building = scope:mnt_wealth_building_candidate value = -1 }
+		}
+		mnt_wealth_change_estate_wealth = { ESTATE = local_var:mnt_wealth_estate_key AMOUNT = local_var:mnt_wealth_reclaim_refund }
+		mnt_wealth_reclaim_record_refund = yes
+	}
+}
+
+mnt_wealth_reclaim_record_refund = {
+	# The wealth tooltips show the refund in the following month. A new turn overwrites the refunds of the old one.
+	set_local_variable = { name = mnt_wealth_reclaimed_month_now value = mnt_wealth_months_since_campaign_start }
+	if = {
+		limit = {
+			NAND = {
+				has_variable = mnt_wealth_reclaimed_month
+				var:mnt_wealth_reclaimed_month = local_var:mnt_wealth_reclaimed_month_now
+			}
+		}
+		clear_variable_map = mnt_wealth_estate_reclaimed
+		set_variable = { name = mnt_wealth_reclaimed_month value = local_var:mnt_wealth_reclaimed_month_now }
+	}
+	# An estate that takes two levels in one turn shows the sum of both refunds.
+	if = {
+		limit = { is_key_in_variable_map = { name = mnt_wealth_estate_reclaimed target = local_var:mnt_wealth_estate_key } }
+		change_local_variable = {
+			name = mnt_wealth_reclaim_refund
+			add = "variable_map(mnt_wealth_estate_reclaimed|local_var:mnt_wealth_estate_key)"
+		}
+	}
+	add_to_variable_map = { name = mnt_wealth_estate_reclaimed key = local_var:mnt_wealth_estate_key value = local_var:mnt_wealth_reclaim_refund }
 }
 
 # The cached rates.

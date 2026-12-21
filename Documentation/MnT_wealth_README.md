@@ -37,6 +37,9 @@ systems to interact with wealth without accidentally breaking it or needing to u
 - Pick Weight:                  Estates choose buildings to save towards based on a set of weights. It favors buildings with higher profit margins, higher existing levels, 
                                 buildings that produce goods with higher base priority, goods with higher prices relative to their base price, and estate buildings if they
                                 have below 20% relative power. Much of this is recognized based on building tags.
+- Reclaiming:                   Every five years the estates look for buildings that are not worth keeping. Each estate takes down one level of the worst building
+                                it could have built itself, if that building earns far less than the rest of the location or has hardly any workers. The estate gets half
+                                of the current price back in local wealth. Farms are left alone while the province is short of food.
 - Looting Reach:                How many pixels of location size 1000 soldiers can loot per occupation. Base rates for each looting effect can be tuned in wealth tuning script values
 - Looting Intensity:            How much 1000 soldiers can loot from each pixel of location size. Base rates for each looting effect can be tuned in wealth tuning script values
 
