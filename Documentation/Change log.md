@@ -899,6 +899,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - The farms of the Nile delta give +200% local population capacity
 <!-- TODO(AI-Writing Needs Review) -->
 - Land units now need goods to recruit for each age of their unit type. Each month of training costs 1.5 times the goods the unit uses in a month, provisions included
+<!-- TODO(AI-Writing Needs Review) -->
+- The goods that land units and ships use each month change with the age of their unit type
 
 ### Fixes
 - Add fruit and olive output malus to raised_levies modifier
