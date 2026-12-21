@@ -897,6 +897,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - The Egyptian Plague gets weaker over time. Its death rate falls to a tenth between 1350 and 1500, so Egypt can slowly recover
 <!-- TODO(AI-Writing Needs Review) -->
 - The farms of the Nile delta give +200% local population capacity
+<!-- TODO(AI-Writing Needs Review) -->
+- Land units now need goods to recruit for each age of their unit type. Each month of training costs 1.5 times the goods the unit uses in a month, provisions included
 
 ### Fixes
 - Add fruit and olive output malus to raised_levies modifier
