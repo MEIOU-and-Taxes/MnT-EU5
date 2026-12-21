@@ -903,6 +903,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - The goods that land units and ships use each month change with the age of their unit type
 <!-- TODO(AI-Writing Needs Review) -->
 - Infantry, cavalry, auxiliary and artillery maintenance cost more gold
+<!-- TODO(AI-Writing Needs Review) -->
+- Pops eat half as much food. Subsistence farming makes 1.2 food per 1,000 idle peasants and slaves instead of 2.2, and the provisions output of villages falls to match
 
 ### Fixes
 - Add fruit and olive output malus to raised_levies modifier

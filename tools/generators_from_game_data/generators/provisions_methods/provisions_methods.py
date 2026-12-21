@@ -1309,6 +1309,15 @@ def merge_food_values(text, values):
 
 # ------------------------------------------------------------------ main
 
+def value_report():
+    """Says which values no longer follow the provisions price, food and subsistence food."""
+    if not all((MOD_FOLDER / path).is_file() for path in VALUE_FILES.values()):
+        return
+    for name, file, has, needs in copies_that_differ(MOD_FOLDER, read_game_values(MOD_FOLDER)):
+        print(warning(f"{name} is {has}, but the provisions values ask for {needs}.")
+              + quiet(f" {file}. Apply in the window, or generators.py provisions apply, writes it."))
+
+
 def main():
     parser = argparse.ArgumentParser(description="Keeps every provisions production method in line with provisions_methods_settings.txt.")
     action = parser.add_mutually_exclusive_group()
