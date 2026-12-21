@@ -12,8 +12,11 @@ systems to interact with wealth without accidentally breaking it or needing to u
 - Local Neglect:                This is debt held by the estate in a location. It grants negative modifiers and must be paid off before investment can rise.
 - Gross Output:                 This is the sum value of all goods produced in a location, along with the value of local subsistence agriculture and local 
                                 base production of goods multiplied by their current prices. It is updated yearly.
-- Wage Rate:                    This is the percentage of gross output that is paid directly into local wealth. The wage rate also applies an equivalent
-                                production efficiency penalty to pay for itself. It is cached yearly in the Estate Update.
+- Wage Rate:                    This is the percentage of gross output, less subsistence output, that is paid directly into local wealth. The wage rate
+                                also applies an equivalent production efficiency penalty to pay for itself. It is cached yearly in the Estate Update.
+- Subsistence Income:           The workers own their subsistence output, so no wages are paid on it. Instead the subsistence output, less the food the
+                                unemployed peasants eat at the provisions price, is paid into local wealth and split between estates like wages.
+                                It is updated yearly in the Survey.
 - Estate Raw Power:             This is the local population of the estate multiplied by its political power per pop type before estate power modifiers.
                                 Raw Power is used to decide where the national estate spends into or seizes from wealth. It is cached yearly in the Survey.
 - Estate Relative Power:        This is the percentage of power held by an estate in the location after estate power modifiers. Relative power is used 

@@ -905,6 +905,9 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Infantry, cavalry, auxiliary and artillery maintenance cost more gold
 <!-- TODO(AI-Writing Needs Review) -->
 - Pops eat half as much food. Subsistence farming makes 1.2 food per 1,000 idle peasants and slaves instead of 2.2, and the provisions output of villages falls to match
+<!-- TODO(AI-Writing Needs Review) -->
+- Subsistence output pays no wages. The workers own it, so what is left after the unemployed peasants eat goes into local wealth and is split between the estates like wages
+- The wage rate and the gross output tooltip leave out subsistence output
 
 ### Fixes
 - Add fruit and olive output malus to raised_levies modifier
