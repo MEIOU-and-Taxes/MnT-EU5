@@ -930,6 +930,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Noble courts no longer lower max control
 <!-- TODO(AI-Writing Needs Review) -->
 - Tribal buildings no longer lower tribal promotion by 5% per level. Tribesmen lower it by 100% instead
+<!-- TODO(AI-Writing Needs Review) -->
+- The RGO of a location's own raw material gets +0.5 Ideal RGO Size. The RGO max level tooltip shows it as its own line
 
 ### Fixes
 - Add fruit and olive output malus to raised_levies modifier
