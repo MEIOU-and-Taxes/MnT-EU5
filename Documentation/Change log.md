@@ -895,3 +895,5 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 <!-- TODO(AI-Writing Needs Review) -->
 - New alliance line "Their Enemies Would Become Ours": a country is less willing to ally or stay allied with a partner whose rivals and hostile neighbors are not yet its own enemies. Strong and nearby enemies count the most
 - New alliance line "Allied to Their Enemy": -30 when a country is already allied to an enemy of the other
+<!-- TODO(AI-Writing Needs Review) -->
+- An alliance with a country that has a larger economy costs more diplomatic capacity. The economy factor goes from 2 to 4, and its cap from 3 to 6
