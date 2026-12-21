@@ -95,7 +95,8 @@ POP_STEP_SETTINGS = (BASE_LEVEL_SETTINGS + ["final_level_multiplier", "additive_
 LEVEL_SETTINGS = POP_STEP_SETTINGS + ["fixed_level", "level_floor", "level_ceiling"]
 # Which settings are valid in each kind of section, used to catch typos and misplaced settings
 RGO_BUILDING_SETTINGS = ["place", "place_as_secondary", "secondary_rgo_priority", "main_rgo_multiplier", "destroy_vanilla_building_levels_before_counting"] + LEVEL_SETTINGS
-OTHER_BUILDING_SETTINGS = ["place", "destroy_vanilla_building_levels_before_counting"] + LEVEL_SETTINGS + ["max_level_from_rgo_levels", "max_level_base", "max_level_per_rgo_level", "place_only_with_raw_material"]
+OTHER_BUILDING_SETTINGS = ["place", "destroy_vanilla_building_levels_before_counting"] + LEVEL_SETTINGS + ["max_level_from_rgo_levels", "max_level_base", "max_level_per_rgo_level", "place_only_with_raw_material",
+                                                                                                                  "place_only_with_vegetation", "shares_max_level_with"]
 # A building in a distribution group gets its level from the group, so it can only set its own limits
 GROUP_SETTING = "distribution_group"
 GROUP_SETTINGS = [GROUP_SETTING] + OTHER_BUILDING_SETTINGS
@@ -508,6 +509,7 @@ def building_rules(sections, placeable, default_section, group_of=None):
             "max_level_per_rgo_level": chain.number("max_level_per_rgo_level") or 1,
             "place_only_with_raw_material": read_name_list(shown(chain.where("place_only_with_raw_material")), "place_only_with_raw_material",
                                                            chain.text("place_only_with_raw_material")),
+            **{key: read_name_list(shown(chain.where(key)), key, chain.text(key)) for key in ("place_only_with_vegetation", "shares_max_level_with")},
         }
         # A building type in a distribution group gets its level from the group
         if (uses_pop_steps and rules["place"] and building not in group_of and no_base_level(rules)
@@ -1180,7 +1182,8 @@ def place_other_buildings(game_data, general, rules, groups, cannot_build, rgo_l
                     setup.settle(facts, owner, location, choice["building"], choice["added"])
                     setup.counts[choice["building"]] += 1
 
-        for building, building_rules_here in rules.items():
+        # A building type that shares its max level comes after the others, so it sees the levels they took
+        for building, building_rules_here in sorted(rules.items(), key=lambda item: bool(item[1]["shares_max_level_with"])):
             if building in groups or building in grouped:
                 continue
             found = facts["buildings"].get(building)
@@ -1189,10 +1192,15 @@ def place_other_buildings(game_data, general, rules, groups, cannot_build, rgo_l
             raw_materials = building_rules_here["place_only_with_raw_material"]
             if raw_materials and str(facts["raw_material"]) not in raw_materials:
                 continue
+            vegetations = building_rules_here["place_only_with_vegetation"]
+            if vegetations and facts["vegetation"] not in vegetations:
+                continue
             max_level = found["max_level"]
             if building_rules_here["max_level_from_rgo_levels"]:
                 rgo_level = sum((rgo_levels or {}).get((location, rgo), 0) for rgo in building_rules_here["max_level_from_rgo_levels"])
                 max_level = building_rules_here["max_level_base"] + rgo_level * building_rules_here["max_level_per_rgo_level"]
+            if max_level is not None:
+                max_level -= sum(setup.levels.get((location, other), 0) for other in building_rules_here["shares_max_level_with"])
             level = building_level(building_rules_here, pops, facts, location_multiplier(building_rules_here, facts, pops),
                                    max_level, setup.counted_levels(facts, building))
             if level < 1:
@@ -1450,6 +1458,10 @@ def main(making_game_data=False, dry_run=False, preview_folder=None):
             unknown_rgos = [name for name in rules.get("max_level_from_rgo_levels", []) if name not in rgo.rules]
             if unknown_rgos:
                 raise Problem(f"[{building}] max_level_from_rgo_levels has " + ", ".join(unknown_rgos) + ", which is not an RGO building type.")
+            for setting, known in (("place_only_with_vegetation", fact_keys["vegetation"]), ("shares_max_level_with", other.rules)):
+                unknown_names = [name for name in rules.get(setting, []) if name not in known]
+                if unknown_names:
+                    raise Problem(f"[{building}] {setting} has " + ", ".join(unknown_names) + ", which is not a name it can use.")
         rgo_lines, rgo_counts, rgo_removals, rgo_placed = place_rgo_buildings(game_data, rgo.general, rgo.rules, cannot_build)
         other_lines, other_counts, other_removals = place_other_buildings(game_data, other.general, other.rules, other.groups, cannot_build,
                                                                           rgo_levels_at_start(game_data, rgo.rules, rgo_placed))

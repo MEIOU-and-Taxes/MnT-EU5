@@ -987,6 +987,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - The unit maintenance generator writes the recruitment goods of each land unit age from its monthly goods
 <!-- TODO(AI-Writing Needs Review) -->
 - The generators GUI moves its non-window code into modules. generators.py runs the same work from a terminal
+<!-- TODO(AI-Writing Needs Review) -->
+- The building setup generator can limit a building to some vegetation types and can share a max level between building types
 
 ### Features
 <!-- TODO(AI-Writing Needs Review) -->
