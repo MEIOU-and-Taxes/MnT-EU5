@@ -891,6 +891,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Each 1% of estate satisfaction above or below 50% now moves the satisfaction of its pops by 1%, instead of 2%
 <!-- TODO(AI-Writing Needs Review) -->
 - All land levies, tribal levies included, can call up twice as large a share of their population
+<!-- TODO(AI-Writing Needs Review) -->
+- The other naval levies can call up four times as large a share of their population, in line with the fishing boats
 
 ### Fixes
 - Add fruit and olive output malus to raised_levies modifier
