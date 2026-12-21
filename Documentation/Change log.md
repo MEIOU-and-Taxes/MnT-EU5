@@ -926,6 +926,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Banks give +50% burgher power in their location
 <!-- TODO(AI-Writing Needs Review) -->
 - Local markets and artisan guilds give +50% burgher power in total
+<!-- TODO(AI-Writing Needs Review) -->
+- Noble courts no longer lower max control
 
 ### Fixes
 - Add fruit and olive output malus to raised_levies modifier
