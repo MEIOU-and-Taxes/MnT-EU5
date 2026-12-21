@@ -863,8 +863,24 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - UI adjustments to make seeing which PMs are being used by buildings easier at a glance.
 - UI adjustments in the balance tabs, e.g. updated graphs and a breakdown of what types of buildings you are paying maintenance for.
 
-
 ##### 0.3.1
+
+### Balance
+- Reduce T1 Local Governor and Lieutenancy upkeep cost
+- Buff assaulting forts so that its actually somewhat viable sometimes instead of just being press button to delete your army
+- Make fishing boat naval levies more common
+  - Allow peasants to crew them too, not just laborers and take peasants into account too for calculating size of the levy
+  - Allow to build in coastal locations that have at least one level of the fish RGO building (any of its 3 tiers) or Pearls RGO-building or fishing village 
+  - Increase amount of boats but decrease number of dudes it can transport to 100 (to make it truly worse than cog)
+  - Change intended to help mainly small coastal nations be able to transport troops over sea without needing a professional navy
+- Making bribing mercs cost more than hiring them
+  - In Vanilla bribing mercs cost 0.6x base unit price because logic, cheaper than origanally hiring them which is 0.8x
+  - Make this cost 1.6x to be twice as much for bribing to your side than its original hirer paid
+- Nerf base inflation from -0.2% back to Vanilla's -0.1%
+  - Aka nerf minting a lot, try to stop too much influx of money into the economic loop
 - Added fur as a currency type, with one as pure fur and one as fur and silver, for countries with limited access to silver, gold, and copper
-- Russian language (including Novgorodian dialect) culture countries now use fur as currency by default, and the mint the denga event as Muscow now allows you to change to a mix of silver and fur as currency
-- Swedish copper coins minting option now nerfed
+  - Russian language (including Novgorodian dialect) culture countries now use fur as currency by default, and the mint the denga event as Muscow now allows you to change to a mix of silver and fur as currency
+  - Swedish copper coins minting option now nerfed to normal minting levels instead of being randomly 2x better
+
+### Fixes
+- Add fruit and olive output malus to raised_levies modifier
