@@ -954,6 +954,7 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Clearing rubble is now free and takes 120 days. Each cleared level sells 20 masonry, 10 lumber and 10 stone to the local market, and the money from the sale goes to local wealth. Team discussions poointed towards rubble being something that historically helped with construction by providing already refined materials.
   - Rubble no longer employs laborers or has a stone producing production method.
   - Estates can always clear rubble, even with no wealth or while in debt in the location
+- Caravan stop now requires camels instead of horses to build and its trade capacity got a nerf (1 -> 0.8)
 
 #### Government and Estates
 - Reduce T1 Local Governor and Lieutenancy upkeep cost
