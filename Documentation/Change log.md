@@ -970,3 +970,5 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 ### Features
 <!-- TODO(AI-Writing Needs Review) -->
 - Markets get goods stockpile capacity from the food they can store: 1 for every 10 food (Market Food Capacity)
+<!-- TODO(AI-Writing Needs Review) -->
+- Company buildings now share the max level of the domestic building they copy. Levels that companies own count against the domestic max level, and the other way around. The max level tooltip shows both
