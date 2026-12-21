@@ -956,6 +956,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Add fruit and olive output malus to raised_levies modifier
 <!-- TODO(AI-Writing Needs Review) -->
 - A company can buy out a building in a location that has no free building levels, because the buyout moves levels and adds none
+<!-- TODO(AI-Writing Needs Review) -->
+- Barletta, Famagusta and Mechelen start the game as towns, so their town buildings are placed at the start
 
 ### Diplomacy
 <!-- TODO(AI-Writing Needs Review) -->
