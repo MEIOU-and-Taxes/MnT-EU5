@@ -883,7 +883,7 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Making bribing mercs cost more than hiring them
   - In Vanilla bribing mercs cost 0.6x base unit price because logic, cheaper than origanally hiring them which is 0.8x
   - Make this cost 1.6x to be twice as much for bribing to your side than its original hirer paid
-- All land levies, tribal levies included, have had their base levy size doubled to account for lower expected control ceilings in the mod
+- All land levies, tribal levies excluded, have had their base levy size doubled to account for our lower expected control ceilings
 - Land Unit maintenance costs synced with their goods demands. This brings Infantry back up to a reasonable cost compared with other unit types.
   - Recruitment goods demand for all land units has been scaled to 1.5x their maintenance demand.
   - Infantry use more weaponry, leather, cloth and tools. A regular infantry regiment goes from about 0.15 weaponry and 0.1 leather to 0.8 weaponry, 0.55 leather, 0.7 cloth and 0.2 tools. 
@@ -921,6 +921,7 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
   - Subsistence workers are exempted from paying for their provisions demands. Excess provisions, as well as 'common goods' added as a new direct income stream to local wealth.
   - Wages are no longer paid for subsistence output
   - Market food price lowered back to 0.05. Due to this not being removable, this cost is simply abstracted as the cost of moving food to a province within the market. Food purchase cost discount removed.
+- Provinces keep up to 95% of their food stockpile capacity, up from 75%, and sell the rest to the market plus their surplus each month. The market no longer refills provinces above that. This ends a vanilla loop where provinces sold food one month and bought it back the next, causing massive fluctuations in income
 
 #### Markets and Trade
 - Market stockpile size is now dynamic and follows 1/10th of market food stockpile size. Existing market stockpile modifiers have been raised.
