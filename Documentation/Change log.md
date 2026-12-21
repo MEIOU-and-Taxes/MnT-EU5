@@ -962,6 +962,20 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 <!-- TODO(AI-Writing Needs Review) -->
 - Merchants' Quarters give +2 trade advantage, trade capacity and burgher trade capacity, up from +1.5, and Grand Marketplaces give +3, up from +2
 <!-- TODO(AI-Writing Needs Review) -->
+- Irrigation can be built in any location on a river or next to a lake, by players and the AI alike. It no longer needs a food RGO or RGO level 3
+<!-- TODO(AI-Writing Needs Review) -->
+- Rubble no longer employs laborers or quarries stone, and it no longer clears itself over time. Its penalties apply to every level until it is cleared
+<!-- TODO(AI-Writing Needs Review) -->
+- Clearing rubble is free and takes 120 days. Each cleared level sells 20 masonry, 10 lumber and 10 stone to the local market, and the money from the sale goes to local wealth
+<!-- TODO(AI-Writing Needs Review) -->
+- Estates can always clear rubble, even with no wealth or in debt in the location
+<!-- TODO(AI-Writing Needs Review) -->
+- Estates take down the estate buildings of an estate that has no power in the location, one level per turn, and keep the refund
+<!-- TODO(AI-Writing Needs Review) -->
+- Muslim countries may import wine, beer and liquor for the other pops in their markets. Muslim pops have no demand for them
+<!-- TODO(AI-Writing Needs Review) -->
+- Decline of Empire starts only at -50 stability or lower, instead of below 0
+<!-- TODO(AI-Writing Needs Review) -->
 - Population capacity rework: location size is the base, climate, terrain, vegetation and location rank scale it by a share, the equator line corrects the size of northern land, buildings lower it per level, and the main farming tech of each age raises it by 25%
 
 ### Fixes
@@ -979,8 +993,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 <!-- TODO(AI-Writing Needs Review) -->
 - Great powers keep an ally whose land they want four times less readily, regional powers twice less, and hegemons ten times less
 <!-- TODO(AI-Writing Needs Review) -->
-- New alliance line "Their Enemies Would Become Ours": a country is less willing to ally or stay allied with a partner whose rivals and hostile neighbors are not yet its own enemies. Strong and nearby enemies count the most
-- New alliance line "Allied to Their Enemy": -30 when a country is already allied to an enemy of the other
+- New alliance line "Their Enemies Would Become Ours": a country is less willing to ally or stay allied with a partner whose rivals and threats are not yet its own enemies. Only the strength of those enemies above the two countries' combined strength counts, nearby enemies count the most, and the line goes no lower than -25
+- New alliance line "Allied to Their Enemy": -30 when a country is already allied to a rival or threat of the other
 <!-- TODO(AI-Writing Needs Review) -->
 - An alliance with a country that has a larger economy costs more diplomatic capacity. The economy factor goes from 2 to 4, and its cap from 3 to 6
 
