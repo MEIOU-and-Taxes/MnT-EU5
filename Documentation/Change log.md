@@ -928,6 +928,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Local markets and artisan guilds give +50% burgher power in total
 <!-- TODO(AI-Writing Needs Review) -->
 - Noble courts no longer lower max control
+<!-- TODO(AI-Writing Needs Review) -->
+- Tribal buildings no longer lower tribal promotion by 5% per level. Tribesmen lower it by 100% instead
 
 ### Fixes
 - Add fruit and olive output malus to raised_levies modifier
