@@ -953,6 +953,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Noble investment lowers max control by 1% instead of 1.5%
 <!-- TODO(AI-Writing Needs Review) -->
 - Buildings no longer get production efficiency for their own levels. Instead each level of a building raises the output of its main good in the location by 0.5%, shared by every building there that makes it. An upgrade no longer starts the new building without the bonus
+<!-- TODO(AI-Writing Needs Review) -->
+- Market buildings and development give five times as much market stockpile capacity
 
 ### Fixes
 - Add fruit and olive output malus to raised_levies modifier
