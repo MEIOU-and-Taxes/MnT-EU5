@@ -960,7 +960,7 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 <!-- TODO(AI-Writing Needs Review) -->
 - Each generic light ship advance gives +10% sea trade efficiency, and each generic supply cart advance gives +10% land trade efficiency
 <!-- TODO(AI-Writing Needs Review) -->
-- Merchants' Quarters give +2 trade advantage and trade capacity, up from +1.5, and Grand Marketplaces give +3, up from +2
+- Merchants' Quarters give +2 trade advantage, trade capacity and burgher trade capacity, up from +1.5, and Grand Marketplaces give +3, up from +2
 <!-- TODO(AI-Writing Needs Review) -->
 - Population capacity rework: location size is the base, climate, terrain, vegetation and location rank scale it by a share, the equator line corrects the size of northern land, buildings lower it per level, and the main farming tech of each age raises it by 25%
 
