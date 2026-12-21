@@ -887,6 +887,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Land that is not integrated gets +25% separatism instead of +50%
 <!-- TODO(AI-Writing Needs Review) -->
 - Conquered land no longer pulls extra migrants for 25 years after the conquest
+<!-- TODO(AI-Writing Needs Review) -->
+- Each 1% of estate satisfaction above or below 50% now moves the satisfaction of its pops by 1%, instead of 2%
 
 ### Fixes
 - Add fruit and olive output malus to raised_levies modifier
