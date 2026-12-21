@@ -881,6 +881,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Added fur as a currency type, with one as pure fur and one as fur and silver, for countries with limited access to silver, gold, and copper
   - Russian language (including Novgorodian dialect) culture countries now use fur as currency by default, and the mint the denga event as Muscow now allows you to change to a mix of silver and fur as currency
   - Swedish copper coins minting option now nerfed to normal minting levels instead of being randomly 2x better
+<!-- TODO(AI-Writing Needs Review) -->
+- War score efficiency grows with the average tax base per location in the world, by 2% for each point above 2.5. Rich late-game land no longer makes peace deals much more expensive
 
 ### Fixes
 - Add fruit and olive output malus to raised_levies modifier
