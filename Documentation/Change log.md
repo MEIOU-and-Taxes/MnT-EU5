@@ -1009,3 +1009,6 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - The economy dashboard counts subsistence output on its own and leaves it out of the surplus of estate owners and enterprises
 <!-- TODO(AI-Writing Needs Review) -->
 - The estate tooltip says that investment and seizure amounts are from last month, and its building maintenance line lists the bills
+<!-- TODO(AI-Writing Needs Review) -->
+- The building tooltip has a lock button that keeps the production methods as the player set them
+- Production method slots with many methods wrap to a new row
