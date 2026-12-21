@@ -914,6 +914,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - A full goods stockpile now lowers the price of its good by adding 1% of its capacity to the supply
 <!-- TODO(AI-Writing Needs Review) -->
 - Each higher tier of an RGO building costs the tier 1 price again on top. Tier 2 farms cost 400 gold and tier 4 mines 2,000 gold
+<!-- TODO(AI-Writing Needs Review) -->
+- Everything that lowers the cost to expand an RGO (advances, reforms, privileges, religions, town rights and parliament issues) also applies to the higher tiers
 
 ### Fixes
 - Add fruit and olive output malus to raised_levies modifier
