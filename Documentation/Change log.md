@@ -978,6 +978,7 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Setup issues with the locations of Barletta, Famagusta and Mechelen resolved
 - The gross output tooltip of the location window now lists local goods again
 - The economy dashboard was corrected to account for changes with how subsistence agriculture is valued by local wealth.
+- Market/Staple right no longer give twice the amount of extra marketplace building levels
 
 ### Diplomacy
 - AI Conquer desire now affects the decision to accept or maintain an alliance 4x more strongly
