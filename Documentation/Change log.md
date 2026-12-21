@@ -883,6 +883,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
   - Swedish copper coins minting option now nerfed to normal minting levels instead of being randomly 2x better
 <!-- TODO(AI-Writing Needs Review) -->
 - War score efficiency grows with the average tax base per location in the world, by 2% for each point above 2.5. Rich late-game land no longer makes peace deals much more expensive
+<!-- TODO(AI-Writing Needs Review) -->
+- Land that is not integrated gets +25% separatism instead of +50%
 
 ### Fixes
 - Add fruit and olive output malus to raised_levies modifier
