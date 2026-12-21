@@ -897,3 +897,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - New alliance line "Allied to Their Enemy": -30 when a country is already allied to an enemy of the other
 <!-- TODO(AI-Writing Needs Review) -->
 - An alliance with a country that has a larger economy costs more diplomatic capacity. The economy factor goes from 2 to 4, and its cap from 3 to 6
+
+### AI
+<!-- TODO(AI-Writing Needs Review) -->
+- AI personality now matters more for how often the AI plans wars. Each 10% of aggressiveness changes the chance to plan a war by 10%, instead of by 1%
+- Aggressive and expansionist AIs plan wars more often, and defensive, friendly and cautious AIs less often. Isolationist AIs never plan a war on their own
