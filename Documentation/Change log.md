@@ -941,6 +941,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Location wealth charges the same provisions price as its tooltips show, until the next update of the location
 <!-- TODO(AI-Writing Needs Review) -->
 - Estates start a new kind of building less readily the more kinds a location already has: 2% less weight for each building there
+<!-- TODO(AI-Writing Needs Review) -->
+- Estates no longer have a national limit on how much gold they move into their locations each month
 
 ### Fixes
 - Add fruit and olive output malus to raised_levies modifier
