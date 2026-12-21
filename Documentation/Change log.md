@@ -890,3 +890,5 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Wanting an ally's land now counts against an alliance at any opinion, not only below 150 opinion
 <!-- TODO(AI-Writing Needs Review) -->
 - Wanting the land of a country counts four times as much against offering it an alliance and against keeping one
+<!-- TODO(AI-Writing Needs Review) -->
+- Great powers keep an ally whose land they want four times less readily, regional powers twice less, and hegemons ten times less
