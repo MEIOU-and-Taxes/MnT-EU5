@@ -892,8 +892,6 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 <!-- TODO(AI-Writing Needs Review) -->
 - All land levies, tribal levies included, can call up twice as large a share of their population
 <!-- TODO(AI-Writing Needs Review) -->
-- The other naval levies can call up four times as large a share of their population, in line with the fishing boats
-<!-- TODO(AI-Writing Needs Review) -->
 - The Egyptian Plague gets weaker over time. Its death rate falls to a tenth between 1350 and 1500, so Egypt can slowly recover
 <!-- TODO(AI-Writing Needs Review) -->
 - The farms of the Nile delta give +200% local population capacity
