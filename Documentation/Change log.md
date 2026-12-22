@@ -884,3 +884,6 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 
 ### Fixes
 - Add fruit and olive output malus to raised_levies modifier
+
+##### 0.3.2
+- Increase distance divisor for institution trade spread to allow institutions to spread from trade again. 
