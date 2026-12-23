@@ -1082,6 +1082,7 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Estates can no longer build Village Granaries, maybe they'll find a new obsession
 - Trade weight of packaged provisions lowered from 1 to 0.25, and of wheat and legumes from 1 to 0.75
 - Ternate, Tidore and Amassing get +10 cloves RGO size
+- (Royal) Staple Rights (Trade harbor town rights) buffed: gives harbor_suitability again instead of trade embark/disembark speed and now also gives a bit of Local Trade Capacity
 
 #### Centers of Importance
 - With all the new features our Centers of Importance needed a face lift as something to strive towards. Formatted as Local | Regional | Continental | World
