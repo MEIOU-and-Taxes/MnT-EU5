@@ -1034,3 +1034,7 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - The building tooltip has a lock button that keeps the production methods as the player set them
 - Production method slots with many methods wrap to a new row
 - The location population tooltip lists its population capacity modifiers in a compressed format with details on hover.
+
+
+##### 0.3.2
+- Increase distance divisor for institution trade spread to allow institutions to spread from trade again. 
