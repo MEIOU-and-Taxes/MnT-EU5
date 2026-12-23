@@ -19,6 +19,10 @@ Add --base-building to put a vanilla building's art on top, the good bottom left
   python make_building_icon.py --name windmill --provisions-input wheat --base-building windmill
 The provisions import and export markets use vanilla's market art with the apple in the top right:
   python make_building_icon.py --name provisions_export_market --apple-corner export_market
+
+--corner-image puts any other icon in the bottom right of --image, in place of the tier bars. Modifier icons use it
+with --out, because they live in their own folder:
+  python make_building_icon.py --name local_crown_salary --image global_crown_estate_power --corner-image resources/gold.dds --out main_menu/gfx/interface/icons/modifier_types
 """
 import argparse, os, struct
 from collections import deque
@@ -104,10 +108,12 @@ def write_dds(path, levels):
 
 
 def find_image(image):
-    """A file path as given, or an icon name looked up in the mod's icon folders first, then vanilla's."""
+    """A file path as given, a path inside the icons folder, or an icon name. The mod's icons come first, then vanilla's."""
     if os.path.isfile(image):
         return image
     for base in (ICON_DIR, VANILLA):
+        if os.path.isfile(os.path.join(base, image)):
+            return os.path.join(base, image)
         for folder, _, files in os.walk(base):
             for ext in (".dds", ".png"):
                 if image + ext in files:
@@ -221,6 +227,25 @@ def compose_apple_corner(name, image, out=None):
     return save_icon(icon, name, out)
 
 
+CORNER_IMAGE_SCALE = 0.45
+
+
+def visible_part(image, width):
+    """The art without its empty border and faint glow, so sources with different margins come out the same size."""
+    art = Image.open(find_image(image)).convert("RGBA")
+    art = art.crop(art.getchannel("A").point(lambda a: 255 if a > 200 else 0).getbbox())
+    return art.resize((width, round(art.height * width / art.width)), Image.LANCZOS)
+
+
+def compose_corner_image(name, image, corner, out=None):
+    """The art at the tier icons' scale in the top left, with another icon in the bottom right."""
+    icon = Image.new("RGBA", (ICON_SIZE, ICON_SIZE), (0, 0, 0, 0))
+    icon.alpha_composite(visible_part(image, round(ICON_SIZE * GOODS_SCALE)), (0, 0))
+    part = visible_part(corner, round(ICON_SIZE * CORNER_IMAGE_SCALE))
+    with_shadow(icon, part, (ICON_SIZE - part.width, ICON_SIZE - part.height))
+    return save_icon(icon, name, out)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--extract-bars", action="store_true", help="rebuild assets/bars_*.png from vanilla")
@@ -232,6 +257,7 @@ def main():
     ap.add_argument("--main-scale", type=float, default=PROVISIONS_SCALE, help="with --provisions-input: size of the good, as a share of the icon (default 0.85)")
     ap.add_argument("--base-building", metavar="BUILDING", help="with --provisions-input: put this vanilla building's art on top, e.g. windmill")
     ap.add_argument("--apple-corner", metavar="IMAGE", help="this art at full size with the food apple in the top right, e.g. export_market")
+    ap.add_argument("--corner-image", metavar="IMAGE", help="with --image: put this icon in the bottom right in place of the tier bars, e.g. resources/gold.dds")
     ap.add_argument("--out", help="write the DDS here instead of the mod buildings folder")
     ap.add_argument("--preview", help="also write a PNG preview on a dark field to this path")
     args = ap.parse_args()
@@ -244,6 +270,8 @@ def main():
             icon = compose_on_building(args.name, args.base_building, args.provisions_input, args.out)
         elif args.provisions_input:
             icon = compose_provisions(args.name, args.provisions_input, args.out, args.main_scale)
+        elif args.image and args.corner_image:
+            icon = compose_corner_image(args.name, args.image, args.corner_image, args.out)
         elif args.good or args.image:
             icon = compose(args.name, args.good, args.tier, args.out, args.image)
         else:
