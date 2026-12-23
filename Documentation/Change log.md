@@ -1127,6 +1127,10 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - AI countries are no longer blocked from converting provisions buildings to export or import markets if they have less than 250 gold
 - The economy window shows Farming and Extraction output again
 - Estates can no longer plan more buildings than their local construction limit allows
+- Fix the same Locations being able to spawn Fishing Boat Levies and other Naval Transport Levies at the same time
+  - When 2 levy types were available the engine would have a seizure and get rid of one of the two. 
+  - This fix should increase the amount of total naval levies whilst raising a mixed levied navy
+  - Credits to user Rafnir for finding this issue
 
 ### Quality of Life
 - Buildings that the Crown pays a salary for now show it as a Crown Salary modifier
