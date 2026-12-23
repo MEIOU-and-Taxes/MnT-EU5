@@ -922,6 +922,11 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
   | Tribesmen |           0 |        0 |                  0 |               0 |
   - Subsistence workers are exempted from paying for their provisions demands. Excess provisions, as well as 'common goods' added as a new direct income stream to local wealth.
   - Wages are no longer paid for subsistence output
+  - Farms, fisheries, herds, hunting RGOs, food villages and the Provisions Markets now buy provisions for their own workers. The peasants, laborers and soldiers of the location pay for that much less, and the market's provisions demand no longer counts that food twice
+  - Forts, naval buildings, guards and manpower buildings buy the food of their soldiers as upkeep. Manpower buildings now buy exactly what their soldiers eat, 0.15 provisions per level, down from 0.35 to 1.05
+  - Idle peasants and slaves grow less food: 1.2 → 1.1 per 1,000. The four villages that replace this food make 1.1 per level too.
+  - New Ration Wages: local employers pay for the provisions of every estate, and wages come on top of that. Estates no longer pay for food from local wealth. The location loses the same share of production efficiency that Ration Wages takes of its output
+  - Neglect no longer lowers the wage rate
   - Market food price lowered back to 0.05. Due to this not being removable, this cost is simply abstracted as the cost of moving food to a province within the market. Food purchase cost discount removed.
 - Provinces keep up to 95% of their food stockpile capacity, up from 75%, and sell the rest to the market plus their surplus each month. The market no longer refills provinces above that. This ends a vanilla loop where provinces sold food one month and bought it back the next, causing massive fluctuations in income
 

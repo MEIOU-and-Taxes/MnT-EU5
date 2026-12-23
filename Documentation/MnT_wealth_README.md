@@ -14,6 +14,9 @@ systems to interact with wealth without accidentally breaking it or needing to u
                                 base production of goods multiplied by their current prices. It is updated yearly.
 - Wage Rate:                    This is the percentage of gross output, less subsistence output, that is paid directly into local wealth. The wage rate
                                 also applies an equivalent production efficiency penalty to pay for itself. It is cached yearly in the Estate Update.
+- Ration Wages:                   A job has to feed its worker. Employers pay for the provisions of every estate, and wages come on top of that. It has
+                                no limit. The location pays with a production efficiency penalty equal to the share of gross output, less subsistence
+                                output, that it takes. It does not repay Local Neglect. It is cached yearly.
 - Subsistence Income:           The workers own their subsistence output, so no wages are paid on it. Instead the subsistence output, less the food the
                                 unemployed peasants eat at the provisions price, is paid into local wealth and split between estates like wages.
                                 It is updated yearly in the Survey.
