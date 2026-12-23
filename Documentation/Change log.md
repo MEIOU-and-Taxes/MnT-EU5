@@ -976,6 +976,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Estates can now reclaim poorly performing production buildings, estate buildings that are pushing them too far into neglect
   - Estates take down the estate buildings of an estate that has no power in the location, one level per turn, and keep the refund
 - The Agricultural Cultivation reform now also moves the country towards Traditionalist by 0.2 a month
+- The Milan event "A United Realm" needs 10% less average control: 50% at 0 stability and 40% at 100, down from 60% and 50%
+  - Milan can revoke the Visconti City States privilege at 40% average control, down from 50%
 
 #### Religion and Disasters
 - Muslim countries can now import wine, beer and liquor
