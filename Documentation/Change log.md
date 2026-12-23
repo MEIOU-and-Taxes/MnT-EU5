@@ -974,6 +974,7 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - The wage rate now raises local pop demand by 5% per wage percent
 - Estates can now reclaim poorly performing production buildings, estate buildings that are pushing them too far into neglect
   - Estates take down the estate buildings of an estate that has no power in the location, one level per turn, and keep the refund
+- The Agricultural Cultivation reform now also moves the country towards Traditionalist by 0.2 a month
 
 #### Religion and Disasters
 - Muslim countries can now import wine, beer and liquor
