@@ -8,6 +8,7 @@
 - Buildings that only boost the output of goods in their location, without producing anything themselves, are now Infrastructure buildings: mercury patios, smelters, windmills, sawmills and the special buildings doing the same. They are no longer left unstaffed by employment systems that staff the most profitable buildings first, and they moved out of other building categories, which also affects the categories' triggers.
 - Moving between different topographies now changes proximity cost, so proximity drops faster into hills, wetlands and mountains. Terrain can raise the cost of a step to 2.5 times at most
 - Buildings that the Crown pays a salary for now show it as a Crown Salary modifier
+- The Bailiff is disabled, and existing ones are removed. Governors and the Bailiff's Court cover what it did
 
 
 ### Initial test-release v0.1
