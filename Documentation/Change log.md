@@ -855,6 +855,7 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Great Pestilence tweaked (aka made more deadly)
 - Each Location's size in KM^2 is now taken into account for their proximity cost over land (divided into 10 tiers)
 - Local governors now give only 35 proximity, but there is no limit on their amount
+  - The Itinerant Court Seat now gives 70 proximity, up from 40
   - The state directly pays full buildings maintenance for the governors though
 
 ### Quality of Life
