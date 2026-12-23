@@ -37,8 +37,7 @@ mnt_stock_can_hostile_takeover = {
 		has_advance = stock_exchange_advance
 		AND = {
 			is_subject = yes
-			exists = overlord
-			overlord = {
+			overlord ?= {
 				OR = {
 					has_embraced_institution = institution:global_trade
 					has_advance = global_trade_advance
@@ -48,13 +47,13 @@ mnt_stock_can_hostile_takeover = {
 		}
 		AND = {
 			country_type = building
-			exists = capital
-			exists = capital.owner
-			capital.owner = {
-				OR = {
-					has_embraced_institution = institution:global_trade
-					has_advance = global_trade_advance
-					has_advance = stock_exchange_advance
+			capital ?= {
+				owner ?= {
+					OR = {
+						has_embraced_institution = institution:global_trade
+						has_advance = global_trade_advance
+						has_advance = stock_exchange_advance
+					}
 				}
 			}
 		}
@@ -62,7 +61,14 @@ mnt_stock_can_hostile_takeover = {
 }
 
 # Opt-in telemetry/invariant logging (matches mnt_credit_debug). Enable via `set_global_variable = mnt_stock_debug`.
+# True unless the global mnt_debug_logging_off is set. Benchmark runs set it to turn off every debug log
+# at once; a player never sets it.
+mnt_debug_logging_allowed = {
+	NOT = { has_global_variable = mnt_debug_logging_off }
+}
+
 mnt_stock_market_debug_logging = {
+	mnt_debug_logging_allowed = yes
 	has_global_variable = mnt_stock_debug
 	NOT = { has_local_variable = mnt_suppress_debug_log }
 }
@@ -255,6 +261,222 @@ mnt_stock_market_is_trade_company_type = {
 
 # Host country scope (called from building allow with scope:actor = commercial company).
 # Returns yes if host allows Counting Houses / Entrepots from scope:actor.
+# Location scope, company in scope:actor. A town, city or megalopolis of a host where the company's counting house
+# is below its maximum level. Read by mnt_company_ai_build_counting_house.
+mnt_company_ai_counting_house_location = {
+	OR = {
+		location_rank ?= location_rank:town
+		location_rank ?= location_rank:city
+		location_rank ?= location_rank:megalopolis
+	}
+	controller ?= owner
+	exists = market
+	market = { in_trade_range_of = scope:actor }
+	NOT = {
+		any_foreign_buildings_in_location = {
+			building_type = building_type:mnt_company_counting_house
+			is_building_owned_by = scope:actor
+			building_level >= location.mnt_company_depot_max_level
+		}
+	}
+}
+
+# Location scope, company in scope:actor. A market center or port city where the company owns a building and has no
+# entrepot yet. Read by mnt_company_ai_build_entrepot.
+mnt_company_ai_entrepot_location = {
+	OR = {
+		is_market_center = yes
+		AND = {
+			is_port = yes
+			OR = {
+				location_rank ?= location_rank:city
+				location_rank ?= location_rank:megalopolis
+			}
+		}
+	}
+	controller ?= owner
+	exists = market
+	OR = {
+		AND = {
+			exists = scope:actor.capital
+			this = scope:actor.capital
+		}
+		market = { in_trade_range_of = scope:actor }
+	}
+	any_foreign_buildings_in_location = { is_building_owned_by = scope:actor }
+	NOT = {
+		any_foreign_buildings_in_location = {
+			building_type = building_type:mnt_company_entrepot
+			is_building_owned_by = scope:actor
+			building_level >= 1
+		}
+	}
+}
+
+# Location scope, company in scope:actor. A location with a building the company can buy out. A rural location needs a
+# rural specialization: a non-mine rural type, the location's raw material, or a discovered deposit of the company's metal.
+mnt_company_ai_buyout_location = {
+	OR = {
+		location_rank ?= location_rank:town
+		location_rank ?= location_rank:city
+		location_rank ?= location_rank:megalopolis
+		AND = {
+			location_rank ?= location_rank:rural_settlement
+			scope:actor = {
+				has_variable = mnt_co_buyout_has_rural_spec
+				var:mnt_co_buyout_has_rural_spec = 1
+			}
+			OR = {
+				scope:actor = {
+					has_variable = mnt_co_buyout_has_non_mine_rural
+					var:mnt_co_buyout_has_non_mine_rural = 1
+				}
+				AND = {
+					exists = raw_material
+					raw_material = { save_temporary_scope_as = mnt_buyout_raw_material }
+					scope:actor = {
+						has_variable_map = mnt_buyout_allowed_raw_mats
+						is_key_in_variable_map = { name = mnt_buyout_allowed_raw_mats target = scope:mnt_buyout_raw_material }
+					}
+				}
+				AND = {
+					has_variable = mnt_discovered_copper_deposit
+					scope:actor = { has_variable = mnt_co_spec_copper }
+				}
+				AND = {
+					has_variable = mnt_discovered_coal_seam
+					scope:actor = { has_variable = mnt_co_spec_coal }
+				}
+				AND = {
+					has_variable = mnt_discovered_iron_deposit
+					scope:actor = { has_variable = mnt_co_spec_iron }
+				}
+				AND = {
+					has_variable = mnt_discovered_alum_deposit
+					scope:actor = { has_variable = mnt_co_spec_alum }
+				}
+			}
+		}
+	}
+	OR = {
+		owner = {
+			OR = {
+				societal_value:mercantilism_vs_free_trade >= -25
+				num_loans > 0
+				at_war = yes
+			}
+		}
+		AND = {
+			has_variable = mnt_wealth_pool
+			var:mnt_wealth_pool < 350
+		}
+	}
+	controller ?= owner
+	any_buildings_in_location = { mnt_company_ai_buyout_building = yes }
+}
+
+# Building scope, company in scope:actor. A profitable building of a type the company buys out. A mine needs level 2,
+# so the host keeps a level, and the company's own mine type must be buildable there. The company stays below its
+# level cap for the type in this location.
+mnt_company_ai_buyout_building = {
+	# The company buys few building types, so this check comes first: it rejects nearly every building.
+	scope:actor = { is_key_in_variable_map = { name = mnt_buyout_allowed_btypes target = prev.building_type } }
+	building_level >= 1
+	building_profit > 0.05
+	scope:actor = { save_temporary_scope_as = owner }
+	building_type = { save_temporary_scope_as = mnt_buyout_candidate_type }
+	scope:actor = { "variable_map(mnt_buyout_allowed_btypes|scope:mnt_buyout_candidate_type)" = { save_temporary_scope_as = mnt_buyout_company_type } }
+	OR = {
+		AND = {
+			scope:actor = {
+				has_variable_map = mnt_buyout_mine_btypes
+				is_key_in_variable_map = { name = mnt_buyout_mine_btypes target = scope:mnt_buyout_candidate_type }
+			}
+			building_level >= 2
+			# A buyout moves levels to the company, so a location with no free levels must still pass. The check therefore
+			# runs on the company, where max levels do not count.
+			scope:actor = { can_build_building = scope:mnt_buyout_company_type }
+			location = {
+				NOT = { location_building_level = { building_type = scope:mnt_buyout_company_type owner = scope:actor value >= mnt_foreign_rgo_max_level } }
+			}
+		}
+		AND = {
+			NOT = {
+				scope:actor = {
+					has_variable_map = mnt_buyout_mine_btypes
+					is_key_in_variable_map = { name = mnt_buyout_mine_btypes target = scope:mnt_buyout_candidate_type }
+				}
+			}
+			location = {
+				NOT = { location_building_level = { building_type = scope:mnt_buyout_company_type owner = scope:actor value >= mnt_foreign_prod_max_level } }
+			}
+		}
+	}
+}
+
+# Location scope, company in scope:actor. A location where the company can start one of the types it recorded this
+# quarter, with no build of its own already under way here.
+mnt_company_ai_build_location = {
+	controller ?= owner
+	num_civil_constructions < 4
+	save_temporary_scope_as = mnt_fprod_build_location
+	OR = {
+		AND = {
+			OR = {
+				location_rank = location_rank:town
+				location_rank = location_rank:city
+				location_rank = location_rank:megalopolis
+			}
+			scope:actor = {
+				has_variable_list = mnt_co_fprod_urban_build_types
+				any_in_list = {
+					variable = mnt_co_fprod_urban_build_types
+					mnt_company_ai_can_build_urban_type = yes
+				}
+			}
+		}
+		AND = {
+			mnt_fprod_free_labor_in_location >= 0.40
+			scope:actor = {
+				has_variable_list = mnt_co_fprod_rural_build_types
+				any_in_list = {
+					variable = mnt_co_fprod_rural_build_types
+					mnt_company_ai_can_build_rural_type = yes
+				}
+			}
+		}
+	}
+	# The loop over foreign buildings runs last, because few locations get this far.
+	NOT = {
+		any_foreign_buildings_in_location = {
+			is_building_owned_by = scope:actor
+			building_levels_under_construction >= 1
+		}
+	}
+}
+
+# Building type scope, location in scope:mnt_fprod_build_location. The company can pay for this type and start it
+# there, and stays below its level cap.
+mnt_company_ai_can_build_urban_type = {
+	scope:actor = { save_temporary_scope_as = owner }
+	save_temporary_scope_as = mnt_fprod_build_type
+	scope:actor = { gold >= mnt_company_fprod_build_type_min_gold }
+	scope:mnt_fprod_build_location = {
+		can_build_building = scope:mnt_fprod_build_type
+		NOT = { location_building_level = { building_type = scope:mnt_fprod_build_type owner = scope:actor value >= mnt_foreign_prod_max_level } }
+	}
+}
+
+mnt_company_ai_can_build_rural_type = {
+	scope:actor = { save_temporary_scope_as = owner }
+	save_temporary_scope_as = mnt_fprod_build_type
+	scope:actor = { gold >= mnt_company_fprod_build_type_min_gold }
+	scope:mnt_fprod_build_location = {
+		can_build_building = scope:mnt_fprod_build_type
+		NOT = { location_building_level = { building_type = scope:mnt_fprod_build_type owner = scope:actor value >= mnt_foreign_rgo_max_level } }
+	}
+}
+
 mnt_company_host_allows_depots = {
 	exists = scope:actor
 	trigger_if = {
@@ -303,26 +525,26 @@ mnt_stock_market_can_list_company = {
 		mnt_stock_market_debug_unrestricted = yes
 		mnt_stock_can_spawn_joint_stock = yes
 		AND = {
-			exists = capital
-			exists = capital.market
-			exists = capital.market.location
-			capital.market.location = {
-				has_building_with_at_least_one_level = stock_exchange
+			capital ?= {
+				market ?= {
+					location ?= {
+						has_building_with_at_least_one_level = stock_exchange
+					}
+				}
 			}
 		}
 		AND = {
 			is_subject = yes
-			exists = overlord
-			overlord = {
+			overlord ?= {
 				mnt_stock_can_spawn_joint_stock = yes
 			}
 		}
 		AND = {
 			country_type = building
-			exists = capital
-			exists = capital.owner
-			capital.owner = {
-				mnt_stock_can_spawn_joint_stock = yes
+			capital ?= {
+				owner ?= {
+					mnt_stock_can_spawn_joint_stock = yes
+				}
 			}
 		}
 	}
@@ -340,8 +562,7 @@ mnt_stock_has_investing_institution = {
 		has_advance = stock_exchange_advance
 		AND = {
 			is_subject = yes
-			exists = overlord
-			overlord = {
+			overlord ?= {
 				OR = {
 					has_embraced_institution = institution:banking
 					has_advance = banking_advance
@@ -352,14 +573,14 @@ mnt_stock_has_investing_institution = {
 		}
 		AND = {
 			country_type = building
-			exists = capital
-			exists = capital.owner
-			capital.owner = {
-				OR = {
-					has_embraced_institution = institution:banking
-					has_advance = banking_advance
-					has_advance = global_trade_advance
-					has_advance = stock_exchange_advance
+			capital ?= {
+				owner ?= {
+					OR = {
+						has_embraced_institution = institution:banking
+						has_advance = banking_advance
+						has_advance = global_trade_advance
+						has_advance = stock_exchange_advance
+					}
 				}
 			}
 		}
@@ -403,9 +624,12 @@ mnt_stock_noble_under_cap = {
 	OR = {
 		NOT = { has_variable_map = mnt_stock_noble_shares_map }
 		NOT = { is_key_in_variable_map = { name = mnt_stock_noble_shares_map target = scope:mnt_stock_ai_actor } }
-		"variable_map(mnt_stock_noble_shares_map|scope:mnt_stock_ai_actor)" < {
-			value = var:mnt_stock_total_shares
-			multiply = 0.20
+		AND = {
+			has_variable = mnt_stock_total_shares
+			"variable_map(mnt_stock_noble_shares_map|scope:mnt_stock_ai_actor)" < {
+				value = var:mnt_stock_total_shares
+				multiply = 0.20
+			}
 		}
 	}
 }
@@ -415,9 +639,12 @@ mnt_stock_commoner_under_cap = {
 	OR = {
 		NOT = { has_variable_map = mnt_stock_commoner_shares_map }
 		NOT = { is_key_in_variable_map = { name = mnt_stock_commoner_shares_map target = scope:mnt_stock_ai_actor } }
-		"variable_map(mnt_stock_commoner_shares_map|scope:mnt_stock_ai_actor)" < {
-			value = var:mnt_stock_total_shares
-			multiply = 0.20
+		AND = {
+			has_variable = mnt_stock_total_shares
+			"variable_map(mnt_stock_commoner_shares_map|scope:mnt_stock_ai_actor)" < {
+				value = var:mnt_stock_total_shares
+				multiply = 0.20
+			}
 		}
 	}
 }
@@ -659,6 +886,235 @@ mnt_culture_is_sub_saharan_african = {
 	}
 }
 
+# Country scope. True when the country has no AI personality. The engine gives none to building
+# countries, and the ai_personality link then errors, so check each personality by name instead.
+mnt_bbc_has_no_ai_personality = {
+	NOT = {
+		OR = {
+			mnt_has_bbc_ai_personality = yes
+			has_personality = ai_balanced
+			has_personality = ai_aggressive
+			has_personality = ai_expansionist
+			has_personality = ai_defensive
+			has_personality = ai_cautious
+			has_personality = ai_opportunistic
+			has_personality = ai_isolationist
+			has_personality = ai_friendly
+		}
+	}
+}
+
+# Bidder scope, with scope:mnt_stock_ob_co as the company. True when the bidder is dead or its bid has no price or quantity.
+mnt_stock_bid_is_broken = {
+	OR = {
+		NOT = { country_exists = this }
+		scope:mnt_stock_ob_co = {
+			OR = {
+				NOT = { has_variable_map = mnt_stock_bid_price_map }
+				NOT = { is_key_in_variable_map = { name = mnt_stock_bid_price_map target = prev } }
+				NOT = { has_variable_map = mnt_stock_bid_qty_map }
+				NOT = { is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = prev } }
+			}
+		}
+	}
+}
+
+# Company scope, with scope:mnt_stock_take_down_bidder as the bidder.
+# The bid must leave: its price fell below 76% of the share price, or a treasury bid is now embargoed.
+mnt_stock_bid_must_leave = {
+	has_variable = mnt_stock_share_price
+	has_variable_map = mnt_stock_bid_price_map
+	is_key_in_variable_map = { name = mnt_stock_bid_price_map target = scope:mnt_stock_take_down_bidder }
+	OR = {
+		"variable_map(mnt_stock_bid_price_map|scope:mnt_stock_take_down_bidder)" < mnt_stock_bid_floor_price
+		AND = {
+			NOT = { this = scope:mnt_stock_take_down_bidder }
+			OR = {
+				NOT = { has_variable_map = mnt_stock_bid_is_burgher_map }
+				NOT = { is_key_in_variable_map = { name = mnt_stock_bid_is_burgher_map target = scope:mnt_stock_take_down_bidder } }
+			}
+			scope:mnt_stock_take_down_bidder = { save_temporary_scope_as = mnt_stock_check_buyer }
+			mnt_stock_is_embargoed_pair_fast = yes
+		}
+	}
+}
+
+# Company scope, with scope:mnt_stock_take_down_bidder as the bidder. The bid is buried in the book and may fade away.
+mnt_stock_bid_may_fade = {
+	has_variable = mnt_stock_share_price
+	has_variable_map = mnt_stock_bid_price_map
+	is_key_in_variable_map = { name = mnt_stock_bid_price_map target = scope:mnt_stock_take_down_bidder }
+	"variable_map(mnt_stock_bid_price_map|scope:mnt_stock_take_down_bidder)" < mnt_stock_bid_fade_price
+}
+
+# Company scope. A player has this company's window open, so its window data is built (see mnt_stock_rebuild_viewed_companies).
+mnt_stock_company_is_viewed = {
+	OR = {
+		has_global_variable = mnt_stock_view_all
+		is_target_in_global_variable_list = { name = mnt_stock_viewed_companies target = this }
+	}
+}
+
+# Company scope, with scope:actor as an investor. The investor has no open ask and no open bid on this company.
+mnt_stock_actor_has_no_open_order = {
+	NOT = {
+		AND = {
+			has_variable_map = mnt_stock_ask_qty_map
+			is_key_in_variable_map = { name = mnt_stock_ask_qty_map target = scope:actor }
+		}
+	}
+	NOT = {
+		AND = {
+			has_variable_map = mnt_stock_bid_qty_map
+			is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = scope:actor }
+		}
+	}
+}
+
+# Company scope, with scope:actor as a country whose burghers have a sell mode this month.
+# A forced sale (mode 1 or 2) can sell any listed company the burghers hold.
+# A rebalance (mode 3, or 4 with tight cash) also needs a reason to trim this company.
+mnt_stock_burgher_sell_candidate = {
+	country_exists = this
+	has_variable = mnt_stock_is_listed
+	var:mnt_stock_is_listed = 1
+	trigger_if = {
+		limit = { scope:actor.var:mnt_stock_burgher_sell_mode >= 3 }
+		OR = {
+			has_variable = mnt_sw_b_sell_static
+			AND = {
+				scope:actor.var:mnt_stock_burgher_sell_mode = 4
+				has_variable = mnt_stock_px_ge_102fair
+			}
+			AND = {
+				has_variable = mnt_stock_px_ge_fair
+				has_variable = mnt_stock_total_shares
+				var:mnt_stock_total_shares > 0
+				has_variable_map = mnt_stock_burgher_shares_map
+				is_key_in_variable_map = { name = mnt_stock_burgher_shares_map target = scope:actor }
+				OR = {
+					AND = {
+						NOT = { is_subject_of = scope:actor }
+						NOT = { AND = { exists = capital.owner capital.owner = scope:actor } }
+						"variable_map(mnt_stock_burgher_shares_map|scope:actor)" >= { value = var:mnt_stock_total_shares multiply = 0.10 }
+					}
+					# A home or subject founder stake is trimmed only above 45% of the company and 115% of fair price.
+					AND = {
+						"variable_map(mnt_stock_burgher_shares_map|scope:actor)" >= { value = var:mnt_stock_total_shares multiply = 0.45 }
+						has_variable = mnt_stock_fair_price
+						var:mnt_stock_fair_price > 0
+						has_variable = mnt_stock_share_price
+						var:mnt_stock_share_price >= { value = var:mnt_stock_fair_price multiply = 1.15 }
+					}
+				}
+			}
+			AND = {
+				scope:actor = { at_war = yes }
+				mnt_stock_company_is_at_war_with_actor = yes
+			}
+		}
+		# A home or subject company keeps its new listing: the burghers do not undercut its first float or its cooldown.
+		mnt_stock_company_in_home_listing_lockup = no
+	}
+	has_variable_map = mnt_stock_burgher_shares_map
+	is_key_in_variable_map = { name = mnt_stock_burgher_shares_map target = scope:actor }
+	mnt_stock_actor_has_no_open_order = yes
+}
+
+# Company scope, with scope:actor as a country whose nobles or commoners have a sell mode this month.
+# A forced sale (mode 1) can sell any listed company the estate holds.
+# A rebalance (mode 3) also needs the estate's sell flag on the company, or a war between the company and the country.
+mnt_stock_estate_sell_candidate = {
+	country_exists = this
+	has_variable = mnt_stock_is_listed
+	var:mnt_stock_is_listed = 1
+	trigger_if = {
+		limit = { scope:actor.var:mnt_stock_$PREFIX$_sell_mode = 3 }
+		OR = {
+			has_variable = $SELL_FLAG$
+			AND = {
+				scope:actor = { at_war = yes }
+				mnt_stock_company_is_at_war_with_actor = yes
+			}
+		}
+		mnt_stock_company_in_home_listing_lockup = no
+	}
+	has_variable_map = mnt_stock_$PREFIX$_shares_map
+	is_key_in_variable_map = { name = mnt_stock_$PREFIX$_shares_map target = scope:actor }
+	mnt_stock_actor_has_no_open_order = yes
+}
+
+mnt_stock_noble_sell_candidate = {
+	mnt_stock_estate_sell_candidate = { PREFIX = noble SELL_FLAG = mnt_stock_n_sell }
+}
+
+mnt_stock_commoner_sell_candidate = {
+	mnt_stock_estate_sell_candidate = { PREFIX = commoner SELL_FLAG = mnt_stock_c_sell }
+}
+
+# Company scope, with scope:actor as a bank or company with a sell mode this month.
+# A liquidation (mode 1) can sell any listed company it holds. A bank trading sale (mode 2) needs an overheated price or tight credit.
+# Neither sells a subject, the overlord, or the takeover target.
+mnt_stock_bbc_sell_candidate = {
+	country_exists = this
+	NOT = { this = scope:actor }
+	has_variable = mnt_stock_is_listed
+	var:mnt_stock_is_listed = 1
+	trigger_if = {
+		limit = { scope:actor.var:mnt_stock_bbc_sell_mode = 2 }
+		OR = {
+			AND = {
+				has_variable = mnt_stock_sentiment
+				var:mnt_stock_sentiment >= 1.42
+			}
+			AND = {
+				has_variable = mnt_stock_price_change_1y_pct
+				var:mnt_stock_price_change_1y_pct >= 25
+			}
+			AND = {
+				has_variable = mnt_stock_credit_price_cached
+				has_variable = mnt_stock_credit_price_ema
+				var:mnt_stock_credit_price_cached > { value = var:mnt_stock_credit_price_ema multiply = 1.08 }
+				has_variable = mnt_stock_sentiment
+				var:mnt_stock_sentiment >= 1.12
+			}
+		}
+	}
+	has_variable_map = mnt_stock_shares_map
+	is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:actor }
+	mnt_stock_actor_has_no_open_order = yes
+	NOT = { is_subject_of = scope:actor }
+	NOT = { scope:actor = { is_subject_of = prev } }
+	NOT = {
+		AND = {
+			has_variable = mnt_bank_parent_company
+			var:mnt_bank_parent_company ?= scope:actor
+		}
+	}
+	NOT = { scope:actor = { has_variable = mnt_ai_takeover_target var:mnt_ai_takeover_target ?= prev } }
+}
+
+# Company scope, with scope:actor as a country. The company, or its overlord, is at war with the country.
+mnt_stock_company_is_at_war_with_actor = {
+	OR = {
+		is_at_war_with = scope:actor
+		AND = { is_subject = yes exists = overlord overlord = { is_at_war_with = scope:actor } }
+	}
+}
+
+# Company scope, with scope:actor as a country. The company is a home or subject company of the country,
+# and it is still in its first float (15% or more public) or its issue cooldown.
+mnt_stock_company_in_home_listing_lockup = {
+	OR = {
+		is_subject_of = scope:actor
+		AND = { exists = capital.owner capital.owner = scope:actor }
+	}
+	OR = {
+		has_variable = mnt_stock_issue_cd
+		AND = { has_variable = mnt_stock_public_float var:mnt_stock_public_float >= 15 }
+	}
+}
+
 # Perf Pack 12: True when this company is played by a human or currently selected in a human player's Stock Market UI.
 # Used to skip purely visual UI recomputations (factory COGS/wages, depth book, shareholder pie, post-match orderbook sort)
 # for uninspected AI companies; all UI panels refresh on-demand when clicked.
@@ -671,7 +1127,7 @@ mnt_stock_is_human_watched = {
 			any_in_global_list = {
 				variable = mnt_stock_human_countries
 				has_variable = mnt_stock_selected_company
-				var:mnt_stock_selected_company = scope:mnt_watch_co
+				var:mnt_stock_selected_company ?= scope:mnt_watch_co
 			}
 		}
 	}

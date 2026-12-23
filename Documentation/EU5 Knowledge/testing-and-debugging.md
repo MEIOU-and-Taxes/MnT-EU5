@@ -146,6 +146,8 @@ Related: [Logging From Script](#logging-from-script), [Reading error.log](#readi
 
 `debug_log = "PREFIX message"`. Output goes to `logs/debug.log`. Read with `pdx-logs grep PREFIX`. `error_log = "..."` writes to `error.log` and `test_log = "..."` to the test log instead; use `debug_log` for anything with an interpolated value, that is the path proven to work.
 
+The game writes debug.log in blocks of a few KB, and it cuts each line at about 1,024 characters. So the last lines of a quiet game can stay unwritten for minutes. To push a line out at once, log a few more lines of about 1,000 characters after it: four were enough in a test (exe 1.4.10, 2026-12-16).
+
 Lines are stamped `[HH:MM:SS][source.cpp:NN]: your message`. The timestamp is second-resolution, so to measure wall time from two log lines the work between them must span several seconds.
 
 Reading a variable in a log message:

@@ -31,7 +31,7 @@ Related: [Token Notes](language.md#token-notes), [Buildings](../systems/economy.
 - `change_location_modifier_size` with `value = 0` does not recalculate, even with `recalculate_immediately = yes`, so the modifier still waits for the month tick. A modifier added at size 1 with no change therefore stays missing until the tick. Boolean flag modifiers have no size to change and cannot use this method.
 - `add_unit_modifier` without the flag leaves the unit's value at 0 until a recalculation; `mode = replace` and `remove_unit_modifier` also keep the old value. In battle the change acts one combat day late. `add_unit_modifier` and `change_unit_modifier_size` both accept `recalculate_immediately = yes`, which the docs do not list, and update at once (tested 2026-10-07).
 - One unit recalculation recomputes every modifier on the unit, so it also applies earlier removals. Put `recalculate_immediately = yes` on the last add of a batch. After removals, re-add a permanent unit modifier with the flag to force the recalculation.
-- Auto modifiers refresh only at the month tick, not on a day tick. An auto modifier that scales with a variable can therefore lag that variable by up to a month; in one test it showed the value from before that month's script update ran.
+- Auto modifiers do not refresh when their variable changes, and they do not all refresh on the 1st. The engine refreshes about 1/30 of the countries on each day. Each country has its own fixed interval of 30 to 59 days, counted from the load. An auto modifier that scales with a variable can therefore lag that variable by up to two months (headless game, 1788, 1,313 countries read every day for 56 days, 2026-12-18).
 - `days = -1` makes a timed modifier permanent.
 - `add_country_modifier` with `mode = add_and_extend` adds the given size to the existing modifier and extends its duration by the given time. `change_country_modifier_size = { modifier = X value = Y }` adds Y to the current size, and negative values work. Script can read a country modifier's current size *(user, 2026-09-27)*.
 - A timed modifier whose definition has `game_data = { decaying = yes }` fades linearly to zero over its remaining duration *(user, 2026-09-27)*.
@@ -55,6 +55,7 @@ Related: [Reading modifiers on characters and units (tested 1.4.9, 2026-12-03)](
 - `local_build_buildings_efficiency` does not change the gold that `construct_estate_building` charges (1.4.9).
 - `local_monthly_literacy`: each pop's monthly rate is local plus global monthly literacy. Pops below their literacy cap grow toward it and stop at the cap.
 - In a modifier type, `decimals = 1` lets the value show halves, such as +0.5.
+- A vegetation `location_modifier` applies mod-defined location modifier types too. Tested 1.4.10, 2026-12-14: 15 English forest locations with `mnt_rgo_lumber_size = 4` in `forest` read `modifier:mnt_rgo_lumber_size` as 60 in total.
 
 ## Modifiers That Scale for Free
 

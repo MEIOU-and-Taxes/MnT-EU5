@@ -2,7 +2,7 @@
 
 ## AI building choice
 
-Keywords: AI building score, utility, ai_construct_weight, production method choice, profit check, worker filter, margin, parallel production lines, financing slot, exe trace
+Keywords: AI building score, utility, ai_construct_weight, production method choice, profit check, worker filter, urbanization gate, rural_settlement, margin, parallel production lines, financing slot, exe trace
 Related: [Building Prices, Prices, and Goods Demands](../systems/economy.md#building-prices-prices-and-goods-demands), [Prices, Demand and Markets](../systems/economy.md#prices-demand-and-markets), [Markets and trade](../systems/economy.md#markets-and-trade), [Buildings](../systems/economy.md#buildings), [Production Methods](../systems/economy.md#production-methods), [Building obsolete](../systems/economy.md#building-obsolete), [Estate buildings](../systems/government-and-estates.md#estate-buildings), [2. When a modifier building gets built](overview.md#2-when-a-modifier-building-gets-built), [Plain answer for mod authors](build-gates.md#plain-answer-for-mod-authors), [More AI Building Facts](#more-ai-building-facts)
 
 ### How the AI scores a building (Ghidra 1.4.0 and 1.4.9, 2026-11-20)
@@ -44,7 +44,7 @@ Multipliers:
 - Too low profit/profit margin: x0 (see The profit checks).
 - Peasants in city: x `PEASANT_BUILDING_IN_CITY_UTILITY_MULT` for a peasant or laborer building that a rural rank allows, built in a city.
 - Per capita factor: in a city with few available peasants per pop (`AI_UTILITY_PER_CAPITA_THRESHOLD`), x `AI_UTILITY_PER_CAPITA_BASE_EMPLOYMENT` / employment. It applies to every building type in that city, new buildings and new levels alike. With `employment_size` under 0.3 the factor is above 1.
-- Forbidden due to urbanization: x0.
+- Rural building forbidden due to urbanization: x0, in rural locations only (see Urbanization gate).
 
 ### Worker filter (Ghidra 1.4.9, `0x147ec59a0`, 2026-12-05)
 
@@ -64,6 +64,10 @@ How gold is valued:
 - A country with a low profit margin values gold more: weight x (1 + `AI_GOLD_COST_UTIL_FROM_LOW_PROFIT_MARGIN` x (1 - margin / `AI_PROFIT_MARGIN_TARGET`)), margin = median monthly balance / income. This margin is the country's, not the building's.
 - Monthly incomes count for many months. The country discount d sets how many: T = 1 / (1 - d), d between 23/24 and 1 - 1/2400. A rich country (gold large against 50 x tax base) has d near the top, so it values future income more. A country in debt has a lower d, set by the slope of its loan interest.
 - Profit is delayed: it is multiplied by d to the power of the build months.
+- "Profit to state" and "estate enrichment" count location control. At control 0 both are 0 (MnT save of 1437, 1.4.10, 559 scored rows of Castile). The shortage terms, "used in construction" and "Missing military goods need" do not count control, so a building that fills a shortage scores nearly the same at control 0 as in the capital.
+- The gold a cost is valued from is the treasury minus the debt (591 gold with 300 debt is valued from 291).
+- `gold_importance_modifier` multiplies cost and profit alike. When the gold terms of a building sum below 0, a higher value pushes the score further down and drowns the shortage terms.
+- The 1.4.10 scorer is at 0x147ecf790. The `ai_debug` flag is at 0x14fc2d640 and `GameStateTick.ForceSerial` is at 0x14fb8b86e (matched by code bytes, capture works).
 
 Queue and starts:
 - The queue is the country's positive candidates, highest score first, scored at the last rebuild.
@@ -75,6 +79,20 @@ Queue and starts:
 Not scored by this scorer:
 - Governors: `HandleProximityBuildings` places them, only when the country rebuilds its queue, its tax base is at least `AI_LOCAL_GOVERNOR_TAX_BASE_THRESHOLD`, and the `AI_PROXIMITY_CANDIDATE_UPDATE_CHANCE` roll passes.
 - Roads: "Estimated Utility from taxbase/pop" is a monthly gold income valued like profit: proximity gain / 100 x tax base x 0.75 x 0.3 x `AI_ROAD_TAX_ESTIMATE_MULTIPLIER`.
+
+### Urbanization gate (Ghidra 1.4.9, `0x147ebf320`, 2026-12-12)
+
+The scorer gives x0 with the text "Rural building forbidden due to urbanization" (site `0x147ec6fbf`, again at `0x147ec7d70`). Read statically, not checked live.
+- The gate runs only in a location whose rank is not an established city (rank +0x308, GUI `LocationRank.IsCity`, set by `is_established_city = yes`). In vanilla ranks that is `rural_settlement` only. Towns, cities and megalopolises never apply it.
+- It blocks a building type that is on the country's forbidden list. `0x147ebf320` builds that list once per AI and keeps it (flag at AI +0x4fb0, list at AI +0x4f98).
+- The list builder iterates the building types at country +0x138 and keeps only types with a method that produces a good (building type +0xd94).
+- A "rural" type has `rural_settlement = yes` among its rank flags (building type +0x548 marks that rank flags exist, +0x510 holds them; the database keeps the `rural_settlement` rank at +0xf70). Every other producing type is "urban-only", including a type with no rank flags.
+- A rural type goes on the list when an urban-only type has a method that produces the same good. Only methods count whose inputs are all in stock (market amount > 0) in every market where the country already owns or builds that type. A type the country does not own anywhere counts with all its methods.
+- So a rural type that can stand in a rural location is never built by the AI when an urban-only type makes its good. A rural type that can stand only in towns and cities (for example `location_potential = { is_city = yes }`) is not affected.
+- The fix for a mod: give the urban-only type `rural_settlement = yes` and keep it urban with `location_potential = { is_city = yes }`. It is then rural for this check but cannot be built in a rural location.
+- `setup_only` rank flags live in a second map (building type +0x550, marked by +0x588), not in the +0x510 map that this check reads. So `rural_settlement = setup_only` (vanilla `cathedral`) counts as urban-only. A location pass (`0x1426a1a00`) keeps an existing building only if one of the two maps allows the location's rank.
+- Game start adds estate buildings that setup does not name, and it checks only the rank flags, not `allow` (tested 2026-12-12). `cathedral` with `rural_settlement = yes` and `allow = { is_city = yes }` went from 79 to 920 rural cathedrals on day one, in places such as Delhi and Yuan. `location_potential = { is_city = yes }` does stop it: the same `cathedral` with the limit there kept 79 rural, 76 town and 62 city cathedrals at game start and after a year, as vanilla.
+- Open: what country +0x138 holds (all building types, the unlocked ones, or the ones the country can build). It decides whether foreign or unique building types count as urban-only.
 
 ### Production methods in the AI score (Ghidra, 1.4.0 and 1.4.9, 2026-11-19)
 
@@ -150,3 +168,17 @@ The pages `build-gates.md`, `modifier-valuation.md` and `economy-sliders.md` hol
 - The AI builds few roads and bridges and almost no governors. One mod's 10-year run had 160 road links, 5 bridge levels and 1 governor in the world (2026-10-09). Governors are placed by `HandleProximityBuildings` and are never scored. So `ai_construct_weight` and the road and governor defines change nothing, and `local_governor` was in none of 701 candidate lists. That routine runs only in countries with a tax base of at least `AI_LOCAL_GOVERNOR_TAX_BASE_THRESHOLD` (vanilla 100). It also runs only when a country rebuilds its queue: an empty queue every 6 months, a starving market, or `AI_CONSTRUCTIONS_CLEAR_QUEUE_MONTHS` (vanilla 60). Large countries always have a queue, so they look about once a decade. `AI_PROXIMITY_SOURCE_MINIMUM_DISTANCE` is 150.
 - The AI goes through its construction queue every max(`AI_CONSTRUCTION_DAILY_RANK_BASE_DIVISION` - 1 - level, 1) months, where level is the country's rank level. With the define at 6, a county does this every 5 months.
 - To change AI behavior, use the levers the engine scores: `ai_weight`, `ai_will_do`, `wants_this_policy_bias`, `ai_construct_weight`, the modifiers its utility reads, and AI-only modifiers like `revoke_privileges_importance_modifier`. Script that takes the action for the AI (for example `construct_building` or `revoke_estate_privilege` behind `is_ai`) goes around the AI's judgment and its costs. If a weight change does not move the AI, compare it with the weights of competing buildings in a save, and check the engine gates.
+
+## Building count limit: stack overflow crash
+
+Keywords: crash, stack overflow, EXCEPTION_STACK_OVERFLOW, building count, building_manager, late game, AI building, 4 MB stack
+Related: [AI building choice](#ai-building-choice), [More AI Building Facts](#more-ai-building-facts)
+
+Decoded from three 1.4.10 crash dumps (2026-12-17). Each dump crashed in a different MnT 500-year run, between 1824 and 1831.
+
+- An AI building function (`0x147ec97b0` in 1.4.10) puts one 8-byte slot per building in the world on the stack. It sizes the array from the building database count (`TPdxRefDatabase<CBuilding>`, game +0x108, then +0x14c68).
+- The game runs it on a task thread with a 4 MB stack. All three dumps had the same 35-frame call chain, and this one frame took about 4,044,000 bytes of it.
+- So the game crashes with `EXCEPTION_STACK_OVERFLOW` once the world holds about 505,000 building instances. The crash report gives no function names.
+- The count is of live buildings. The database reuses the slots of destroyed buildings: an MnT 1787 save held 456,219 buildings, and its highest slot index was 456,227.
+- One building instance is one building type in one location for one owner. Each company with the same foreign type in a location adds its own instance (1837 save: 330,412 instances, 301,539 location and type pairs). Levels do not add instances, so more building types and wider spread raise the count, and more levels do not.
+- In that MnT run the count rose from 146,431 in 1387 to 289,286 in 1587 and 456,219 in 1787.

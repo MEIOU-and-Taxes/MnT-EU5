@@ -2,17 +2,16 @@
 MnT GENERATORS
 
 A window for one generator's settings files, with buttons that run the generator.
-Open it with "MnT Provisions.bat" or "MnT Building Setup.bat" in the tools folder.
-The first argument names the generator: provisions or buildings.
+Open it with "MnT Provisions.bat", "MnT Building Setup.bat", "MnT Unit Maintenance.bat" or "MnT Credit Financing.bat"
+in the tools folder. The first argument names the generator: provisions, buildings, units or credit.
 
 Edits keep the files' own layout and notes: only the values you change are rewritten.
 Names in lists and maps come from the game files, so they are picked, not typed.
+
+generators.py does the same work from a terminal. The code that needs no window is in settings_files.py,
+generator_tools.py, provisions_files.py and generator_edits.py, and both use it.
 """
 
-import collections
-import difflib
-import importlib.util
-import itertools
 import json
 import os
 import queue
@@ -41,18 +40,16 @@ try:
 except ImportError:  # Without Pillow the window shows names instead of game icons
     Image = ImageDraw = ImageTk = None
 
-HERE = Path(__file__).resolve().parent
-MOD_ROOT = HERE.parents[2]
-BUILDING_SETUP = HERE / "building_setup" / "building_setup.py"
-PROVISIONS = HERE / "provisions_methods" / "provisions_methods.py"
-UNIT_MAINTENANCE = HERE / "unit_maintenance" / "unit_maintenance.py"
+from generator_edits import ProvisionsEdits, RecipeEdits, SettingsEdits, UnitEdits
+from generator_tools import TOOLS, CreditFinancing, GameDataReport, ProvisionsMethods, UnitMaintenance
+from provisions_files import MILK, VALUE_FILES, WEALTH_FOOD, linked_values
+from settings_files import (BUILDING_NAMES, DEFAULT_SECTIONS, HELP, HERE, MOD_ROOT, POP_PAGE, PROVISIONS,
+                            SettingsFile, diff_lines, list_text, load_module, load_names, map_text, milk_source,
+                            number_text, parse_list, parse_map, profit_number, python_for_scripts, scaled_text,
+                            script_environment, setting_title, short_name, short_number, shown_name, split_fixed_level)
+
 # Outside the repo, so a bug seen once in normal use stays on record after its dialog closes
 ERROR_LOG = Path.home() / ".cache" / "mnt-generators" / "errors.log"
-
-
-def script_environment():
-    """Generator runs print UTF-8, such as the arrows in their change tables, whatever the Windows code page is."""
-    return dict(os.environ, FORCE_COLOR="1", MNT_GENERATORS_WINDOW="1", PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
 
 
 def log_error(text, context):
@@ -74,329 +71,6 @@ ANSI_COLORS = {"1": {"foreground": "#ffffff", "bold": True}, "2": {"foreground":
                "33": {"foreground": WARN}, "35": {"foreground": "#c77dff"}, "91": {"foreground": BAD},
                "1;34": {"foreground": "#7aa7ff", "bold": True}}
 ANSI = re.compile(r"\033\[([0-9;]*)m")
-
-# ------------------------------------------------------------------ what each setting is
-
-# The window shows these instead of the longer notes in the settings files
-HELP = {
-    "report_building_types": "Building types the data dump reports.",
-    "pop_types_counted_for_levels": "Pop types that count toward levels.",
-    "respect_technology": "Skip building types the owner cannot build yet.",
-    "place_secondary_rgos": "Also place secondary RGO buildings.",
-    "max_secondary_rgos_per_location": "Most secondary RGO building types in one location.",
-    "place": "No: this building type is not placed.",
-    "place_as_secondary": "This building type can be a secondary RGO.",
-    "secondary_rgo_priority": "Higher wins ties between secondary RGO building types.",
-    "main_rgo_multiplier": "Multiplies the level of the location's main RGO building.",
-    "destroy_vanilla_building_levels_before_counting": "Remove this building type's vanilla levels first.",
-    "thousand_pops_per_level": "One level per this many thousand counted pops. 20 means one level per 20,000.",
-    "development_per_level": "One level per this much development.",
-    "additive_multiplier_per_development": "Added per development. 0.02 at 20 development gives 1.4x.",
-    "additive_multiplier_per_population": "Added per thousand pops. 0.01 at 20,000 pops gives 1.2x.",
-    "lake_multiplier": "Multiplier next to a lake.",
-    "coastal_multiplier": "Multiplier on the coast.",
-    "river_multiplier": "Multiplier by river size. Unlisted sizes count as 1.",
-    "location_rank_multiplier": "Multiplier by location rank. Unlisted ranks count as 1.",
-    "topography_multiplier": "Multiplier by topography. Unlisted topography counts as 1.",
-    "vegetation_multiplier": "Multiplier by vegetation. Unlisted vegetation counts as 1.",
-    "climate_multiplier": "Multiplier by climate. Unlisted climates count as 1.",
-    "final_level_multiplier": "Multiplies the final level.",
-    "round_levels": "How levels round.",
-    "percentage_of_building_max_level": "Level cap, as a percent of the building type's max level.",
-    "fixed_level": "Levels by location rank, or one level everywhere. Final: it is the level. Added to base: it is "
-                   "added to the base level, before the multipliers. Minimum: the level is at least this.",
-    "level_floor": "The lowest level, after every other setting.",
-    "level_ceiling": "The highest level, after every other setting.",
-    "distribution_group": "Building types that share this level.",
-    "food_per_unit": "Food in one unit of each good.",
-    "milk_food": "Food in one unit of each milk type. Recipes use milk as an input with no good and no cost.",
-    "efficiency": "Output food as a percent of input food. 100 when not set anywhere.",
-    "other_percent": "Extra inputs as a percent of the provisions made.",
-    "min_profit": "Flag methods below this profit.",
-    "round_food_inputs": "Round food inputs to this many decimal places.",
-    "round_percent_inputs": "Round percentage inputs to this many decimal places.",
-    "fixed": "Which side stays when food values change. Output when not set. Each method can switch it.",
-    "max_profit": "Flag methods above this profit. Also sets debug_max_profit.",
-    "food_out": "Food made per level. 10 food is 1 provisions.",
-    "recipe": "Each good's percent of the input food. Must total 100.",
-    "recipe_fixed": "Food goods at a flat amount. The recipe percents divide the food left.",
-    "other": "Extra inputs in flat amounts.",
-}
-
-YES_NO = {"kind": "choice", "choices": ["yes", "no"]}
-BUILDING_FIELDS = {
-    "report_building_types": {"kind": "list", "names": "buildings"},
-    "pop_types_counted_for_levels": {"kind": "list", "names": "pop_types"},
-    "respect_technology": YES_NO,
-    "place_secondary_rgos": YES_NO,
-    "place": YES_NO,
-    "place_as_secondary": YES_NO,
-    "destroy_vanilla_building_levels_before_counting": YES_NO,
-    "round_levels": {"kind": "choice", "choices": ["up", "down", "nearest"]},
-    "river_multiplier": {"kind": "map", "names": "river"},
-    "location_rank_multiplier": {"kind": "map", "names": "location_rank"},
-    "topography_multiplier": {"kind": "map", "names": "topography"},
-    "vegetation_multiplier": {"kind": "map", "names": "vegetation"},
-    "climate_multiplier": {"kind": "map", "names": "climate"},
-    "fixed_level": {"kind": "number_or_map", "names": "location_rank"},
-    "distribution_group": {"kind": "list", "names": "buildings"},
-}
-PROVISIONS_FIELDS = {
-    "food_per_unit": {"kind": "map", "names": "goods", "new_value": "10"},
-    "milk_food": {"kind": "map", "names": "goods", "new_value": "5"},
-    "efficiency": {"kind": "number"},
-    "min_profit": {"kind": "profit"},
-    "max_profit": {"kind": "profit"},
-    "round_food_inputs": {"kind": "choice", "choices": ["0", "1", "2", "3", "4", "5"]},
-    "round_percent_inputs": {"kind": "choice", "choices": ["0", "1", "2", "3", "4", "5"]},
-    "fixed": {"kind": "choice", "choices": ["output", "inputs"]},
-    "food_out": {"kind": "number"},
-    "recipe": {"kind": "map", "names": "recipe", "new_value": "rest", "total": True},
-    "recipe_fixed": {"kind": "map", "names": "recipe", "new_value": "10"},
-    "other": {"kind": "map", "names": "goods", "new_value": "0.001"},
-    "other_percent": {"kind": "map", "names": "goods", "new_value": "1"},
-}
-
-
-def mod_script_files():
-    """The mod's script files, to find what else names a production method."""
-    for folder in ("in_game", "main_menu"):
-        yield from (MOD_ROOT / folder).rglob("*.txt")
-
-
-def load_module(path, name):
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def load_names(tool=None):
-    """Every name the dropdowns offer, read from the game and mod files. Returns (names, problems)."""
-    names, problems = {}, []
-
-    def step(label, work):
-        try:
-            work()
-        except BaseException as error:  # One missing source must not stop the others
-            problems.append(f"Could not read {label}: {error}")
-
-    building_setup = load_module(BUILDING_SETUP, "building_setup_for_window")
-    game = []
-    step("the game folder", lambda: game.append(building_setup.find_game_folder()))
-    if game:
-        def facts():
-            for fact, folder in building_setup.FACT_FOLDERS.items():
-                names[fact] = building_setup.read_definition_keys(game[0], folder)
-            names["pop_types"] = ["all"] + building_setup.read_definition_keys(game[0], "pop_types")
-
-        def buildings():
-            every = sorted(building_setup.read_building_max_levels(game[0]))
-            names["buildings"] = every
-            names["rgo_buildings"] = [name for name in every if name.startswith(building_setup.RGO_PREFIX)]
-            names["other_buildings"] = [name for name in every if not name.startswith(building_setup.RGO_PREFIX)]
-        step("the location facts", facts)
-        step("the building types", buildings)
-        if getattr(tool, "names_from_loc", False):
-            step("the English names", lambda: tool.loc.load(game[0]))
-    if hasattr(tool, "load_data"):
-        step("the unit data", lambda: tool.load_data(names))
-    names["river"] = list(building_setup.RIVER_SIZES)
-
-    def provisions():
-        module = load_module(PROVISIONS, "provisions_methods_for_window")
-        goods, _, _, _, methods = module.read_game()
-        names["goods"] = sorted(goods)
-        names["recipe"] = [module.MILK] + sorted(goods)
-        names["methods"] = sorted(methods)
-        names["owners_of"] = {name: method["owners"] for name, method in methods.items()}
-        names["method_owners"] = sorted({owner for method in methods.values() for owner in method["owners"]})
-        values = module.read_script_values()
-        names["profit"] = sorted(name for name in values if re.search("profit|margin", name)) or sorted(values)
-        names["profit_values"] = values
-    step("the provisions methods", provisions)
-    return names, problems
-
-
-# ------------------------------------------------------------------ settings files
-
-NOTE = re.compile(r"(^|\s)#")  # A note starts at a # at the start of a line or after a space, as in the generators
-
-
-def split_note(line):
-    match = NOTE.search(line)
-    if not match:
-        return line, ""
-    return line[:match.end() - 1], line[match.end() - 1:]
-
-
-class SettingsFile:
-    """A settings file as lines. Sections and settings point at line numbers, so edits keep the layout."""
-
-    def __init__(self, path, kind):
-        self.path, self.kind = path, kind
-        self.load()
-
-    def load(self):
-        raw = self.path.read_bytes()
-        self.bom = raw.startswith(b"\xef\xbb\xbf")
-        self.lines = raw.decode("utf-8-sig").split("\n")
-        self.dirty = False
-        self.parse()
-
-    def content(self):
-        """The bytes save writes."""
-        return (b"\xef\xbb\xbf" if self.bom else b"") + "\n".join(self.lines).encode("utf-8")
-
-    def save(self):
-        self.path.write_text("\n".join(self.lines), encoding="utf-8-sig" if self.bom else "utf-8", newline="\n")
-        self.dirty = False
-
-    def parse(self):
-        self.sections, current, notes, index = [], None, [], 0
-        while index < len(self.lines):
-            code, note = split_note(self.lines[index])
-            text = code.strip()
-            if not text:
-                notes = notes + [note.lstrip("#").strip()] if note.strip() else []
-                index += 1
-                continue
-            if text.startswith("[") and text.endswith("]"):
-                current = {"name": text[1:-1].strip(), "header": index, "notes": notes, "settings": []}
-                self.sections.append(current)
-                notes, index = [], index + 1
-                continue
-            key, equals, value = text.partition("=")
-            if equals and current is not None:
-                value, end = value.strip(), index
-                closer = {"{": "}", "[": "]"}.get(split_fixed_level(value)[1][:1])
-                if closer and not value.endswith(closer):
-                    end = index + 1
-                    while end < len(self.lines) - 1 and not split_note(self.lines[end])[0].strip().endswith(closer):
-                        end += 1
-                current["settings"].append({"key": key.strip().lower(), "start": index, "end": end,
-                                            "note": note.lstrip("#").strip()})
-                index = end + 1
-            else:
-                index += 1
-            notes = []
-        self.help = {}
-        for section in self.sections:
-            for setting in section["settings"]:
-                if setting["note"] and setting["key"] not in self.help:
-                    self.help[setting["key"]] = setting["note"]
-
-    def names(self):
-        return [section["name"] for section in self.sections]
-
-    def section(self, name):
-        return next((section for section in self.sections if section["name"] == name), None)
-
-    def value(self, setting):
-        """The value without notes. A list over several lines keeps its line breaks."""
-        codes = [split_note(line)[0].rstrip() for line in self.lines[setting["start"]:setting["end"] + 1]]
-        codes[0] = codes[0].partition("=")[2]
-        return "\n".join(codes).strip()
-
-    def set_value(self, setting, value):
-        """Rewrites one setting. The note on its first line stays, in its column when the value fits before it."""
-        first = self.lines[setting["start"]]
-        code, note = split_note(first)
-        prefix = re.match(r"^\s*[^=]*=\s*", first).group(0)
-        new = (prefix + value.strip()).split("\n")
-        if note:
-            new[0] = (new[0].ljust(len(code)) if len(new[0]) < len(code) else new[0] + " ") + note
-        self.lines[setting["start"]:setting["end"] + 1] = new
-
-    def add_setting(self, section, key, value):
-        settings = section["settings"]
-        at = settings[-1]["end"] + 1 if settings else section["header"] + 1
-        self.lines[at:at] = f"{key} = {value}".split("\n")
-        self.parse()
-
-    def remove_setting(self, setting):
-        del self.lines[setting["start"]:setting["end"] + 1]
-        self.parse()
-
-    def add_section(self, name, settings):
-        while self.lines and self.lines[-1] == "":
-            self.lines.pop()
-        self.lines += ["", "", f"[{name}]"] + [f"{key} = {value}" for key, value in settings] + [""]
-        self.parse()
-
-    def remove_section(self, section):
-        start = section["header"] - len(section["notes"])
-        end = section["settings"][-1]["end"] + 1 if section["settings"] else section["header"] + 1
-        while end < len(self.lines) and self.lines[end].strip() == "":
-            end += 1
-        del self.lines[start:end]
-        self.parse()
-
-
-def parse_map(text):
-    """{ "a": 1, "b": 2 } as [(a, 1), (b, 2)]. [] for None, and None when the text is not a map."""
-    text = text.strip()
-    if text.lower() in ("", "none"):
-        return []
-    if not (text.startswith("{") and text.endswith("}")):
-        return None
-    rows = []
-    for part in text[1:-1].replace("\n", ",").split(","):
-        if part.strip():
-            name, colon, value = part.partition(":")
-            if not colon:
-                return None
-            rows.append((name.strip().strip("\"'"), value.strip()))
-    return rows
-
-
-def parse_list(text):
-    text = text.strip()
-    if text.lower() in ("", "none"):
-        return []
-    if not (text.startswith("[") and text.endswith("]")):
-        return None
-    return [name.strip().strip("\"'") for name in text[1:-1].replace("\n", ",").split(",") if name.strip().strip("\"'")]
-
-
-def map_text(rows, multiline=False):
-    """One line when it is short, unless the value was written over several lines before."""
-    if not rows:
-        return "None"
-    one_line = "{ " + ", ".join(f'"{name}": {value}' for name, value in rows) + " }"
-    if len(one_line) <= 100 and not multiline:
-        return one_line
-    return "{\n" + "".join(f'    "{name}": {value},\n' for name, value in rows) + "}"
-
-
-def list_text(names, multiline=False):
-    if not names:
-        return "None"
-    one_line = "[ " + ", ".join(f'"{name}"' for name in names) + " ]"
-    if len(one_line) <= 100 and not multiline:
-        return one_line
-    return "[\n" + "".join(f'    "{name}",\n' for name in names) + "]"
-
-
-def short_name(name):
-    """The sidebar drops the prefix every RGO building shares."""
-    return name[len("RGO_building_"):] if name.startswith("RGO_building_") else name
-
-
-TITLES = {"efficiency": "Food conversion efficiency", "fixed": "Fixed Inputs/Outputs", "food_per_strength": "Daily Food Consumption (per 1k)",
-          "manpower_maintenance": "Manpower maintenance (per 1k)", "soldier_salary": "Soldier salary (per 1k)",
-          "base_regiment_price_scale": "Regiment price scale", "levy_maintenance_factor": "Levy maintenance",
-          "max_food_consumption_penalty": "Food penalty cap", "mercenary_monthly_maintenance_multiplier": "Mercenary fee",
-          "mercenary_prisoner_monthly_maintenance_multiplier": "Prisoner mercenary fee",
-          "base_scale_ship_double_per_age": "Ship price age scale", "mothball_maintenance_factor": "Mothball maintenance",
-          "mothball_percent": "Mothball crew"}
-
-
-def setting_title(key):
-    if key in TITLES:
-        return TITLES[key]
-    title = key.replace("_", " ").capitalize()
-    return re.sub(r"\brgo(s?)\b", lambda match: "RGO" + match.group(1), title)
 
 
 def placeholder(entry, variable, text):
@@ -496,14 +170,6 @@ class PickerEditor(Editor):
         return self.value
 
 
-def scaled_text(value, scale):
-    """A number setting times scale, for a field that shows another unit than the file, such as per 1,000 men."""
-    try:
-        return f"{round(float(value) * scale, 9):.9f}".rstrip("0").rstrip(".")
-    except ValueError:
-        return value
-
-
 class NumberEditor(Editor):
     """An empty field writes None. spec scale shows the file's number times scale, and writes it back divided."""
 
@@ -525,17 +191,6 @@ class NumberEditor(Editor):
     def get(self):
         text = self.variable.get().strip()
         return (scaled_text(text, 1 / self.scale) if self.scale != 1 else text) if text else "None"
-
-
-def profit_number(text, values):
-    """A profit setting as a percent: a number is a percent already, a script value name is looked up.
-    Empty when it cannot be read."""
-    text = (text or "").strip()
-    if re.fullmatch(r"-?([0-9]+\.?[0-9]*|\.[0-9]+)%?", text):
-        return f"{float(text.rstrip('%')):g}%"
-    if text in values:
-        return f"{values[text] * 100:g}%"
-    return ""
 
 
 class ProfitEditor(NumberEditor):
@@ -578,22 +233,6 @@ class TextEditor(Editor):
 
     def get(self):
         return self.read()
-
-
-def milk_source(good):
-    """The herd behind a milk type: "camels" for "milk_camels". None for anything else."""
-    return good[len("milk_"):] if good.startswith("milk_") else None
-
-
-# Name lists whose keys have English names in the game files
-LOC_NAMES = {"climate", "topography", "vegetation", "location_rank", "pop_types", "buildings", "rgo_buildings", "other_buildings"}
-BUILDING_NAMES = {"buildings", "rgo_buildings", "other_buildings"}
-
-
-def shown_name(tool, names, key):
-    """The English name of a key from a name list, or the key when the game has none."""
-    loc = getattr(tool, "loc", None)
-    return (loc.name(key) if loc and names in LOC_NAMES else None) or key
 
 
 def goods_choices(goods, tool):
@@ -877,13 +516,6 @@ class ListEditor(Editor):
         return list_text(self.chosen, self.multiline)
 
 
-def split_fixed_level(text):
-    """(use, levels) of a fixed_level value such as base { "town": 1 }. No word before the levels means final."""
-    text = text.strip()
-    match = re.match(r"(final|base|minimum)\s+", text, re.I)
-    return (match[1].lower(), text[match.end():].strip()) if match else ("final", text)
-
-
 class NumberOrMapEditor(Editor):
     """fixed_level: not set, one level everywhere, or a level per location rank, and how the level is used."""
 
@@ -962,629 +594,10 @@ def make_editor(parent, app, value, spec, on_change):
     return TextEditor(parent, app, value, spec, on_change)
 
 
-# ------------------------------------------------------------------ the two tools
-
-DEFAULT_SECTIONS = ("general", "all buildings", "all rgo buildings")
-POP_PAGE = "pop demands"  # The Pop Demands page, and its section in the settings
-POP_ORDER = ("nobles", "clergy", "burghers", "soldiers", "laborers", "peasants", "slaves", "tribesmen")
-DUMP_ON = re.compile(r"limit\s*=\s*\{\s*always\s*=\s*yes\s*\}")
-
-
-class BuildingSetup:
-    title = "Building setup"
-    purpose = "Starting building levels."
-    script = BUILDING_SETUP
-    fields = BUILDING_FIELDS
-    files = [("RGO building types", HERE / "building_setup" / "rgo_setup_settings.txt", "rgo"),
-             ("Other building types", HERE / "building_setup" / "building_setup_settings.txt", "other")]
-    none_turns_off = True  # A missing setting uses the default section; None turns the default off
-    # The generator needs a value for these, so Nullify Global Settings leaves them alone
-    keep_on_nullify = ("place", "place_as_secondary", "destroy_vanilla_building_levels_before_counting",
-                       "final_level_multiplier", "round_levels", "thousand_pops_per_level", "development_per_level")
-    actions = [
-        ("Restore Backup Data", "restore", None, "Restore a backup version, Apply always creates one before running", False),
-        ("Gather Foundational Building Setup Data", "game data", None,
-         "To avoid completely overriding the existing setup files, this tool gathers a report on the buildings present "
-         "at each location by default so it can account for them when setting up our custom building levels. This is "
-         "non-destructive and a walkthrough prompt will direct you through the steps to do it correctly.", False),
-    ]
-    console_hint = ""
-
-    names_from_loc = True  # load_names reads the English names into self.loc
-
-    def __init__(self, app):
-        self.app = app
-        self.module = load_module(BUILDING_SETUP, "building_setup_settings_lists")
-        self.loc = Localization()
-        try:
-            game_folder = self.module.find_game_folder()
-        except Exception:  # Icons then come from the mod only
-            game_folder = None
-        self.icons = Icons(game_folder)
-
-    def placed(self):
-        """{building type: (locations, building levels) in the setup files}, read again when a setup file changes."""
-        paths = (self.module.RGO_OUTPUT_FILE, self.module.BUILDING_OUTPUT_FILE)
-        stamp = tuple(path.stat().st_mtime if path.is_file() else 0 for path in paths)
-        if getattr(self, "placed_stamp", None) != stamp:
-            self.placed_stamp, self.placed_counts = stamp, {}
-            for path in paths:
-                if path.is_file():
-                    for building, locations in self.module.placed_levels(path.read_bytes()).items():
-                        self.placed_counts[building] = (len(locations), sum(locations.values()))
-        return self.placed_counts
-
-    def file_count(self, settings_file):
-        """Locations / building levels the setup files place for the building types of one settings file."""
-        rgo = self.module.RGO_PREFIX
-        counts = [count for building, count in self.placed().items() if building.startswith(rgo) == (settings_file.kind == "rgo")]
-        return f"{sum(count[0] for count in counts):,} / {sum(count[1] for count in counts):,}" if counts else ""
-
-    def placed_totals(self, settings_file, name):
-        """(locations, building levels) the setup files place for a building type, or for every member of a
-        distribution group. None when they place none."""
-        placed = self.placed()
-        members = self.group_members(settings_file).get(name)
-        counts = [placed[member] for member in (members if members is not None else [name]) if member in placed]
-        if members is None and not counts:
-            return None
-        return sum(count[0] for count in counts), sum(count[1] for count in counts)
-
-    def count(self, settings_file, name):
-        totals = self.placed_totals(settings_file, name)
-        return f"{totals[0]:,} / {totals[1]:,}" if totals else ""
-
-    def count_hint(self, settings_file, name):
-        totals = self.placed_totals(settings_file, name)
-        return f"{totals[0]:,} locations / {totals[1]:,} building levels in the setup files" if totals else ""
-
-    def label(self, name, size=16):
-        """(text, icon) for a section: a building type's English name and icon, other sections as named."""
-        lower = name.lower()
-        if lower == "general":
-            return "General", None
-        if lower in DEFAULT_SECTIONS or name not in self.app.names.get("buildings", [name]):
-            return name, None  # A distribution group has the name it was given
-        return self.loc.name(name) or short_name(name), self.icons.building(name, size)
-
-    def notice(self):
-        """A warning above the form while the data dump is on."""
-        path = self.module.DUMP_EFFECT_FILE
-        if path.is_file() and DUMP_ON.search(path.read_text(encoding="utf-8-sig")):
-            return "Gathering the foundational building setup data is not finished. Click here to continue."
-        return None
-
-    def group_members(self, settings_file):
-        """{group section: its member building types}."""
-        groups = {}
-        for section in settings_file.sections:
-            for setting in section["settings"]:
-                if setting["key"] == self.module.GROUP_SETTING:
-                    groups[section["name"]] = parse_list(settings_file.value(setting)) or []
-        return groups
-
-    def allowed(self, settings_file, name):
-        module = self.module
-        if name.lower() == "general":
-            return module.RGO_GENERAL_SETTINGS if settings_file.kind == "rgo" else module.BUILDING_GENERAL_SETTINGS
-        if settings_file.kind == "rgo":
-            return module.RGO_BUILDING_SETTINGS
-        groups = self.group_members(settings_file)
-        if name in groups:
-            return module.GROUP_SETTINGS
-        if any(name in members for members in groups.values()):
-            return module.GROUP_MEMBER_SETTINGS
-        return module.OTHER_BUILDING_SETTINGS
-
-    def groups(self, settings_file):
-        """[(group label or None, the section the label opens or None, member sections)] for the sidebar.
-        None puts the members straight under the file."""
-        names = settings_file.names()
-        defaults = [name for name in names if name.lower() in DEFAULT_SECTIONS]
-        result, placed = [(None, None, defaults)], set(defaults)
-        for group, members in self.group_members(settings_file).items():
-            inside = [name for name in members if name in names]
-            result.append((group, group, inside))
-            placed.update(inside + [group])
-        result.append((None, None, [name for name in names if name not in placed]))
-        return result
-
-    def describe(self, settings_file, name):
-        lower = name.lower()
-        if lower == "general":
-            return "Settings for the whole file."
-        if lower in DEFAULT_SECTIONS:
-            return "Default settings for every building type in this file."
-        groups = self.group_members(settings_file)
-        if name in groups:
-            return "Building types in this group share one level."
-        group = next((group for group, members in groups.items() if name in members), None)
-        if group:
-            return f"In group {group}."
-        return "RGO building type." if settings_file.kind == "rgo" else "Building type."
-
-    def default_chain(self, settings_file, name):
-        """The sections a missing setting falls back to, nearest first."""
-        if name.lower() == "general" or name.lower() in DEFAULT_SECTIONS:
-            return []
-        default = self.module.RGO_DEFAULT_SECTION if settings_file.kind == "rgo" else self.module.BUILDING_DEFAULT_SECTION
-        group = next((group for group, members in self.group_members(settings_file).items() if name in members), None)
-        return ([group] if group else []) + [default]
-
-    def section_choices(self, settings_file):
-        return self.app.names.get("rgo_buildings" if settings_file.kind == "rgo" else "other_buildings", [])
-
-    def new_section_settings(self, name):
-        return []
-
-
-class ProvisionsMethods:
-    title = "Provisions methods"
-    purpose = "Recipe and food amount for each method."
-    script = PROVISIONS
-    fields = PROVISIONS_FIELDS
-    files = [("Provisions methods", HERE / "provisions_methods" / "provisions_methods_settings.txt", "provisions")]
-    none_turns_off = False  # None and a missing setting both use the default
-    actions = [
-        ("Sync From Files", ["--import"], None, "Sync existing production method code to tool config", False),
-        ("Restore Backup Data", "restore", None, "Restore a backup version, Apply always creates one before running", False),
-    ]
-    console_hint = ""
-
-    def __init__(self, app):
-        self.app = app
-        self.model, self.loc = ProvisionsModel(), Localization()
-        try:
-            game_folder = self.model.game_folder()
-        except Exception:  # Icons and names then come from the mod only
-            game_folder = None
-        self.icons = Icons(game_folder)
-
-    def notice(self):
-        return self.model.problem
-
-    def is_building(self, name):
-        return name in self.app.names.get("method_owners", []) and name not in self.app.names.get("methods", [])
-
-    def allowed(self, settings_file, name):
-        if name.lower() == "general":
-            return ["food_per_unit", "milk_food", "efficiency", "min_profit", "max_profit", "round_food_inputs", "round_percent_inputs", "fixed",
-                    "spare_labor_output"]
-        if self.is_building(name):
-            return ["efficiency", "spare_labor"]
-        return ["food_out", "recipe", "recipe_fixed", "other", "other_percent", "efficiency", "min_profit", "max_profit", "fixed",
-                "round_food_inputs", "round_percent_inputs"]
-
-    def groups(self, settings_file):
-        """Methods under the building that uses them, as the report shows them."""
-        names = settings_file.names()
-        owners_of = self.app.names.get("owners_of", {})
-        defaults = [name for name in names if name.lower() == "general"]
-        result, placed, by_owner = [(None, None, defaults)], set(defaults), {}
-        for name in names:
-            if name in owners_of:
-                by_owner.setdefault((owners_of[name] or ["Shared methods"])[0], []).append(name)
-        for owner, members in by_owner.items():
-            head = owner if owner in names else None
-            result.append((owner, head, members))
-            placed.update(members + [head])
-        rest = [name for name in names if name not in placed]
-        if rest:
-            result.append(("Other sections", None, rest))
-        return result
-
-    def describe(self, settings_file, name):
-        if name.lower() == "general":
-            return "Settings for every method."
-        if self.is_building(name):
-            return "Food conversion efficiency for this building's methods."
-        owners = self.app.names.get("owners_of", {}).get(name)
-        if owners:
-            return "Used by " + ", ".join(owners) + "."
-        if owners is None and self.app.names.get("methods"):
-            return "Not found in the game files."
-        return "Method."
-
-    def default_chain(self, settings_file, name):
-        """The sections a missing setting falls back to, nearest first."""
-        if name.lower() == "general":
-            return []
-        owners = self.app.names.get("owners_of", {}).get(name, [])
-        return [owner for owner in owners if settings_file.section(owner)] + ["general"]
-
-    def section_choices(self, settings_file):
-        return self.app.names.get("methods", []) + self.app.names.get("method_owners", [])
-
-    def new_section_settings(self, name):
-        if name in self.app.names.get("methods", []):
-            return [("food_out", "1"), ("recipe", "None")]
-        return [("efficiency", "100")]
-
-
-class UnitMaintenance:
-    title = "Unit maintenance"
-    purpose = "Goods, food, gold, manpower and sailors each unit type needs."
-    script = UNIT_MAINTENANCE
-    files = [("Units", HERE / "unit_maintenance" / "unit_settings.txt", "units"),
-             ("Maintenance demands", HERE / "unit_maintenance" / "demand_settings.txt", "demands")]
-    none_turns_off = False  # None and a missing setting both use the category's value
-    actions = [
-        ("Sync From Files", ["--import"], "Sync From Files replaces both settings files with the values in the game files now. "
-         "Settings that differ from the game files are lost.\n\nContinue?", "Write the settings files from the game files as they are now", False),
-        ("Restore Backup Data", "restore", None, "Restore a backup version, Apply always creates one before running", False),
-    ]
-    console_hint = ""
-    names_from_loc = True  # load_names reads the English names into self.loc
-    inherit_in_place = True  # A unit page shows every field, filled with its category's value until it sets its own
-    show_file_label = False
-    groups_start_open = False
-    NOT_USED = "Not used"  # The sidebar group of demands that no unit type uses
-    GLOBAL_TITLES = {"all_land_units": "All land units", "all_ships": "All ships"}
-    # What each game define on the All land units and All ships pages does
-    help = {
-        "base_regiment_price_scale": "Men per regiment price, in thousands.",
-        "levy_maintenance_factor": "Share of maintenance that levies pay.",
-        "max_food_consumption_penalty": "Cap on extra food eaten over the supply limit, as a share of normal food. 0 is no cap.",
-        "mercenary_monthly_maintenance_multiplier": "Mercenary monthly fee, as a multiple of maintenance.",
-        "mercenary_prisoner_monthly_maintenance_multiplier": "Monthly fee of mercenaries hired from prisoners, as a multiple of maintenance.",
-        "base_scale_ship_double_per_age": "Ship price multiplier in the first age. It doubles each age.",
-        "mothball_maintenance_factor": "Share of maintenance that mothballed ships pay.",
-        "mothball_percent": "Share of crew that mothballed ships keep.",
-    }
-
-    def __init__(self, app):
-        self.app, self.document = app, None
-        self.module = load_module(UNIT_MAINTENANCE, "unit_maintenance_for_window")
-        self.loc = Localization()
-        english = HERE.parents[2] / "main_menu" / "localization" / "english"
-        self.loc.new_names, self.loc.replace_names = english / "MnT_units_l_english.yml", english / "replace" / "MnT_units_l_english.yml"
-        try:
-            game_folder = load_module(BUILDING_SETUP, "building_setup_for_units_window").find_game_folder()
-        except Exception:  # Icons then come from the mod only
-            game_folder = None
-        self.icons = Icons(game_folder)
-        self.plans, self.plan_problem = {}, None
-
-    def load_data(self, names):
-        names["unit_game"] = self.module.read_game(written=False)
-
-    def categories(self):
-        """{category: army or navy}, army first."""
-        if getattr(self, "category_cache", (None,))[0] is not self.game:
-            kinds = self.module.category_kinds(self.game)
-            self.category_cache = (self.game, {name: kinds[name] for name in sorted(kinds, key=lambda name: (kinds[name] == "navy", name))})
-        return self.category_cache[1]
-
-    @property
-    def game(self):
-        return self.app.names.get("unit_game")
-
-    @property
-    def fields(self):
-        return {"maintenance_demand": {"kind": "pick", "items": self.demand_items, "show": lambda name: self.label(name)[0],
-                                       "title": "Maintenance demand", "prompt": "Choose the demand. The number is how many unit types use it now."},
-                "soldier_salary": {"kind": "number", "scale": self.module.MEN_PER_STRENGTH,
-                                   "show": lambda value: scaled_text(value, self.module.MEN_PER_STRENGTH)},
-                "goods": {"kind": "map", "names": "goods", "new_value": "0.01",
-                          "price": lambda good: self.game["prices_of_goods"].get(good) if self.game else None}}
-
-    def demand_items(self):
-        """(name and user count, demand) for the demand picker, sorted by name."""
-        plan = self.plan() or {"units": {}}
-        users = collections.Counter(item["demand"] for item in plan["units"].values())
-        names = self.document.files[1][1].names()
-        return sorted(((f"{self.label(name)[0]}   ({users[name]})", name) for name in names), key=lambda item: item[0].lower())
-
-    # -------------------------------------------------------------- the plan behind the numbers
-
-    def sections(self, settings_file, edits=None):
-        """{section: {key: value}} of a settings file. edits = (section, {key: value}) puts the page's values in."""
-        result = {section["name"]: {setting["key"]: settings_file.value(setting) for setting in section["settings"]}
-                  for section in settings_file.sections}
-        if edits and edits[0] in result:
-            result[edits[0]].update(edits[1])
-        return result
-
-    def plan(self, units_edits=None, demand_edits=None):
-        """The generator's plan for the settings in the window, or None with plan_problem set."""
-        if not self.game or not self.document:
-            self.plan_problem = "Reading the game files..."
-            return None
-        units_file, demands_file = self.document.files[0][1], self.document.files[1][1]
-        key = (units_file.content(), demands_file.content(), repr(units_edits), repr(demand_edits))
-        # A page asks for the plan with and without its edits, so the last few plans stay
-        if key not in self.plans:
-            if len(self.plans) >= 4:
-                self.plans.pop(next(iter(self.plans)))
-            try:
-                self.plans[key] = (self.module.plan(self.game, self.sections(units_file, units_edits),
-                                                    self.sections(demands_file, demand_edits)), None)
-            except Exception as problem:  # The page shows why there are no numbers
-                self.plans[key] = (None, str(problem))
-        plan, self.plan_problem = self.plans[key]
-        return plan
-
-    def main_category(self, demand):
-        """The category whose unit types use the demand most, or None."""
-        plan = self.plan()
-        if plan is None:
-            return None
-        if getattr(self, "main_key", None) is not plan:
-            users = {}
-            for item in plan["units"].values():
-                users.setdefault(item["demand"], collections.Counter())[item["category"]] += 1
-            self.main_key, self.main_categories = plan, {name: counter.most_common(1)[0][0] for name, counter in users.items()}
-        return self.main_categories.get(demand)
-
-    def kind(self, settings_file, name):
-        """global, category, unit, demand or other."""
-        game = self.game or {}
-        if settings_file.kind == "demands":
-            return "demand"
-        if name in self.GLOBAL_TITLES:
-            return "global"
-        if name in (self.categories() if game else ()) or (not game and name.startswith(("army_", "navy_"))):
-            return "category"
-        return "unit" if not game or name in game["units"] else "other"
-
-    def is_army(self, settings_file, name):
-        game = self.game
-        if not game:
-            return True
-        if settings_file.kind == "demands":
-            plan = self.plan()
-            users = [item for item in (plan or {}).get("units", {}).values() if item["demand"] == name]
-            return not users or any(item["army"] for item in users)
-        if name in game["units"]:
-            return game["units"][name]["army"]
-        if name in self.GLOBAL_TITLES:
-            return name == "all_land_units"
-        return self.categories().get(name, "army") == "army"
-
-    # -------------------------------------------------------------- the sidebar and the page
-
-    def is_fixed_section(self, settings_file, name):
-        return self.kind(settings_file, name) in ("category", "global")
-
-    FIELD_ICONS = {"maintenance_demand": "icons/unit_types/maintenance.dds", "manpower_maintenance": "icons/resources/manpower.dds",
-                   "sailor_maintenance": "icons/resources/sailors.dds", "soldier_salary": "icons/resources/gold.dds",
-                   "sailor_salary": "icons/resources/gold.dds", "food_per_strength": "icons/unit_types/food_consumption_per_strength.dds"}
-
-    def field_icon(self, key, size=16):
-        return self.icons.get(self.FIELD_ICONS[key], size) if key in self.FIELD_ICONS else None
-
-    def category_icon(self, category, size=16):
-        return self.icons.get(f"icons/unit_category/{category}.dds", size)
-
-    def label(self, name, size=16):
-        """A category shows its icon, a unit type its category's icon, and a demand the icon of the category that uses it most."""
-        if name in self.GLOBAL_TITLES:
-            return self.GLOBAL_TITLES[name], self.icons.get("icons/unit_types/maintenance.dds", size)
-        text = self.loc.name(name)
-        if text:
-            # The game's name commands, such as [ShowShortAgeNameWithNoTooltip('age_1_traditions')], show the named key's name
-            text = re.sub(r"\[Show\w*NameWithNoTooltip\('(\w+)'\)\]", lambda match: self.loc.name(match[1]) or match[1], text)
-            # A $key$ shows that key's name
-            text = re.sub(r"\$(\w+)\$", lambda match: self.loc.name(match[1]) or match[0], text)
-        text = text if text and "$" not in text and "[" not in text else name
-        if not self.game:
-            return text, None
-        units = self.game["units"]
-        if name in units:
-            return text, self.category_icon(units[name]["category"], size)
-        if name in self.categories():
-            return text, self.category_icon(name, size)
-        category = self.main_category(name)
-        return text, self.category_icon(category, size) if category else None
-
-    def group_members(self, settings_file):
-        """{category section: its unit type sections}."""
-        if settings_file.kind != "units" or not self.game:
-            return {}
-        names = tuple(settings_file.names())
-        if getattr(self, "members_key", None) != (id(self.game), names):
-            members = {category: [] for category in self.categories() if category in names}
-            for name in names:
-                category = self.game["units"].get(name, {}).get("category")
-                if category in members:
-                    members[category].append(name)
-            self.members_key, self.members = (id(self.game), names), members
-        return self.members
-
-    def groups(self, settings_file):
-        names = settings_file.names()
-        if settings_file.kind == "demands":
-            # Each demand goes under the category that uses it most
-            if self.plan() is None:
-                return [(None, None, names)]
-            by_category = {}
-            for name in names:
-                by_category.setdefault(self.main_category(name) or self.NOT_USED, []).append(name)
-            order = [category for category in self.categories() if category in by_category]
-            return [(category, None, by_category[category]) for category in order + ([self.NOT_USED] if self.NOT_USED in by_category else [])]
-        groups = self.group_members(settings_file)
-        globals_ = [name for name in self.GLOBAL_TITLES if name in names]
-        placed = set(groups) | {name for members in groups.values() for name in members} | set(globals_)
-        result = ([(None, None, globals_)] if globals_ else []) + [(self.label(category)[0], category, members) for category, members in groups.items()]
-        rest = [name for name in names if name not in placed]
-        return result + ([(None, None, rest)] if rest else [])
-
-    def allowed(self, settings_file, name):
-        if self.kind(settings_file, name) == "global":
-            return list(self.module.GLOBAL_SECTIONS[name])
-        kind = "army" if self.is_army(settings_file, name) else "navy"
-        return (self.module.DEMAND_SETTINGS if settings_file.kind == "demands" else self.module.UNIT_SETTINGS)[kind]
-
-    def default_chain(self, settings_file, name):
-        if self.kind(settings_file, name) != "unit" or not self.game:
-            return []
-        return [self.game["units"][name]["category"]]
-
-    def describe(self, settings_file, name):
-        return "" if self.kind(settings_file, name) in ("demand", "unit", "category", "global") else "Not a unit type or category in the game."
-
-    def section_choices(self, settings_file):
-        if settings_file.kind != "units" or not self.game:
-            return []
-        return sorted(self.game["units"]) + sorted(self.categories())
-
-    def new_section_settings(self, name):
-        return [("goods", "None")] if self.game and name not in self.game["units"] else []
-
-    def notice(self):
-        return None
-
-    def count(self, settings_file, name):
-        plan = self.plan()
-        if not plan:
-            return ""
-        kind = self.kind(settings_file, name)
-        if kind == "demand":
-            return str(sum(item["demand"] == name for item in plan["units"].values()))
-        if kind == "category":
-            return str(len(plan["categories"][name]["units"])) if name in plan["categories"] else ""
-        item = plan["units"].get(name)
-        if not item:
-            return ""
-        return short_number(item["value"] + item["salary"]) if item["army"] else short_number(item["game_gold"])
-
-    def count_icon(self, settings_file, name):
-        """Gold right of a unit type's cost."""
-        return self.icons.get("icons/resources/gold.dds", 14) if self.kind(settings_file, name) == "unit" else None
-
-    def count_hint(self, settings_file, name):
-        kind = self.kind(settings_file, name)
-        return {"demand": "unit types that use it", "category": "unit types",
-                "unit": "base cost in gold a month, per 1,000 men for land units"}.get(kind, "")
-
-    def file_count(self, settings_file):
-        return ""
-
-    def cost(self, item):
-        """A unit's gold a month: per 1,000 men for land units, per ship for ships."""
-        return item["value"] + item["salary"] if item["army"] else item["game_gold"]
-
-    def summary(self, settings_file, name, edits):
-        """The lines at the top of the page. A line is (text, style, icon, hint), ("grid", rows, style) with cells
-        (text, icon) or (text, icon, command) and a bold last row when total is true, or ("button", text, command).
-        A grid line is ("grid", rows, style, total). ("below", line) puts a line under the settings.
-        ("field", text, icon, value, change, unit) is a number field. ("row", [(text, icon right of it)], style) is one line. A cell or field with a change dict
-        {"group", "scale", "set"} is a field: fields of one group show base × scale, and Enter calls set(base)."""
-        kind = self.kind(settings_file, name)
-        if kind == "global":
-            return []
-        plan = self.plan(edits if settings_file.kind == "units" else None, edits if settings_file.kind == "demands" else None)
-        if plan is None:
-            return [(self.plan_problem, "Warn.TLabel" if self.game else "Help.TLabel")]
-        lines, icon, prices = [], self.icons.get, self.game["prices_of_goods"]
-        coin = icon("icons/resources/gold.dds", 14)  # Right of every cost
-        gold, food = icon("icons/resources/gold.dds", 16), icon("icons/unit_types/food_consumption_per_strength.dds", 16)
-
-        def demand_goods(demand):
-            goods = dict(plan["demands"][demand]["goods"])
-            if plan["provisions"].get(demand):
-                goods[self.module.PROVISIONS] = plan["provisions"][demand]
-            return goods
-
-        # Provisions per daily food: the food field and the provisions row change each other
-        per_food = self.module.DAYS_PER_MONTH / self.game["food_per_provisions"] if self.game.get("food_per_provisions") else None
-
-        def food_field(demand, army):
-            provisions = plan["provisions"].get(demand)
-            if not provisions or not per_food:
-                return None
-            change = {"group": self.module.PROVISIONS, "scale": 1 / per_food,
-                      "set": lambda amount: self.document.change_good(demand, self.module.PROVISIONS, amount)}
-            per = " (per 1k)" if army else " (per ship)"
-            return ("field", f"Daily food consumption{per}", food, short_number(provisions / per_food), change, "")
-
-        def goods_table(demand, army, salary=0):
-            """Each good of the demand with its amount and default price. Land demands also show the gold and the total.
-            Ship gold does not come from the goods, so ship demands show no gold."""
-            per = " (per 1k)" if army else " (per ship)"
-            rows = [[("Good", None), (f"Demand{per}", None), ("Default price", None)] + ([(f"Gold{per}", None)] if army else [])]
-            total = 0
-            for good, amount in demand_goods(demand).items():
-                price = prices.get(good, 0)
-                total += amount * price
-                # The amount and gold cells are fields. A change to one changes the other, and Enter writes it to the demand.
-                change = {"group": good, "scale": 1, "set": lambda amount, good=good: self.document.change_good(demand, good, amount)}
-                rows.append([(self.loc.name(good) or good, self.icons.good(good, 16)),
-                             (short_number(amount), None, None, change), (short_number(price), None, None, None, coin)] +
-                            ([(short_number(amount * price), None, None, dict(change, scale=price, icon=coin))] if army and price else
-                             [("", None)] if army else []))
-            if army and salary:
-                rows.append([("Soldier salary", gold), ("", None), ("", None), (short_number(salary), None, None, None, coin)])
-                total += salary
-            if army:
-                rows.append([("Total", None), ("", None), ("", None), (short_number(total), None, None, None, coin)])
-            return ("grid", rows, "TLabel", army)
-
-        if kind == "demand":
-            users = sorted((unit for unit, item in plan["units"].items() if item["demand"] == name), key=lambda unit: self.label(unit)[0])
-            below = [("button", "+ Add unit types", lambda: self.document.add_unit_types(name))]
-            if users:
-                before = self.plan() or plan
-                changed = any(abs(self.cost(before["units"][unit]) - self.cost(plan["units"][unit])) > 1e-9 for unit in users)
-                per = " (per 1k)" if any(plan["units"][unit]["army"] for unit in users) else " (per ship)"
-                rows = [[("Unit type", None), ("Category", None), (f"Cost{per}", None)] + ([("New cost", None), ("Change", None)] if changed else [])]
-                for unit in users:
-                    old, new = self.cost(before["units"][unit]), self.cost(plan["units"][unit])
-                    category = plan["units"][unit]["category"]
-                    row = [(self.label(unit)[0], None, lambda unit=unit: self.document.open_unit(unit)),
-                           (self.label(category)[0], self.category_icon(category)), (short_number(old), None, None, None, coin)]
-                    if changed:
-                        row += [(short_number(new), None, None, None, coin),
-                                ((("+" if new > old else "") + short_number(new - old), None, None, None, coin) if new != old else ("", None))]
-                    rows.append(row)
-                below.append(("grid", rows, "TLabel", False))
-            else:
-                below.append(("No unit type uses this demand.", "Muted.TLabel"))
-            lines += [("below", line) for line in below]
-        elif kind == "category":
-            army = plan["categories"][name]["kind"] == "army"
-            demand = (edits[1].get("maintenance_demand") if edits and edits[0] == name else None) or \
-                self.sections(settings_file).get(name, {}).get("maintenance_demand")
-            if demand in plan["demands"]:
-                lines += [line for line in (goods_table(demand, army), food_field(demand, army)) if line]
-            if not army:
-                # Each unit type's cost after the game's age multiplier
-                members = sorted(plan["categories"][name]["units"], key=lambda unit: (plan["units"][unit]["age_factor"], self.label(unit)[0]))
-                rows = [[("Unit type", None), ("Age", None), ("Multiplier", None), ("Cost (per ship)", None)]]
-                for unit in members:
-                    item = plan["units"][unit]
-                    rows.append([(self.label(unit)[0], None, lambda unit=unit: self.document.open_unit(unit)),
-                                 (self.loc.name(item["age"] or "") or "First", None), (f"× {item['age_factor']}", None),
-                                 (short_number(item["game_gold"]), None, None, None, coin)])
-                lines.append(("below", ("grid", rows, "TLabel", False)))
-        elif kind == "unit" and name in plan["units"]:
-            item = plan["units"][name]
-            lines.append(goods_table(item["demand"], item["army"], item["salary"] if item["army"] else 0))
-            if food_field(item["demand"], item["army"]):
-                lines.append(food_field(item["demand"], item["army"]))
-            if not item["army"]:
-                parts = [("Cost (per ship)", None), (short_number(item["game_gold"]), coin), ("= price", None),
-                         (short_number(item["gold"] or 0), coin), (f"× {item['age_factor']} for the {self.loc.name(item['age'] or '') or 'first'} age", None)]
-                if item["salary"]:
-                    parts += [(", salary", None), (short_number(item["salary"]), coin), ("included", None)]
-                lines.append(("row", parts, "TLabel"))
-                lines.append((f"Crew {item['crew']} sailors.", "Muted.TLabel", icon("icons/unit_types/crew_size.dds", 16)))
-        return lines
-
-TOOLS = {"provisions": ProvisionsMethods, "buildings": BuildingSetup, "units": UnitMaintenance}
-
-
 # ------------------------------------------------------------------ the tool's files in the window
 
-def python_for_scripts():
-    """The console Python next to the windowed one (pythonw.exe, or pythonw3.12.exe from the Store),
-    so the scripts' output can be read."""
-    executable = Path(sys.executable)
-    console = executable.with_name(re.sub(r"^pythonw", "python", executable.name, flags=re.IGNORECASE))
-    return str(console if console.exists() else executable)
 
-
-class Document:
+class Document(SettingsEdits):
     """The tool's settings files: their sections in the sidebar, and the shown section's form and the console.
     self.file is the file of the shown section."""
 
@@ -2003,15 +1016,6 @@ class Document:
         """Extra controls for one setting row. Returns how many grid rows it added under row."""
         return 0
 
-    def inherited_value(self, chain, key):
-        """The value of the nearest section in chain that sets key, as the file has it. None when no section does."""
-        for section_name in chain:
-            section = next((section for section in self.file.sections if section["name"].lower() == section_name.lower()), None)
-            setting = next((setting for setting in section["settings"] if setting["key"] == key), None) if section else None
-            if setting:
-                return self.file.value(setting)
-        return "None"
-
     def inherited_rows(self, chain, keys, row):
         """The settings this section takes from the sections above it, grayed out. They change only there."""
         inherited, names = [], [next((other for other in self.file.names() if other.lower() == name.lower()), name) for name in chain]
@@ -2134,30 +1138,9 @@ class Document:
         if self.section_name:
             self.show_section(self.file, self.section_name)
 
-    def nullable_settings(self, name):
-        """The settings this section takes from the sections above it that it can turn off with None."""
-        keep = getattr(self.tool, "keep_on_nullify", None)
-        if keep is None:
-            return []
-        own = {setting["key"] for setting in self.file.section(name)["settings"]}
-        allowed = self.tool.allowed(self.file, name)
-        inherited = []
-        for section_name in self.tool.default_chain(self.file, name):
-            section = self.file.section(next((other for other in self.file.names() if other.lower() == section_name.lower()), ""))
-            for setting in section["settings"] if section else []:
-                key = setting["key"]
-                if (key in allowed and key not in keep and key not in own and key not in inherited
-                        and self.file.value(setting).lower() != "none"):
-                    inherited.append(key)
-        return inherited
-
     def nullify_settings(self):
         self.commit()
-        section = self.file.section(self.section_name)
-        for key in self.nullable_settings(self.section_name):
-            self.file.add_setting(section, key, "None")
-            section = self.file.section(self.section_name)
-        self.file.dirty = True
+        self.nullify(self.section_name)
         self.refresh()
 
     def override_setting(self, key, inherited):
@@ -2554,7 +1537,7 @@ class CheckDialog:
         self.window.destroy()
 
 
-class GameDataGuide:
+class GameDataGuide(GameDataReport):
     """Walks the person through getting new game data for the building setup generator, one step at a time.
     The steps follow the files: the dump effect's gate, debug.log and the saved CSV files."""
 
@@ -2564,7 +1547,7 @@ class GameDataGuide:
 
     def __init__(self, document):
         self.document, self.module = document, document.tool.module
-        self.finished, self.running, self.log_seen, self.report = False, False, None, ("waiting", 0)
+        self.finished, self.running = False, False
         self.gathering, self.gather_problem, self.previous_playset = False, "", None
         app = document.app
         self.window = window = tk.Toplevel(app.root, background=BG)
@@ -2623,36 +1606,6 @@ class GameDataGuide:
         self.update()
 
     # -------------------------------------------------------------- state
-
-    def dump_on(self):
-        path = self.module.DUMP_EFFECT_FILE
-        return path.is_file() and bool(DUMP_ON.search(path.read_text(encoding="utf-8-sig")))
-
-    def read_report(self):
-        """("waiting" | "writing" | "ready" | "problem", locations or text) for the debug.log written after Prepare.
-        debug.log is read again only when it changed."""
-        try:
-            log = self.module.find_debug_log()
-        except self.module.Problem as problem:
-            return "problem", str(problem)
-        prepared = self.module.DUMP_EFFECT_FILE.stat().st_mtime
-        if log is None or log.stat().st_mtime <= prepared:
-            self.log_seen = None
-            return "waiting", 0
-        seen = (log.stat().st_mtime, log.stat().st_size)
-        if seen != self.log_seen:
-            self.log_seen = seen
-            text = log.read_text(encoding="utf-8", errors="replace")
-            prefix = self.module.DUMP_PREFIX
-            start = text.rfind(f"{prefix}record=start;version={self.module.DUMP_VERSION}")
-            end = text.find(prefix + "record=end", start) if start >= 0 else -1
-            if start < 0:
-                self.report = ("started", 0)
-            elif end < 0:
-                self.report = ("writing", text.count(prefix + "record=location;", start))
-            else:
-                self.report = ("ready", text.count(prefix + "record=location;", start, end))
-        return self.report
 
     def update(self):
         if not self.window.winfo_exists():
@@ -2835,7 +1788,6 @@ class Hint:
 
 # ------------------------------------------------------------------ provisions: live check, icons and names
 
-MILK = "milk"  # A recipe share of food from the herd. It is not a good and needs no input.
 # Hover text for the flat and % units. A food percent and an other-input percent count from different totals.
 FOOD_UNIT_HINTS = {"flat": "A flat amount of this good. The % goods make up the rest of the food.",
                    "%": "This good's percent of the input food. Flat goods are counted first."}
@@ -2844,7 +1796,6 @@ OTHER_UNIT_HINTS = {"flat": "A flat amount. It stays the same when food values c
 MILK_CHOICE = "milk (no input)"
 HEALTH_ORDER = {"bad": 3, "warn": 2, "good": 1, "none": 0}
 HEALTH_COLOR = {"bad": BAD, "warn": WARN, "good": GOOD, "none": FAINT}
-LOC_LINE = re.compile(r'^(\s+)([\w.\-]+)(:\d*)\s*"(.*)"(.*)$')
 
 
 def hex_rgb(color):
@@ -2858,367 +1809,6 @@ def mix(first, second, share):
 
 def lighten(color):
     return "#" + "".join(f"{min(255, part + (255 - part) // 3):02x}" for part in hex_rgb(color))
-
-
-def diff_lines(old, new, context=2):
-    """Unified diff lines. Blank lines and braces repeat often, so autojunk stays off or whole blocks show as changed."""
-    lines = []
-    for group in difflib.SequenceMatcher(None, old, new, autojunk=False).get_grouped_opcodes(context):
-        first, last = group[0], group[-1]
-        lines.append(f"@@ -{first[1] + 1},{last[2] - first[1]} +{first[3] + 1},{last[4] - first[3]} @@")
-        for tag, old_start, old_end, new_start, new_end in group:
-            if tag == "equal":
-                lines += [" " + line for line in old[old_start:old_end]]
-                continue
-            lines += ["-" + line for line in old[old_start:old_end]]
-            lines += ["+" + line for line in new[new_start:new_end]]
-    return lines
-
-
-def number_text(value):
-    return f"{value:.5f}".rstrip("0").rstrip(".") if value is not None else ""
-
-
-def short_number(value):
-    return number_text(round(value, 3)) or "0"
-
-
-# Values outside the settings that the provisions system depends on, and the mod files that hold them
-VALUE_FILES = {"goods": "in_game/common/goods/MnT_provisions.txt", "defines": "loading_screen/common/defines/MnT_Defines.txt",
-               "pops": "in_game/common/pop_types/MnT_pop_types.txt", "demand": "in_game/common/scripted_effects/MnT_provisions.txt",
-               "food_goods": "in_game/common/goods/03_food.txt"}
-GOODS_FOLDER = "in_game/common/goods"
-DEMAND_DIVIDE = r"(name = mnt_food divide = )([0-9.]+)"
-
-
-def block_of(text, header):
-    """(start, end) of the block that opens with this header, by brace count. None when it is missing."""
-    match = re.search(r"(?m)^[ \t]*" + re.escape(header) + r"\s*=\s*\{", text)
-    if not match:
-        return None
-    depth, comment = 0, False
-    for index in range(match.end() - 1, len(text)):
-        # Braces in comments do not count: some goods keep their old demand blocks commented out
-        char = text[index]
-        if comment:
-            comment = char != "\n"
-        elif char == "#":
-            comment = True
-        else:
-            depth += {"{": 1, "}": -1}.get(char, 0)
-            if depth == 0:
-                return match.start(), index + 1
-    return None
-
-
-def inner_block(text, header, span):
-    """(start, end) of a block inside span, in the whole text's positions. None when it is missing."""
-    found = block_of(text[span[0]:span[1]], header) if span else None
-    return (span[0] + found[0], span[0] + found[1]) if found else None
-
-
-def good_span(text, good):
-    """(start, end) of a good's block, with or without a REPLACE: or INJECT: prefix. None when it is missing."""
-    return next((span for span in (block_of(text, prefix + good) for prefix in ("REPLACE:", "INJECT:", "")) if span), None)
-
-
-def luxury_spans(text, good):
-    """(demand_add span, demand_multiply span) of a good. Either is None when it is missing."""
-    span = good_span(text, good)
-    return inner_block(text, "demand_add", span), inner_block(text, "demand_multiply", span)
-
-
-def add_lines(text, span, lines):
-    """The text with lines put just before the closing brace of span, one tab deeper than that brace."""
-    close = span[1] - 1
-    start = text.rfind("\n", 0, close) + 1
-    indent = re.match(r"[ \t]*", text[start:close]).group(0) + "\t"
-    newline = "\r\n" if "\r\n" in text else "\n"
-    if text[start:close].strip():
-        # The brace shares its line with other text: start a new line
-        return text[:close] + newline + "".join(indent + line + newline for line in lines) + text[close:]
-    return text[:start] + "".join(indent + line.replace("\n", newline + indent) + newline for line in lines) + text[start:]
-
-
-def remove_line(text, key, span):
-    """The text without the line that sets key inside span."""
-    found = re.search(r"(?m)^[ \t]*" + re.escape(key) + r"\s*=\s*-?[0-9.]+[^\n]*\n?", text[span[0]:span[1]])
-    return text[:span[0] + found.start()] + text[span[0] + found.end():] if found else text
-
-
-def remove_if_empty(text, span):
-    """The text without the block at span when only comments and blank space are left in it."""
-    if span is None or re.sub(r"#[^\n]*", "", text[text.index("{", span[0]) + 1:span[1] - 1]).strip():
-        return text
-    start, end = text.rfind("\n", 0, span[0]) + 1, span[1]
-    end = text.index("\n", end) + 1 if "\n" in text[end:] else end
-    return text[:start] + text[end:]
-
-
-def value_in(text, key, span=None):
-    """The number after "key =" inside span (or anywhere), as text. None when it is missing."""
-    start, end = span or (0, len(text))
-    match = re.search(r"(?m)^[ \t]*" + re.escape(key) + r"\s*=\s*(-?[0-9.]+)", text[start:end])
-    return match.group(1) if match else None
-
-
-def set_value_in(text, key, value, span=None):
-    """The text with the number after "key =" inside span replaced. The line's comment stays."""
-    start, end = span or (0, len(text))
-    current = value_in(text, key, span)
-    if current is not None and float(current) == float(value):
-        return text
-    part, count = re.subn(r"(?m)^([ \t]*" + re.escape(key) + r"\s*=\s*)(-?[0-9.]+)", lambda match: match.group(1) + value,
-                          text[start:end], count=1)
-    if not count:
-        raise ValueError(f"{key} is missing.")
-    return text[:start] + part + text[end:]
-
-
-def read_game_values(mod_folder):
-    """{"price", "food", "subsistence", "pops": {pop type: food}} as text, from the mod's files."""
-    texts = {key: (mod_folder / path).read_bytes().decode("utf-8-sig") for key, path in VALUE_FILES.items()}
-    goods = block_of(texts["goods"], "provisions")
-    pops = {}
-    for match in re.finditer(r"(?m)^((?:REPLACE:|INJECT:)?(\w+))\s*=\s*\{", texts["pops"]):
-        food = value_in(texts["pops"], "pop_food_consumption", block_of(texts["pops"], match.group(1)))
-        if food is not None:
-            pops[match.group(2)] = food
-    # Luxury food: goods with demand_add "all" (units per food) and demand_multiply (each class's food)
-    luxury, goods_at = {}, {}
-    for path in sorted((mod_folder / GOODS_FOLDER).glob("*.txt")):
-        text = path.read_bytes().decode("utf-8-sig")
-        for match in re.finditer(r"(?m)^(?:REPLACE:|INJECT:)?(\w+)\s*=\s*\{", text):
-            good = match.group(1)
-            goods_at.setdefault(good, f"{GOODS_FOLDER}/{path.name}")
-            add_span, multiply_span = luxury_spans(text, good)
-            add = value_in(text, "all", add_span) if add_span else None
-            if add is not None and multiply_span and good not in luxury:
-                start, end = multiply_span
-                luxury[good] = {"add": add, "multiply": dict(re.findall(r"(?m)^[ \t]*(\w+)\s*=\s*(-?[0-9.]+)", text[start:end]))}
-    return {"price": value_in(texts["goods"], "default_market_price", goods), "food": value_in(texts["goods"], "food", goods),
-            "subsistence": value_in(texts["defines"], "SUBSISTENCE_AGRICULTURE"), "pops": pops, "luxury": luxury,
-            "goods_at": goods_at}
-
-
-def linked_values(values):
-    """The values that follow the provisions price, food and subsistence food. None when one is not a number."""
-    try:
-        price, food, subsistence = float(values["price"]), float(values["food"]), float(values["subsistence"])
-    except (TypeError, ValueError):
-        return None
-    if food <= 0:
-        return None
-    return {"food_price": number_text(round(price / food, 5)), "base_production": number_text(round(subsistence / food, 5)),
-            "divide": number_text(food)}
-
-
-def write_game_values(mod_folder, values, text_of):
-    """{path: text} for the files these values change. text_of(path) gives a file's current text."""
-    linked = linked_values(values)
-    if linked is None:
-        raise ValueError("the provisions price, food or subsistence food is not a number.")
-    paths = {key: mod_folder / path for key, path in VALUE_FILES.items()}
-    out = {}
-    text = text_of(paths["goods"])
-    for key, value in (("default_market_price", values["price"]), ("food", values["food"]),
-                       ("base_production", linked["base_production"])):
-        text = set_value_in(text, key, value, block_of(text, "provisions"))
-    out[paths["goods"]] = text
-    text = set_value_in(text_of(paths["defines"]), "SUBSISTENCE_AGRICULTURE", values["subsistence"])
-    out[paths["defines"]] = set_value_in(text, "FOOD_PRICE", linked["food_price"])
-    text = text_of(paths["pops"])
-    for pop, food in values["pops"].items():
-        header = next(prefix + pop for prefix in ("REPLACE:", "INJECT:", "") if block_of(text, prefix + pop))
-        text = set_value_in(text, "pop_food_consumption", food, block_of(text, header))
-    out[paths["pops"]] = text
-    text, count = re.subn(DEMAND_DIVIDE, lambda match: match.group(1) + linked["divide"], text_of(paths["demand"]), count=1)
-    if not count:
-        raise ValueError("the monthly provisions demand script has no divide by food.")
-    out[paths["demand"]] = text
-    # Luxury goods: demand_add is the units that hold one food, so it follows the good's food value.
-    # A new luxury good gets the lines it is missing; a removed one loses its "all" line and its class lines.
-    for good in values.get("removed_luxury", []):
-        path = mod_folder / values["goods_at"][good]
-        text = out.get(path) or text_of(path)
-        add_span, _ = luxury_spans(text, good)
-        if add_span:
-            text = remove_line(text, "all", add_span)
-            text = remove_if_empty(text, luxury_spans(text, good)[0])
-        for pop in values["pops"]:
-            _, multiply_span = luxury_spans(text, good)
-            if multiply_span:
-                text = remove_line(text, pop, multiply_span)
-        _, multiply_span = luxury_spans(text, good)
-        if multiply_span:
-            text = remove_if_empty(text, multiply_span)
-        out[path] = text
-    for good, demand in values.get("luxury", {}).items():
-        food = values.get("food_per_unit", {}).get(good, 0)
-        if food <= 0:
-            continue
-        path = mod_folder / values["goods_at"][good]
-        text = out.get(path) or text_of(path)
-        units = number_text(round(1 / food, 5))
-        add_span, _ = luxury_spans(text, good)
-        if add_span is None:
-            text = add_lines(text, good_span(text, good), ["demand_add = {\n\tall = " + units + "\n}"])
-        elif value_in(text, "all", add_span) is None:
-            text = add_lines(text, add_span, ["all = " + units])
-        else:
-            text = set_value_in(text, "all", units, add_span)
-        if luxury_spans(text, good)[1] is None:
-            text = add_lines(text, good_span(text, good), ["demand_multiply = {\n}"])
-        for pop, amount in demand["multiply"].items():
-            _, multiply_span = luxury_spans(text, good)
-            if value_in(text, pop, multiply_span) is None:
-                text = add_lines(text, multiply_span, [f"{pop} = {amount}"])
-            else:
-                text = set_value_in(text, pop, amount, multiply_span)
-        out[path] = text
-    return out
-
-
-class ProvisionsModel:
-    """The provisions script's own check, run on the unsaved settings, so each method's health shows while you type."""
-
-    def __init__(self):
-        self.module = load_module(PROVISIONS, "provisions_methods_live")
-        self.game, self.results, self.problem = None, {}, None
-        self.food_per_unit = {}
-        self.added = set()  # Production methods that Apply adds to the building files
-        self.converted = set()  # Other production methods that Apply turns into provisions methods
-        self.army_eaters, self.army_pending = {}, []  # Army maintenance demands whose provisions line Apply writes
-        self.temp = Path(tempfile.gettempdir()) / "mnt_provisions_live_settings.txt"
-
-    def game_folder(self):
-        return self.module.get_from_config("Paths", "game_directory")
-
-    def load_game(self):
-        """Reads the goods and every building file. Run again after a run changes the building files."""
-        module = self.module
-        goods, building_names, prices, food_per_provisions, methods = module.read_game()
-        slots, others, slot_of = self.read_slots(set(goods), methods)
-        self.game = {"goods": goods, "building_names": building_names, "prices": prices, "methods": methods,
-                     "food_per_provisions": food_per_provisions, "script_values": module.read_script_values(),
-                     "places": module.locate(list(methods) + list(others)), "slots": slots, "others": others,
-                     "slot_of": slot_of, "fields": self.fields}
-        self.values = read_game_values(module.MOD_FOLDER)
-        self.army_eaters = module.army_food()
-
-    def read_slots(self, goods, methods):
-        """Each production methods block in a building is one slot: one of its production methods runs at a time.
-        Returns the slots of each building with provisions methods, the other production methods in them,
-        and each provisions method's (building, slot number)."""
-        module = self.module
-        game_folder, mod = module.get_from_config("Paths", "game_directory"), str(module.MOD_FOLDER)
-        buildings = module.load_folder("in_game/common/building_types", game_folder, mod)
-        shared = module.load_folder("in_game/common/production_methods", game_folder, mod)
-        slots, others, slot_of, users, fields = {}, {}, {}, {}, {}
-        for building, (block, _, _) in buildings.items():
-            building_slots = []
-            for key, _, value in block:
-                if key not in ("unique_production_methods", "possible_production_methods") or not isinstance(value, list):
-                    continue
-                is_shared = key == "possible_production_methods"
-                names = []
-                for name, _, method in value:
-                    if is_shared:
-                        method = shared[name][0] if name in shared else None
-                        users[name] = users.get(name, 0) + 1
-                    names.append((name, method))
-                    if isinstance(method, list):
-                        fields[name] = {key: module.get(method, key) for key in ("icon_type", "icon", "category")
-                                        if module.get(method, key)}
-                building_slots.append({"shared": is_shared, "methods": names})
-            if not any(name in methods for slot in building_slots for name, _ in slot["methods"]):
-                continue
-            for slot in building_slots:
-                for name, method in slot["methods"]:
-                    if name not in methods and isinstance(method, list):
-                        others.setdefault(name, {
-                            "inputs": {good: float(amount) for good, _, amount in method if good in goods and isinstance(amount, str)
-                                       and re.fullmatch(r"[0-9.]+", amount)},
-                            "produced": module.get(method, "produced"), "output": float(module.get(method, "output") or 0),
-                            "shared": slot["shared"]})
-                slot["methods"] = [name for name, _ in slot["methods"]]
-            slots[building] = building_slots
-            for number, slot in enumerate(building_slots, 1):
-                for name in slot["methods"]:
-                    if name in methods:
-                        slot_of.setdefault(name, (building, number))
-        for name, info in others.items():
-            info["users"] = users.get(name, 1)
-        self.fields = fields
-        return slots, others, slot_of
-
-    def analyse(self, lines, values=None):
-        """values: the game values as edited. The check uses their provisions price and food."""
-        module, game = self.module, self.game
-        if game is None:
-            return
-        prices, food_per_provisions = game["prices"], game["food_per_provisions"]
-        if values and linked_values(values):
-            prices = dict(prices, **{module.PROVISIONS: float(values["price"])})
-            food_per_provisions = float(values["food"])
-        self.prices = prices
-        self.temp.write_text("\n".join(lines), encoding="utf-8-sig")
-        module.SETTINGS_FILE = self.temp
-        try:
-            self.food_per_unit, settings = module.read_settings(game["goods"], game["building_names"], game["methods"], game["script_values"])
-        except module.Problem as problem:
-            self.problem = str(problem)
-            return
-        self.problem = None
-        self.army_pending = [plan for plan in module.army_plans(self.army_eaters, food_per_provisions) if plan["changed"]]
-        self.results, self.raw = {}, {}
-        for name, method in game["methods"].items():
-            result = module.check(name, method, settings.get(name), game["places"].get(name, []), self.food_per_unit,
-                                  food_per_provisions, prices, game["script_values"])
-            self.results[name] = self.summary(result)
-            self.raw[name] = result
-
-    def summary(self, result):
-        """Health is about profit only. Work for Apply and problems this window cannot fix are flags."""
-        module, prices = self.module, getattr(self, "prices", self.game["prices"])
-        inputs = dict(result.get("amounts", result["inputs"]), **result.get("milk", {}))
-        output = result.get("new_output", result["output"])
-        profit = output * prices.get(module.PROVISIONS, 0) - sum(prices.get(good, 0) * amount for good, amount in inputs.items())
-        margin, health, reasons = result["margin"], "good", []
-        if margin is None:
-            health = "none"
-            if output > 0:
-                reasons.append("The output has no price.")
-        elif margin < 0:
-            health = "bad"
-            reasons.append(f"Loses money: profit {margin * 100:+.0f}%.")
-        elif module.below_min(result):
-            health = "warn"
-            reasons.append(f"Profit {margin * 100:+.0f}% is below the min of {result['min_profit'] * 100:+.0f}%.")
-        elif module.above_max(result):
-            health = "warn"
-            reasons.append(f"Profit {margin * 100:+.0f}% is above the max of {result['max_profit'] * 100:+.0f}%.")
-        flags, pending = [], ""
-        places = result["places"]
-        if result["setting"] is None:
-            flags.append("Not in settings. Sync From Files adds it.")
-        elif len(places) > 1:
-            flags.append(f"Defined {len(places)} times in the mod. Apply cannot write it.")
-        elif result["name"] in self.added:
-            pending = "Apply adds it."
-        elif result["name"] in self.converted:
-            pending = "Apply makes it a provisions method."
-        elif not places:
-            flags.append("Only in vanilla. Copy it into the mod before Apply can write it.")
-        elif result["changes"]:
-            parts = []
-            for good, old, new in result["changes"]:
-                old, new = (number_text(value) if isinstance(value, float) else value for value in (old, new))
-                parts.append(good if good == "generator note" else f"+{good} {new}".strip() if old is None else f"-{good} {old}" if new is None else f"{good} {old} → {new}")
-            pending = "Apply writes: " + ", ".join(parts)
-        return {"health": health, "reasons": reasons, "flags": flags, "pending": pending, "name": result["name"],
-                "margin": margin, "profit": profit, "inputs": inputs, "output": output, "food_out": result["food_out"],
-                "in_settings": result["setting"] is not None, "owners": result["owners"]}
 
 
 class Icons:
@@ -3276,125 +1866,6 @@ class Icons:
                                        outline=hex_rgb(color) + (alpha,))
             self.glows[key] = ImageTk.PhotoImage(Image.alpha_composite(base, layer))
         return self.glows[key]
-
-
-class Localization:
-    """English names from the game and the mod. A name the mod defines can be edited in its own file."""
-
-    # A name that nothing defines yet is added at the end of this file
-    NEW_NAMES = HERE.parents[2] / "main_menu" / "localization" / "english" / "MnT_provisions_buildings_l_english.yml"
-
-    def __init__(self):
-        # renames: {old key: new key}. Apply writes the new key on the old key's line and its _desc line.
-        self.names, self.where, self.pending, self.renames = {}, {}, {}, {}
-        # A tool can set its own files. replace_names takes edits of names that only the game defines.
-        self.vanilla, self.new_names, self.replace_names = set(), self.NEW_NAMES, None
-
-    def load(self, game_folder):
-        names, where, vanilla = {}, {}, set()
-        roots = [(Path(game_folder) / "main_menu" / "localization" / "english", False)] if game_folder else []
-        # Each DLC has its own localization folder
-        roots += [(path, False) for path in sorted(Path(game_folder).glob("dlc/*/main_menu/localization/english"))] if game_folder else []
-        roots.append((HERE.parents[2] / "main_menu" / "localization" / "english", True))
-        for root, in_mod in roots:
-            if not root.is_dir():
-                continue
-            # Files in replace/ win over the others
-            for path in sorted(root.rglob("*.yml"), key=lambda path: ("replace" in path.relative_to(root).parts, str(path))):
-                try:
-                    lines = path.read_text(encoding="utf-8-sig", errors="replace").split("\n")
-                except OSError:
-                    continue
-                for index, line in enumerate(lines):
-                    match = LOC_LINE.match(line)
-                    if match:
-                        names[match[2]] = match[4]
-                        if not in_mod:
-                            vanilla.add(match[2])
-                        if in_mod:
-                            where[match[2]] = (path, index)
-                        else:
-                            where.pop(match[2], None)
-        self.names, self.where, self.vanilla = names, where, vanilla
-
-    def name(self, key):
-        return self.pending.get(key, self.names.get(key))
-
-    def editable(self, key):
-        return key in self.where
-
-    def writable(self, key):
-        """True when Apply can write the name: a mod name, a new name, or a game name through replace_names."""
-        return self.editable(key) or self.addable(key) or bool(self.replace_names and key in self.vanilla)
-
-    def addable(self, key):
-        """True when no file defines the name, so Apply can add it to NEW_NAMES."""
-        return key not in self.names
-
-    def set(self, key, text):
-        text = text.replace("\n", " ").replace('"', "'")
-        if text == self.names.get(key):
-            self.pending.pop(key, None)
-        else:
-            self.pending[key] = text
-
-    def new_lines(self):
-        """({path: (bom, lines)}, {new key: (path, index)}) with the pending names put in. Writes nothing."""
-        by_file, files, placed = {}, {}, {}
-        for key, text in self.pending.items():
-            new_file = self.replace_names if self.replace_names and key in self.vanilla else self.new_names
-            path, index = self.where.get(key, (new_file, None))
-            by_file.setdefault(path, []).append((index, key, text))
-        for old in self.renames:
-            for key in (old, old + "_desc"):
-                if key in self.where and key not in self.pending:
-                    path, index = self.where[key]
-                    by_file.setdefault(path, []).append((index, key, None))
-        for path, edits in by_file.items():
-            raw = path.read_bytes() if path.is_file() else b"\xef\xbb\xbfl_english:\n"
-            lines = raw.decode("utf-8-sig").split("\n")
-            cr = "\r" if lines[0].endswith("\r") else ""
-            for index, key, text in edits:
-                written = self.renamed_key(key)
-                if index is None:
-                    if lines[-1].strip():
-                        lines.append("")
-                    lines[-1:-1] = [f' {written}: "{text}"{cr}']
-                    placed[written] = (path, len(lines) - 2)
-                    continue
-                match = LOC_LINE.match(lines[index]) if index < len(lines) else None
-                if match and match[2] == key:
-                    text = match[4] if text is None else text
-                    lines[index] = f'{match[1]}{written}{match[3]} "{text}"{match[5]}'
-            files[path] = (raw.startswith(b"\xef\xbb\xbf"), lines)
-        return files, placed
-
-    def renamed_key(self, key):
-        """The key Apply writes: the new key for a renamed production method or its _desc."""
-        for old, new in self.renames.items():
-            if key in (old, old + "_desc"):
-                return new + key[len(old):]
-        return key
-
-    def save(self, write=None):
-        """Writes the pending names. write takes {path: bytes} in place of a plain write, such as a write with a backup."""
-        files, placed = self.new_lines()
-        contents = {path: (b"\xef\xbb\xbf" if bom else b"") + "\n".join(lines).encode("utf-8") for path, (bom, lines) in files.items()}
-        if write and contents:
-            write(contents)
-        for path, content in ({} if write else contents).items():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(content)
-        self.where.update(placed)
-        self.names.update(self.pending)
-        for key in list(self.where) + list(self.names):
-            written = self.renamed_key(key)
-            if written != key:
-                if key in self.where:
-                    self.where[written] = self.where.pop(key)
-                if key in self.names:
-                    self.names[written] = self.names.pop(key)
-        self.pending, self.renames = {}, {}
 
 
 # ------------------------------------------------------------------ provisions: the window parts
@@ -3946,7 +2417,7 @@ class LiveText:
         self.canvas.set_text(self.key, text)
 
 
-class MethodCard:
+class MethodCard(RecipeEdits):
     """One method as an equation: inputs + inputs = food out. Edits are kept here until the document writes them."""
 
     def __init__(self, document, parent, name):
@@ -3969,18 +2440,7 @@ class MethodCard:
             self.build_outside()
         else:
             values = {setting["key"]: document.file.value(setting) for setting in self.section["settings"]}
-            self.food_out = tk.StringVar(value="" if values.get("food_out", "None").lower() == "none" else values["food_out"])
-            # Each food input: good, number, and whether the number is a flat amount or a percent
-            self.recipe = [[good, tk.StringVar(value=share), False] for good, share in parse_map(values.get("recipe", "None")) or []]
-            self.recipe += [[good, tk.StringVar(value=amount), True]
-                            for good, amount in parse_map(values.get("recipe_fixed", "None")) or []]
-            # Each other input: good, amount, and whether the amount is a percent of the provisions made
-            self.other = [[good, tk.StringVar(value=amount), False] for good, amount in parse_map(values.get("other", "None")) or []]
-            self.other += [[good, tk.StringVar(value=share), True]
-                           for good, share in parse_map(values.get("other_percent", "None")) or []]
-            self.small = {key: tk.StringVar(value="" if values.get(key, "None").lower() == "none" else values[key])
-                          for key in ("efficiency", "min_profit", "max_profit", "round_food_inputs", "round_percent_inputs")}
-            self.fixed = "" if values.get("fixed", "None").lower() == "none" else values["fixed"].lower()
+            self.read_values(values, tk.StringVar)
             self.food_out.trace_add("write", lambda *_: self.touch("food_out"))
             for key, variable in self.small.items():
                 variable.trace_add("write", lambda *_, key=key: self.touch(key))
@@ -4201,27 +2661,6 @@ class MethodCard:
 
     # -------------------------------------------------------------- values
 
-    def inherited(self):
-        """The building's or the general value each small setting falls back to, as placeholder text."""
-        found = {}
-        for section_name in self.tool.default_chain(self.doc.file, self.name):
-            section = self.doc.file.section(section_name)
-            for setting in section["settings"] if section else []:
-                if setting["key"] not in found:
-                    found[setting["key"]] = (self.doc.file.value(setting), section_name)
-        return found
-
-    def share_total(self):
-        total = 0.0
-        for _, share, fixed in self.recipe:
-            if fixed:
-                continue
-            try:
-                total += float(share.get().rstrip("%"))
-            except ValueError:
-                pass
-        return round(total, 3)
-
     def touch(self, key):
         self.changed.add(key)
         self.doc.edited()
@@ -4253,108 +2692,6 @@ class MethodCard:
         self.touch("recipe" if rows is self.recipe else "other")
         self.build_equation()
         self.update()
-
-    def fixed_side(self):
-        """This method's fixed side, else the general one, else output."""
-        return self.fixed or (self.inherited().get("fixed", ("output", None))[0] or "output").lower()
-
-    def set_fixed(self, side):
-        """Switches the fixed side and keeps today's numbers: the inputs become fixed amounts, or the food
-        out and the food shares come back from the amounts."""
-        result = self.model.results.get(self.name)
-        amounts = dict(result["inputs"]) if result else {}
-        if side == "inputs":
-            amounts.update(self.plain_milk_to_type())
-            for row in self.recipe:
-                if row[0] in amounts:
-                    row[1].set(number_text(round(amounts[row[0]], 5)))
-        else:
-            self.reshare()
-            if result:
-                self.food_out.set(number_text(round(result["food_out"], 5)))
-        self.fixed = side
-        self.touch("fixed")
-        self.touch("recipe")
-        self.build_equation()
-        self.update()
-
-    def plain_milk_to_type(self):
-        """Plain milk has no amount to fix. It becomes the milk type of the building's herd, with the same food.
-        Returns {milk type: amount}, or nothing when there is no plain milk or no milk type for the herd."""
-        plain = next((row for row in self.recipe if row[0] == MILK), None)
-        raw = self.model.raw.get(self.name, {})
-        owners = " ".join(raw.get("owners", []))
-        milk_type = next((good for good in self.model.food_per_unit if milk_source(good) and milk_source(good) in owners), None)
-        if plain is None or milk_type is None or not raw.get("setting"):
-            return {}
-        try:
-            share = float(plain[1].get())
-        except ValueError:
-            share = 0.0
-        setting = raw["setting"]
-        milk_food = share / 100 * raw["food_out"] / setting["efficiency"]
-        plain[0] = milk_type
-        return {milk_type: milk_food / self.model.food_per_unit[milk_type]}
-
-    def reshare(self):
-        """Sets the shares from today's amounts: each share good's part of the food the fixed goods leave."""
-        amounts = self.model.results[self.name]["inputs"] if self.name in self.model.results else {}
-        food = {row[0]: amounts.get(row[0], 0) * self.model.food_per_unit.get(row[0], 0) for row in self.recipe if not row[2]}
-        total = sum(food.values())
-        for row in self.recipe:
-            if not row[2]:
-                row[1].set(number_text(round(100 * food[row[0]] / total, 2)) if total else "0")
-
-    def swap_recipe_unit(self, row):
-        """A share becomes a fixed amount, or back. Today's amounts stay; the other shares change to fit."""
-        amounts = self.model.results[self.name]["inputs"] if self.name in self.model.results else {}
-        row[2] = not row[2]
-        if row[2]:
-            row[1].set(number_text(round(amounts.get(row[0], 0), 5)))
-        self.reshare()
-        self.touch("recipe")
-        self.build_equation()
-        self.update()
-
-    def swap_unit(self, row):
-        """A fixed amount becomes a percent of the provisions made, or back, with the same amount."""
-        result = self.model.results.get(self.name)
-        output = result["output"] if result else 0
-        try:
-            value = float(row[1].get())
-        except ValueError:
-            value = 0.0
-        if row[2]:
-            row[1].set(number_text(round(value / 100 * output, 5)))
-        else:
-            row[1].set(number_text(round(value / output * 100, 3)) if output else "0")
-        row[2] = not row[2]
-        self.touch("other")
-        self.build_equation()
-        self.update()
-
-    def edits(self):
-        """(section, setting, value) for each setting changed on this card."""
-        if self.section is None:
-            return []
-        out = []
-        for key in self.changed:
-            if key == "food_out":
-                value = self.food_out.get().strip() or "None"
-            elif key == "recipe":
-                out.append((self.name, "recipe_fixed",
-                            map_text([(good, amount.get().strip() or "0") for good, amount, fixed in self.recipe if fixed])))
-                value = map_text([(good, share.get().strip() or "0") for good, share, fixed in self.recipe if not fixed])
-            elif key == "fixed":
-                value = self.fixed or "None"
-            elif key == "other":
-                out.append((self.name, "other_percent",
-                            map_text([(good, amount.get().strip() or "0") for good, amount, is_percent in self.other if is_percent])))
-                value = map_text([(good, amount.get().strip() or "0") for good, amount, is_percent in self.other if not is_percent])
-            else:
-                value = self.small[key].get().strip() or "None"
-            out.append((self.name, key, value))
-        return out
 
     def update(self):
         """Shows the live check: health bar, profit, input amounts, output and anything to do."""
@@ -4555,71 +2892,6 @@ class OtherMethodCard(MethodCard):
                                   foreground=GOOD if profit > 0 else BAD if profit < 0 else MUTED)
         self.bar.configure(background=HEALTH_COLOR[self.health])
         self.paint_border()
-
-
-def block_pairs(inside):
-    """The key = value pairs inside a block on one line. A nested block stays whole as its pair's value."""
-    pairs, index = [], 0
-    while match := re.compile(r"\s*([\w.:]+\s*=\s*)").match(inside, index):
-        index = match.end()
-        if inside.startswith("{", index):
-            depth, end = 0, index
-            while end < len(inside):
-                depth += {"{": 1, "}": -1}.get(inside[end], 0)
-                end += 1
-                if depth == 0:
-                    break
-        else:
-            end = re.compile(r"[^\s{}]*").match(inside, index).end()
-        pairs.append(match.group(1) + inside[index:end])
-        index = end
-    return pairs
-
-
-def rewrite_amounts(block, inputs, output, goods, produced, newline):
-    """The block with these input amounts, output good and output amount. Other lines and their notes stay."""
-    lines = block.split("\n")
-    if len(lines) < 3:
-        # A block on one or two lines, such as "name = { }", is opened up over several lines first
-        match = re.match(r"^([ \t]*)([^\n]*?\{)(.*)\}([^\n]*)$", block, re.DOTALL)
-        if not match:
-            raise ValueError("its block could not be read.")
-        indent = match.group(1)
-        pairs = block_pairs(match.group(3))
-        cr = "\r" if newline == "\r\n" else ""
-        lines = [f"{indent}{match.group(2)}{cr}"] + [f"{indent}\t{pair}{cr}" for pair in pairs] + [f"{indent}}}{match.group(4)}"]
-    cr = "\r" if lines[0].endswith("\r") else ""
-    body, written = [], set()
-    for line in lines[1:-1]:
-        match = re.match(r"^([ \t]*)(\w+)(\s*=\s*)([0-9.]+)(.*)$", line)
-        if match and match.group(2) in goods:
-            if match.group(2) in inputs:
-                body.append(f"{match.group(1)}{match.group(2)}{match.group(3)}{number_text(inputs[match.group(2)])}{match.group(5)}")
-                written.add(match.group(2))
-            continue
-        if match and match.group(2) == "output":
-            if produced:
-                body.append(f"{match.group(1)}output{match.group(3)}{number_text(output)}{match.group(5)}")
-                written.add("output")
-            continue
-        made = re.match(r"^([ \t]*)produced(\s*=\s*)(\w+)(.*)$", line)
-        if made:
-            if produced:
-                body.append(f"{made.group(1)}produced{made.group(2)}{produced}{made.group(4)}")
-                written.add("produced")
-            continue
-        body.append(line)
-    indent = re.match(r"^[ \t]*", lines[0]).group(0) + "\t"
-    if produced and "produced" not in written:
-        body.append(f"{indent}produced = {produced}{cr}")
-    if produced and "output" not in written:
-        anchor = next(index for index, line in enumerate(body) if re.match(r"^[ \t]*produced\s*=", line))
-        body.insert(anchor + 1, f"{indent}output = {number_text(output)}{cr}")
-    new = [good for good in inputs if good not in written]
-    if new:
-        anchor = next((index for index, line in enumerate(body) if re.match(r"^[ \t]*produced\s*=", line)), len(body))
-        body[anchor:anchor] = [f"{indent}{good} = {number_text(inputs[good])}{cr}" for good in new]
-    return "\n".join([lines[0]] + body + [lines[-1]])
 
 
 class ApplyDocument(Document):
@@ -5088,7 +3360,7 @@ class BuildingDocument(ApplyDocument):
         self.refresh()
 
 
-class ProvisionsDocument(ApplyDocument):
+class ProvisionsDocument(ApplyDocument, ProvisionsEdits):
     """Provisions: a sidebar that shows each method's health, and one page per building with a card per method."""
 
     BUILDING_ROW, METHOD_ROW = 38, 46
@@ -5578,10 +3850,6 @@ class ProvisionsDocument(ApplyDocument):
         problem.pack(side="left", padx=(6, 0))
         typed.trace_add("write", lambda *_: problem.configure(text=self.rename_method(key, typed.get().strip())))
 
-    def removable(self, name):
-        places = self.tool.model.game["places"].get(name) if self.tool.model.game else None
-        return name in self.added or (places is not None and len(places) == 1)
-
     def remove_button(self, parent, name):
         remove = ttk.Button(parent, text="Remove", style="Danger.TButton", command=lambda: self.remove_method(name))
         remove.pack(side="right", padx=(14, 0))
@@ -5650,77 +3918,6 @@ class ProvisionsDocument(ApplyDocument):
         if building:
             self.add_method(building)
 
-    def add_method(self, building, number=None):
-        """A blank production method in one slot. It is written to the building file on Apply."""
-        game, model = self.tool.model.game, self.tool.model
-        slots = game["slots"].get(building, [])
-        if number is None:
-            number = next((index for index, slot in enumerate(slots, 1)
-                           if any(name in game["methods"] for name in slot["methods"])), None)
-            if number is None:
-                return
-        slot = slots[number - 1]
-        provisions = slot.get("new") or any(name in game["methods"] for name in slot["methods"])
-        siblings = [name for name in slot["methods"] if name in game["methods"]] if provisions else \
-            [name for name in slot["methods"] if game["others"].get(name, {}).get("produced")]
-        names = siblings or [name for each in slots for name in each["methods"]]
-        prefix = os.path.commonprefix(names) if len(names) > 1 else names[0] if names else building + "_"
-        prefix = prefix[:prefix.rfind("_") + 1]
-        # A blank production method with a free key. Its name and key are typed on its card.
-        taken = set(game["methods"]) | set(game["others"]) | set(self.renamed.values())
-        key = next(key for key in (prefix + "new" + (f"_{count}" if count > 1 else "") for count in itertools.count(1))
-                   if key not in taken)
-        name = ""
-        self.commit()
-        copied = game["fields"].get(siblings[-1], {}) if siblings else {}
-        if provisions:
-            fields = {"produced": "provisions", "output": "0", "category": copied.get("category", "building_maintenance")}
-            game["methods"][key] = {"block": [], "owners": [building], "inputs": {}, "output": 0.0, "max_profit": None}
-            game["slot_of"][key] = (building, number)
-            model.added.add(key)
-            if not self.file.section(key):
-                self.file.add_section(key, [("food_out", "0")])
-            self.file.dirty = True
-        else:
-            produced = game["others"][siblings[-1]]["produced"] if siblings else None
-            fields = {key_: value for key_, value in (("icon_type", copied.get("icon_type")), ("icon", copied.get("icon")),
-                                                      ("produced", produced), ("output", "0" if produced else None),
-                                                      ("category", copied.get("category"))) if value}
-            game["others"][key] = {"inputs": {}, "produced": produced, "output": 0.0, "shared": False, "users": 1}
-        game["places"][key] = []
-        slot["methods"].append(key)
-        self.added[key] = {"building": building, "slot": slot, "fields": fields}
-        if name:
-            self.tool.loc.set(key, name)
-        self.run_check()
-        self.open_page(building, key)
-        self.update_status()
-
-    def game_values(self):
-        """The game values with the edits made here."""
-        values = getattr(self.tool.model, "values", None)
-        if not values:
-            return None
-        order = {pop: index for index, pop in enumerate(POP_ORDER)}
-        pops = dict(sorted(values["pops"].items(), key=lambda item: order.get(item[0], len(order))))
-        added = [key[1] for key in self.value_edits if isinstance(key, tuple) and key[0] == "add_good"]
-        removed = [key[1] for key in self.value_edits if isinstance(key, tuple) and key[0] == "remove_good"]
-        demands = dict(values.get("luxury", {}), **{good: {"add": None, "multiply": {}} for good in added})
-        luxury = {good: {"add": demand["add"], "multiply": {pop: demand["multiply"].get(pop, "0") for pop in pops}}
-                  for good, demand in demands.items() if good not in removed}
-        food_per_unit = dict(self.tool.model.food_per_unit)
-        # The Pop Demands settings hold each class's numbers as typed, and they win over the game files
-        for pop, row in self.demand_settings().items():
-            if pop not in pops:
-                continue
-            luxury_food = row.get("total", 0) * row.get("luxury", 0) / 100
-            pops[pop] = number_text(round(row.get("total", 0) - luxury_food, 5))
-            for good, demand in luxury.items():
-                if food_per_unit.get(good, 0) > 0:
-                    demand["multiply"][pop] = number_text(round(luxury_food * row.get(good, 0) / 100, 5))
-        return dict(values, **{key: self.value_edits.get(key, values[key]) for key in ("price", "food", "subsistence")}, pops=pops,
-                    luxury=luxury, removed_luxury=removed, food_per_unit=food_per_unit)
-
     def extra_rows(self, section_name, row):
         """The game values on the general page: the provisions good, subsistence food and each pop type's food."""
         values = self.game_values()
@@ -5774,7 +3971,8 @@ class ProvisionsDocument(ApplyDocument):
             follow = linked_values(self.game_values())
             linked.configure(text="Not a number." if follow is None else
                              f"Apply also sets: base production {follow['base_production']}  ·  "
-                             f"FOOD_PRICE {follow['food_price']}  ·  food demand divided by {follow['divide']}")
+                             f"FOOD_PRICE {follow['food_price']}  ·  food demand divided by {follow['divide']}  ·  "
+                             f"{WEALTH_FOOD} {self.game_values()['subsistence']}")
         show_linked()
         return row
 
@@ -5919,304 +4117,10 @@ class ProvisionsDocument(ApplyDocument):
         holder.bind("<Configure>", fit)
         fit()
 
-    def demand_settings(self):
-        """{pop type: {"total", "luxury", good: share}} from the Pop Demands section of the settings."""
-        section = self.file.section(POP_PAGE)
-        rows = {}
-        for setting in section["settings"] if section else []:
-            try:
-                rows[setting["key"]] = {key: float(value) for key, value in parse_map(self.file.value(setting)) or []}
-            except ValueError:
-                pass
-        return rows
-
-    def demand_row(self, pop, values, goods):
-        """A class's total, luxury share and goods shares: from the settings, else worked out from the game files."""
-        row = self.demand_settings().get(pop)
-        if row is not None:
-            return dict(row)
-        foods = {good: float(values["luxury"][good]["multiply"].get(pop, 0)) for good in goods}
-        luxury = sum(foods.values())
-        total = float(values["pops"][pop]) + luxury
-        row = {"total": total, "luxury": luxury / total * 100 if total else 0}
-        row.update({good: food / luxury * 100 if luxury else 0 for good, food in foods.items()})
-        return row
-
-    def set_demand_row(self, pop, row):
-        """Writes a class's numbers to the settings as typed. Apply works out the game values from them."""
-        text = map_text([(key, number_text(round(value, 5))) for key, value in row.items() if value or key in ("total", "luxury")])
-        section = self.file.section(POP_PAGE)
-        setting = next((setting for setting in section["settings"] if setting["key"] == pop), None) if section else None
-        if setting and self.file.value(setting) == text:
-            return
-        self.write_edits(self.file, [(POP_PAGE, pop, text)])
-        self.file.dirty = True
-        self.update_status()
-
-    def change_luxury(self, good, add):
-        """Adds a luxury good column, or removes one. Apply writes the demand lines."""
-        if add:
-            if ("remove_good", good) in self.value_edits:
-                self.value_edits.pop(("remove_good", good))
-            else:
-                self.value_edits[("add_good", good)] = True
-        else:
-            # Each class keeps its total and luxury share: the good's share goes to the other luxury goods by their
-            # shares, or to provisions when the class buys no other luxury good
-            values = self.game_values()
-            goods = [other for other in values["luxury"] if values["food_per_unit"].get(other, 0) > 0]
-            for pop in values["pops"]:
-                row = self.demand_row(pop, values, goods)
-                share = row.pop(good, 0)
-                if not share and pop not in self.demand_settings():
-                    continue
-                kept = sum(row.get(other, 0) for other in goods if other != good)
-                for other in goods:
-                    if other != good and kept:
-                        row[other] = row.get(other, 0) * (kept + share) / kept
-                if share and not kept:
-                    row["luxury"] = 0
-                self.set_demand_row(pop, row)
-            if ("add_good", good) in self.value_edits:
-                self.value_edits.pop(("add_good", good))
-            else:
-                self.value_edits[("remove_good", good)] = True
-        self.render_page()
-        self.update_status()
-
-    def convert_to_provisions(self, name):
-        """An other production method that now makes provisions gets settings, so the generator sets its food."""
-        game, model = self.tool.model.game, self.tool.model
-        building, number = next((building, number) for building, slots in game["slots"].items()
-                                for number, slot in enumerate(slots, 1) if name in slot["methods"])
-        self.commit()
-        for card in self.other_cards:
-            if card.name == name:
-                card.changed = False  # Its old output must not be kept over the change below
-        game["others"].pop(name)
-        game["methods"][name] = {"block": [], "owners": [building], "inputs": {}, "output": 0.0, "max_profit": None}
-        game["slot_of"][name] = (building, number)
-        # Apply first writes produced = provisions into the block, then the generator writes the inputs and output
-        self.block_edits[name] = {"inputs": {}, "output": 0.0, "produced": "provisions"}
-        if name in self.added:
-            self.added[name]["fields"] = {key: value for key, value in self.added[name]["fields"].items()
-                                          if key in ("icon_type", "icon", "category")}
-            model.added.add(name)
-        else:
-            model.converted.add(name)
-        # A section kept from before is used as it is, so the settings do not hold the method twice
-        if not self.file.section(name):
-            self.file.add_section(name, [("food_out", "0")])
-        self.file.dirty = True
-        self.run_check()
-        self.open_page(building, name)
-        self.update_status()
-
-    def add_slot(self, building):
-        self.tool.model.game["slots"][building].append({"shared": False, "methods": [], "new": True})
-        self.open_page(building, self.focus)
-        self.update_status()
-
-    def remove_method(self, name):
-        """Marks the production method for removal on Apply. A production method added since the last Apply goes now."""
-        game, model = self.tool.model.game, self.tool.model
-        self.commit()
-        # A removed production method is not renamed
-        self.renamed.pop(name, None)
-        self.tool.loc.renames.pop(name, None)
-        if name in self.added:
-            spec = self.added.pop(name)
-            spec["slot"]["methods"].remove(name)
-            for table in ("methods", "others", "places", "slot_of"):
-                game[table].pop(name, None)
-            model.added.discard(name)
-            section = self.file.section(name)
-            if section:
-                self.file.remove_section(section)
-            self.tool.loc.pending.pop(name, None)
-        else:
-            path = game["places"][name][0][0]
-            used = sorted({str(other.relative_to(MOD_ROOT)) for other in mod_script_files() if other != path and re.search(
-                r"\b" + re.escape(name) + r"\b", other.read_text(encoding="utf-8-sig", errors="replace"))})
-            if used and not messagebox.askyesno(
-                    "Still used elsewhere",
-                    f"{self.tool.loc.name(name) or name} is also used in:\n\n" + "\n".join(used) +
-                    "\n\nIf you remove it, those files will point to a production method that no longer exists."
-                    "\n\nRemove it anyway?"):
-                return
-            self.removed.add(name)
-        if self.focus == name:
-            self.focus = None
-        self.run_check()
-        self.open_page(self.page, self.focus)
-        self.update_status()
-
-    def rename_method(self, name, new):
-        """Apply renames the key everywhere the mod uses it. Returns the problem with the new key, or ""."""
-        game, loc = self.tool.model.game, self.tool.loc
-        taken = (set(game["methods"]) | set(game["others"]) | set(self.renamed.values())) - {self.renamed.get(name), name}
-        self.renamed.pop(name, None)
-        loc.renames.pop(name, None)
-        if new and new != name and re.fullmatch(r"[A-Za-z_]\w*", new) and new not in taken:
-            self.renamed[name] = loc.renames[name] = new
-        self.update_status()
-        if not new or new == name:
-            return ""
-        return "letters, digits and _ only" if not re.fullmatch(r"[A-Za-z_]\w*", new) else "already used" if new in taken else ""
-
-    @staticmethod
-    def rename_section(settings_file, old, new):
-        section = settings_file.section(old)
-        # A left-over section with the new key holds no method, so the renamed one replaces it
-        stale = settings_file.section(new)
-        if section and stale:
-            settings_file.remove_section(stale)
-            settings_file.parse()
-            section = settings_file.section(old)
-        if section:
-            settings_file.lines[section["header"]] = f"[{new}]"
-            settings_file.parse()
-
     def keep_method(self, name):
         self.removed.discard(name)
         self.open_page(self.page, self.focus)
         self.update_status()
-
-    def new_slots(self):
-        game = self.tool.model.game
-        return [(building, slot) for building, slots in (game["slots"].items() if game else []) for slot in slots if slot.get("new")]
-
-    def write_building_files(self):
-        """Writes the added and removed production methods, new slots, the other production methods' amounts
-        and the game values. Works out every file first, so a problem stops it before anything is written."""
-        writer = load_module(PROVISIONS, "provisions_methods_write")
-        self.backup_folder = None
-        worked = self.building_texts(writer)
-        if worked is None:
-            return False
-        texts = worked[0]
-        if not texts:
-            return True
-        names = list(self.added) + sorted(self.removed) + [name for name in self.block_edits if name not in self.removed] \
-            + list(self.renamed.values())
-        self.backup_folder = writer.write_with_backup({path: ("\ufeff" + text).encode("utf-8") for path, text in texts.items()},
-                                                      "apply", names)
-        return True
-
-    def building_texts(self, writer, title="Not applied"):
-        """({path: new text}, {added method: path}) for the window's own changes. None after a problem."""
-        game = self.tool.model.game
-        texts, where = {}, {}
-
-        def text_of(path):
-            if path not in texts:
-                texts[path] = path.read_bytes().decode("utf-8-sig")
-            return texts[path]
-
-        def path_of(name):
-            places = game["places"].get(name)
-            return where.get(name) or (places[0][0] if places and len(places) == 1 else None)
-
-        def blank(key, fields, indent, newline):
-            return newline.join([f"{indent}{key} = {{"] + [f"{indent}\t{field} = {value}" for field, value in fields.items()]
-                                + [f"{indent}}}"])
-
-        def fail(text):
-            messagebox.showerror(title, text + " Nothing was written.")
-            return None
-
-        for key, spec in self.added.items():
-            slot = spec["slot"]
-            if slot.get("new"):
-                continue
-            anchor = next((name for name in reversed(slot["methods"][:slot["methods"].index(key)]) if path_of(name)), None)
-            if anchor is None:
-                return fail(f"{key}: the mod does not define the other production methods in its slot.")
-            path = path_of(anchor)
-            text = text_of(path)
-            spans = writer.block_span(text, anchor)
-            if len(spans) != 1:
-                return fail(f"{anchor} is not defined once in {path.name}.")
-            start, end = spans[0]
-            newline = "\r\n" if "\r\n" in text else "\n"
-            indent = re.match(r"[ \t]*", text[start:]).group(0)
-            texts[path] = text[:end] + newline * 2 + blank(key, spec["fields"], indent, newline) + text[end:]
-            where[key] = path
-        for building, slot in self.new_slots():
-            if not slot["methods"]:
-                continue
-            path = next((path_of(name) for each in game["slots"][building] for name in each["methods"] if path_of(name)), None)
-            text = text_of(path) if path else ""
-            spans = next((spans for spans in (writer.block_span(text, prefix + building) for prefix in ("", "REPLACE:", "INJECT:"))
-                          if len(spans) == 1), None)
-            if not spans:
-                return fail(f"{building} is not defined once in the mod.")
-            start, end = spans[0]
-            newline = "\r\n" if "\r\n" in text else "\n"
-            indent = re.match(r"[ \t]*", text[start:]).group(0)
-            closing = text.rfind("\n", 0, end - 1) + 1
-            body = (newline * 2).join(blank(key, self.added[key]["fields"], indent + "\t\t", newline) for key in slot["methods"])
-            texts[path] = (text[:closing] + newline + f"{indent}\tunique_production_methods = {{{newline}{body}{newline}"
-                           f"{indent}\t}}{newline}" + text[closing:])
-            for key in slot["methods"]:
-                where[key] = path
-        for name in self.removed:
-            path = path_of(name)
-            text = text_of(path)
-            spans = writer.block_span(text, name)
-            if len(spans) != 1:
-                return fail(f"{name} is not defined once in {path.name}.")
-            start, end = spans[0]
-            before, after = text[:start], text[end:]
-            # The rest of the block's last line goes, and one blank line, so the blocks around it keep their spacing
-            after = re.sub(r"^[ \t]*\r?\n", "", after, count=1)
-            if re.match(r"[ \t]*\r?\n", after) and (re.search(r"\n[ \t]*\r?\n$", before) or before.rstrip().endswith("{")):
-                after = re.sub(r"^[ \t]*\r?\n", "", after, count=1)
-            texts[path] = before + after
-        for name, values in self.block_edits.items():
-            if name in self.removed:
-                continue
-            path = path_of(name)
-            text = text_of(path)
-            spans = writer.block_span(text, name)
-            if len(spans) != 1:
-                return fail(f"{name} is not defined once in {path.name}.")
-            start, end = spans[0]
-            try:
-                block = rewrite_amounts(text[start:end], values["inputs"], values["output"], game["goods"], values["produced"],
-                                        "\r\n" if "\r\n" in text else "\n")
-            except ValueError as problem:
-                return fail(f"{name}: {problem}")
-            texts[path] = text[:start] + block + text[end:]
-        for old, new in self.renamed.items():
-            if old in self.removed:
-                continue
-            for path in mod_script_files():
-                text = texts.get(path) or path.read_bytes().decode("utf-8-sig", errors="replace")
-                if re.search(r"\b" + re.escape(old) + r"\b", text):
-                    texts[path] = re.sub(r"\b" + re.escape(old) + r"\b", new, text)
-        try:
-            current = lambda path: texts.get(path) or path.read_bytes().decode("utf-8-sig")
-            for path, text in write_game_values(writer.MOD_FOLDER, self.game_values(), current).items():
-                if text != current(path):
-                    texts[path] = text
-        except ValueError as problem:
-            return fail(f"Game values: {problem}")
-        return texts, where
-
-    def remove_names(self, names):
-        """Takes each name and its _desc line out of the mod's localization."""
-        loc, lines_of = self.tool.loc, {}
-        for name in names:
-            for key in (name, name + "_desc"):
-                if key in loc.where:
-                    path, index = loc.where[key]
-                    lines_of.setdefault(path, []).append(index)
-        for path, indexes in lines_of.items():
-            lines = path.read_bytes().decode("utf-8-sig").split("\n")
-            for index in sorted(set(indexes), reverse=True):
-                del lines[index]
-            path.write_bytes("\n".join(lines).encode("utf-8-sig"))
 
     # -------------------------------------------------------------- edits and the live check
 
@@ -6225,25 +4129,6 @@ class ProvisionsDocument(ApplyDocument):
         edits += [(section, key, value) for (section, key), value in self.header_edits.items()]
         edits += [(self.section_name, key, editor.get()) for _, key, editor in self.editors if editor.changed]
         return edits
-
-    def write_edits(self, target, edits):
-        """Changes first, last line first so line numbers hold, then new settings and new sections."""
-        existing, new = [], []
-        for section_name, key, value in edits:
-            section = target.section(section_name)
-            setting = next((setting for setting in section["settings"] if setting["key"] == key), None) if section else None
-            (existing if setting else new).append((setting or section_name, key, value))
-        for setting, _, value in sorted(existing, key=lambda edit: -edit[0]["start"]):
-            target.set_value(setting, value)
-        target.parse()
-        for section_name, key, value in new:
-            if value.strip().lower() == "none":
-                continue
-            section = target.section(section_name)
-            if section:
-                target.add_setting(section, key, value)
-            else:
-                target.add_section(section_name, [(key, value)])
 
     def commit(self):
         self.write_edits(self.file, self.pending_edits())
@@ -6286,30 +4171,16 @@ class ProvisionsDocument(ApplyDocument):
         if not self.keep_block_edits():
             return False
         self.commit()
-        if not self.write_building_files():
+        if not self.write_changes():
             return False
-        loc = self.tool.loc
-        for name in self.removed:
-            section = self.file.section(name)
-            if section:
-                self.file.remove_section(section)
-                self.file.dirty = True
-            loc.pending.pop(name, None)
-            loc.renames.pop(name, None)
-        for old, new in self.renamed.items():
-            if old not in self.removed:
-                self.rename_section(self.file, old, new)
-        self.reload_names = bool(loc.pending or self.removed or self.renamed)
-        loc.save()
-        self.remove_names(self.removed)
-        for _, slot in self.new_slots():
-            slot.pop("new")
-        self.added, self.removed, self.block_edits, self.renamed = {}, set(), {}, {}
-        self.tool.model.added, self.tool.model.converted = set(), set()
-        self.tool.model.values = read_game_values(self.tool.model.module.MOD_FOLDER)
-        self.value_edits = {}
         super().save()
         return True
+
+    def confirm(self, title, question):
+        return messagebox.askyesno(title, question)
+
+    def show_problem(self, title, text):
+        messagebox.showerror(title, text)
 
     def dry_run(self):
         """The generator's report on the settings as they are in the window, without writing them,
@@ -6502,7 +4373,7 @@ class ProvisionsDocument(ApplyDocument):
 
 # ------------------------------------------------------------------ the window
 
-class UnitDocument(BuildingDocument):
+class UnitDocument(BuildingDocument, UnitEdits):
     """Unit maintenance: the building setup form, with what the settings give shown at the top of each page."""
 
     OPTIONS = {"units": "--unit-settings", "demands": "--demand-settings"}
@@ -6697,42 +4568,8 @@ class UnitDocument(BuildingDocument):
                 return self.refresh()
             if choice == "custom":
                 demand = self.copy_demand(demand, owner)
-        module = self.tool.module
-        if good == module.PROVISIONS:
-            food = amount * self.tool.game["food_per_provisions"] / module.DAYS_PER_MONTH
-            self.set_demand_value(demand, "food_per_strength", module.number(food))
-        else:
-            goods = dict(plan["demands"][demand]["goods"]) if demand in plan["demands"] else \
-                dict(self.tool.plan()["demands"][demand]["goods"])
-            if amount:
-                goods[good] = amount
-            else:
-                goods.pop(good, None)
-            self.set_demand_value(demand, "goods", module.goods_map(goods))
+        self.put_good(demand, good, amount, plan)
         self.refresh(self.file, owner)
-
-    def set_demand_value(self, demand, key, value):
-        section = self.demands.section(demand)
-        setting = next((setting for setting in section["settings"] if setting["key"] == key), None)
-        if setting:
-            self.demands.set_value(setting, value)
-            self.demands.parse()
-        else:
-            self.demands.add_setting(section, key, value)
-        self.demands.dirty = True
-
-    def copy_demand(self, demand, owner):
-        """Copies a demand under the name <owner>_maintenance, gives it to the owner section, and returns the name."""
-        name, number = f"{owner}_maintenance", 2
-        while name in self.demands.names():
-            name, number = f"{owner}_maintenance_{number}", number + 1
-        source = self.demands.section(demand)
-        settings = [(setting["key"], self.demands.value(setting)) for setting in source["settings"]] if source else []
-        self.demands.add_section(name, settings or self.tool.new_section_settings(name))
-        self.demands.dirty = True
-        self.tool.loc.set(name, f"{self.side_label(owner)[0]} Maintenance")
-        self.set_demand(owner, name)
-        return name
 
     def edited(self):
         super().edited()
@@ -6777,16 +4614,6 @@ class UnitDocument(BuildingDocument):
         self.backup_before = self.newest_backup()  # So save_names finds the backup this run makes
         return super().settings_arguments()
 
-    def newest_backup(self):
-        found = self.tool.module.backups()
-        return found[0] if found else None
-
-    def save_names(self):
-        """Writes the English names into the backup the generator just made, so Restore takes them back too."""
-        newest = self.newest_backup()
-        into = newest if newest != self.backup_before else None
-        self.tool.loc.save(lambda contents: self.tool.module.setup.write_with_backup(contents, "apply", into))
-
     def after_apply(self, output, code):
         if code == 0:
             self.save_names()
@@ -6808,14 +4635,6 @@ class UnitDocument(BuildingDocument):
 
     # -------------------------------------------------------------- unit and demand actions
 
-    @property
-    def units(self):
-        return self.files[0][1]
-
-    @property
-    def demands(self):
-        return self.files[1][1]
-
     def ask_demand_name(self, title, suggestion):
         """A new demand name from the person, or None. A name that is taken is asked again."""
         prompt = "The key of the new maintenance demand. You can give it an English name on its page."
@@ -6835,20 +4654,6 @@ class UnitDocument(BuildingDocument):
         self.search.set("")
         self.refresh(self.demands, name)
 
-    def set_demand(self, unit, demand):
-        """Gives a unit type section its own maintenance_demand."""
-        section = self.units.section(unit)
-        if section is None:
-            self.units.add_section(unit, [("maintenance_demand", demand)])
-        else:
-            setting = next((setting for setting in section["settings"] if setting["key"] == "maintenance_demand"), None)
-            if setting:
-                self.units.set_value(setting, demand)
-                self.units.parse()
-            else:
-                self.units.add_setting(section, "maintenance_demand", demand)
-        self.units.dirty = True
-
     def copy_to_new_demand(self, editor):
         """Copies the unit's demand under a new name, gives it to this unit, and opens it."""
         unit, current = self.section_name, editor.get()
@@ -6856,12 +4661,7 @@ class UnitDocument(BuildingDocument):
         if not name:
             return
         self.commit()
-        source = self.demands.section(current)
-        settings = [(setting["key"], self.demands.value(setting)) for setting in source["settings"]] if source else []
-        self.demands.add_section(name, settings or self.tool.new_section_settings(name))
-        self.demands.dirty = True
-        self.tool.loc.set(name, f"{self.side_label(unit)[0]} Maintenance")
-        self.set_demand(unit, name)
+        self.copy_demand(current, unit, name)
         self.search.set("")
         self.refresh(self.demands, name)
 
@@ -6883,14 +4683,6 @@ class UnitDocument(BuildingDocument):
 
     def open_unit(self, unit):
         self.open_section(self.units, unit)
-
-    def reset_to_category(self):
-        """Takes every setting out of the unit type section, so it uses its category's values."""
-        self.commit()
-        while self.file.section(self.section_name)["settings"]:
-            self.file.remove_setting(self.file.section(self.section_name)["settings"][-1])
-        self.file.dirty = True
-        self.refresh()
 
     def section_buttons(self, top, name):
         kind = self.tool.kind(self.file, name)
@@ -6965,7 +4757,8 @@ class App:
         self.main_stack.columnconfigure(0, weight=1)
 
         tool = tool_class(self)
-        documents = {ProvisionsMethods: ProvisionsDocument, UnitMaintenance: UnitDocument}
+        tool.icons = Icons(tool.game_folder)
+        documents = {ProvisionsMethods: ProvisionsDocument, UnitMaintenance: UnitDocument, CreditFinancing: Document}
         self.current = documents.get(tool_class, BuildingDocument)(self, tool)
         self.current.show()
 
@@ -7182,7 +4975,7 @@ def main():
     tool = TOOLS.get(sys.argv[1] if len(sys.argv) > 1 else "")
     if tool is None:
         tk.Tk().withdraw()
-        messagebox.showerror("MnT Generators", "Open MnT Provisions.bat, MnT Building Setup.bat or MnT Unit Maintenance.bat in the tools folder.")
+        messagebox.showerror("MnT Generators", "Open MnT Provisions.bat, MnT Building Setup.bat, MnT Unit Maintenance.bat or MnT Credit Financing.bat in the tools folder.")
         return
     threading.excepthook = lambda error: log_error(
         "".join(traceback.format_exception(error.exc_type, error.exc_value, error.exc_traceback)), "background thread")

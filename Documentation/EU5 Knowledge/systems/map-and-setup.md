@@ -14,10 +14,12 @@ Related: [Setup Files Reject the UTF-8 BOM](../script/files-and-overrides.md#set
 
 ## Map Files
 
-Keywords: map, definitions, locations.png, rivers, ports, adjacencies, projection, coordinates, topography
+Keywords: map, definitions, province owner, split province, locations.png, rivers, ports, adjacencies, projection, coordinates, topography
 Related: [Setup Files](#setup-files), [Sea, Lakes and Ports](#sea-lakes-and-ports), [Locators, Splines and the Map Editor](#locators-splines-and-the-map-editor)
 
 - `definitions.txt` holds the hierarchy continent > region > area > province > location, and it takes a UTF-8 BOM. A location's numeric id is its 1-based position in this file, so inserting or moving a location shifts the id of every location after it. `named_locations/00_default.txt` maps each location name to its hex color in `locations.png`.
+- A province has one owner. Provinces are always split by owner, so each owner holds its own part *(user)*. A country's `every_province`, then `every_location_in_province`, reaches each owned location exactly once: 20,374 of 20,374 owned locations on a 1739 save, and none of another owner (2026-12-15).
+- An area cannot hold a variable: `set_variable` and `has_variable` in area scope log "This scope doesn't support variables". An area can go in a global variable list (tested 2026-12-16).
 - The other map data files take no BOM: `default.map`, `location_templates.txt`, `ports.csv`, `adjacencies.csv` and `named_locations/00_default.txt`. A working map mod ships `named_locations/00_default.txt` without a BOM even though the game warns about it.
 - `locations.png` must be saved as 8-bit RGB with no transparency, at compression level 7. With other export settings the game sticks in a loading loop that uses up all system memory.
 - The game warns at `map.cpp:446`, once per region, about each location smaller than 100 pixels (`MIN_LOCATION_PIXELS`). To fix one, grow it into neighbors on its own side of any river, and do not let those neighbors drop below 100 pixels.
@@ -25,6 +27,8 @@ Related: [Setup Files](#setup-files), [Sea, Lakes and Ports](#sea-lakes-and-port
 - `ports.csv` holds one row per port, and a land location has at most one port. The port point must be on a sea pixel next to the land location. Its Y counts from the bottom of the image (8192 - image y). A row whose land no longer touches its sea zone logs `map.cpp:1979 Port ... non-adjacent`.
 - `adjacencies.csv` is only for true crossings: two locations that face each other across water, not two on the same bank. A road may run over such a crossing *(user)*.
 - The map is 16384 x 8192 pixels in the Gall stereographic projection (`+proj=gall +lon_0=0 +datum=WGS84`). Its bounds in meters are x from -14168660 to 14168660 and y from -5789985 to 8379263.5. A `locations.png` column c maps to the georeferenced column (c + 500) % 16384; rows do not change, and row 0 is north. To convert projected x and y back: lon = x·√2/R and lat = 2·atan(y / (R·(1+√2/2))), with R = 6378137. This matched 12 real cities to within about 0.3 degrees (2026-09-27).
+- The engine scales the static modifiers `location_size_impact` and `location_closeness_to_equator_impact` for every location (decoded, exe 1.4.10 `0x143f0b180`). `location_size` = floor(sqrt(map pixels)), not the pixel count that the script docs claim: it matched all 19,017 owned locations in game, with a median of 27 and a range of 8 to 143. So a location with four times the pixels counts double (2026-12-19).
+- Map pixels are not real area. The Gall projection stretches the north, so a pixel covers less land there. Western Europe and the five India regions each own about 3.65 million square km, but Western Europe has 1.67 million pixels and India 0.85 million. Western Europe also has 2,738 owned locations against 1,202 in India, so a flat bonus per location gives Western Europe more than twice as much per square km (measured from `locations.png` and a 1437 MnT save, 2026-12-19).
 - A map needs at least 256 land locations, 5 provinces, 1 sea location and 1 port.
 - Topography types are defined in `in_game/common/topography/00_default.txt`. They are flatland, mountains, hills, plateau, wetlands, ocean, deep_ocean, coastal_ocean, inland_sea, narrows, lakes, high_lakes, salt_pans and atoll. There are also wasteland types for flatland, hills, plateau, wetlands, dune, mesa, mountain and ocean (for example `ocean_wasteland`). Mods can change topography types with `INJECT:`, `TRY_INJECT:` and `REPLACE:`.
 

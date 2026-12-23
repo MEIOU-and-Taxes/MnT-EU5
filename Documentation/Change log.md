@@ -1,10 +1,4 @@
 ﻿# Release
-
-
-
-#### Hotfix
-- Stop repeated script errors from the missing Proclaim Pase Foral cabinet action and Battle for the Strait situation.
-
 #### Balancing
 - Remove location building limit
 - Changes to industry-specialization urban rights
@@ -137,7 +131,6 @@ Date: 21/05/2026
     - Local food capacity: 500 → 400  
     - Local food production: \-33% → \-25%  
   - RGOs provide less food
-  - The "monthly food" modifier has been removed
 - Estate buildings:  
   - Toll castle:  
     - No longer give fort defense value of 25%  
@@ -172,10 +165,8 @@ Date: 21/05/2026
 - Introducing new PM's for iron and bog iron RGO buildings to replace some large % output modifiers
 - Scales the construction cost of mining RGO's by 110% per level
 - Ups the base level of RGO possible, shift ideal multiplier to base dev scaling.
-- now farm based RGOs use peasants as their workforce, while other RGOs use laborers.
 - Remove the market attraction impact from prestige, trade income vs tax base and staffed building levels to stabalize market size
 - Reduced market attraction from trade attraction buildings by roughly half. Whilst increasing effects of same province/area so markets don't get too small and crowded out by others.
-
 ##### Population
 
 - Cored locations' population growth is not restricted to those of primary culture anymore  
@@ -305,7 +296,6 @@ Date: 21/05/2026
 - Updated the location window RGO value readout to show current RGO building level versus location-specific maximum level.
 - Added a row in the loading screen showing MnT version
 - Added M&T logo in the main menu and remove PDX marketing
-- fixed gui to allign with the food consolidation
 
 ##### Modding
 - Added automated check for correct encodings and line endings via GitHub Actions
@@ -625,7 +615,6 @@ Date: 21/05/2026
 - Development now directly reduced by looting and sieges.
 - Development will now decay at low enough prosperity levels.
 - Promotion rules changed, peasants unable to promote to nobles, many other classes able to promote 'upward'.
-- Adjusted red turban situation integration action, ensuring China has some possibility of unifying.
 
 ##### Population
 - Entire max population system reworked to be more climate related, and lower in general.
@@ -785,21 +774,263 @@ Date: 21/05/2026
 - Use REPLACE_OR_CREATE for both pop_types and goods, to make our mod more easily compatible with other mods
   
 ##### 0.3.0
-- Major feature patch focussed on systems for Credit, Wealth Pools and Food
+- Major feature patch focussed on systems, mainly a Food/Farming rework, the addition of Local Wealth Pools and a Banking/Credit system rework.
 
-#### Credit
-- Redenominate Credit base price from `1` to `10` ducats (`transport_cost` scaled `0.15 → 1.5`) and rebalance all Credit supply, demand, lending quote, Burgher Trade, Banking AI, Stock Market, and tooltip formulas for full 10× invariance.
-- Rework Financing Slots across all 142 goods-producing buildings (adding two Financing Slots on the 11 two-slot buildings) to offer 25%-scale Credit-backed copies of every base Production Slot PM, calculated for a strict `12.5d` Credit break-even across both urban guilds and RGOs, and gate them behind the new Renaissance **Financing** advance (`mnt_financing`, under Intensive Agriculture) alongside each base PM's original requirements.
-- Restore vanilla base-price profit margins for 9 pre-existing negative-margin base recipes (`winery`, `winery_manufactory`, `brewery`, `beer_workshop`, `jewelry_guild`, `tools_guild`, `weapon_guild`) so all 356 Financed PMs follow the uniform `12.5d` break-even rule.
-- Convert all Credit-using buildings from hard dependencies to soft dependencies so no building ceases to function without Credit: Core Trade, Estate Trade (`local_markets`), Market Centers, Foreign/Special Trade, and Trade Company buildings now offer dual Unfinanced (100% physical upkeep) and Financed (70% physical upkeep + Credit) maintenance methods, while Credit upkeep is removed from Port Authorities, Market Warehouses, Infrastructure, Naval buildings, and Urban Amenities.
-- Expand optional `Financing` / `No Financing` production method slots across all urban production buildings, commercial/raw RGOs, and food RGOs (using tight-margin Credit pricing on food RGOs so over-financing turns unprofitable during a Credit crunch), and add Stone/Clay Credit financing options to Masons for +50% output at higher raw-material efficiency.
-- Burgher Trade Capacity generates Credit demand in each market, shown in the Burghers Trades tooltip. The local Credit price adjusts Burgher Trade Capacity from −70% at the price ceiling to +300% at the price floor.
-- Replace random AI borrowing with affordable construction loans and cheaper refinancing, limited to one debt operation per six months; lengthen the AI debt-saving horizon to ten years.
-- Show loan demand in a readable table of clickable borrower countries, outstanding debt, and Credit used, with goods icons and totals.
-- Goods-producing buildings can use Credit in a separate method to produce a small amount of extra goods. Service buildings use Credit for upkeep. Institutional lenders produce Credit through production methods. Local peasant enfranchisement adjusts all Credit output around a neutral point of 50%.
-- Add a compact capital-market Credit display with balance, supply, demand, price, and the interest formula underneath.
-- Refresh loan demand and lending rates immediately after borrowing, renewal, repayment, or bankruptcy, including while paused; use a responsive Credit supply-and-demand quote separately from the slower goods price.
-- Banking countries start new games with 1,000 gold.
-- Reduce base loan interest from 10% to 5%.
-- Add Credit production from banks and Merchants' Guilds, commercial and loan demand, and borrowing interest based on credit prices and debt sustainability.
-- Give banking countries access to all bank production methods from the start while retaining building technology requirements.
+### Food/Farming rework
+- New good: Provisions introduced. Provisions are the only source of food.
+- All food goods must now be converted to provisions before being consumed
+- The "monthly food", "monthly food modifier", and "monthly food multiplier" modifiers have been removed
+- Fixed the GUI to align with the food consolidation
+- Now farm based RGOs use peasants as their workforce, while other RGOs use laborers.
+- Wheat renamed to Staple Crops
+- Removed Rice, Maize, Potatoes, Sturdy Grain and replaced their placements with Staple Crops
+- Added new building tiers to all edible crops and many other RGO buildings
+- Subsistence output raised to 2.2 food
+- Subsistence farmers also produce Provisions from Common Goods
+- Food Consumption split between luxury goods demands and Green Apple Food consumption.
+  - Pop Type: Green Apple + Pop Demands (vanilla food consumption)
+  - Nobles: 4 + 6 = 10 (vanilla 20)
+  - Burghers: 3 + 3 = 6 (vanilla 4)
+  - Clergy: 3.5 + 0.5 = 4 (vanilla 5)
+  - Soldiers: 3 + 1 = 4 (vanilla 5)
+  - Laborers: 2.5 + 0 = 2.5 (vanilla 1)
+  - Peasants: 2 + 0 = 2 (vanilla 1)
+  - Slaves: 2 + 0 = 2 (vanilla 1)
+  - Tribesmen: 0 (vanilla 0)
+- Pop Food Consumption is now tracked as provisions demand in the market
+- Population Capacity now lowers Pop Growth for each Pop Type as it approaches full capacity and will no longer cause deaths
+- Closed and Partially employed buildings will no longer continue demanding pops to work them
+- Starvation impact on pop loss is now dynamic. Starvation will cause pops to demote more aggressively as long as it lasts.
+- RGO Max Levels have been reworked and now include base levels for each extraction and good type, as well as modifiers for each of these
+- All RGO buildings have had their production methods reviewed and consolidated into two primary parallel slots, Basic extraction, which requires no inputs, and advanced extraction which requires large inputs.
+- Food RGO buildings have on-site provisions production, converting some of their output directly into provisions from the same building.
+
+### Wealth Pools
+
+- All Locations now track their Gross Output (the total value of what they produce), a cut of which will go as Wages to each Location's Local Wealth each month
+  - Wages lower Production Efficiency at the same rate to pay for the wealth transfer
+  - High wages will increase local migration attraction
+  - Local Estates split the wealth from wages in proportion to their local power, and wealth shares slowly drift towards this power share.
+  - Wages are affected by Location Rank, Development, Prosperity, Urban Rights, percent of pops as Laborers/Peasants/Slaves/Tribesmen, Privileges, Government Reforms and some SVs. 
+- The player or ai may directly invest in the local wealth of their locations. It will be split by local estate power share
+  - The pope may take a diplomatic action to invest directly into the wealth of clergy estates in locations with a cardinal or cathedral, gaining relations with the location owner and applying reformation resistance to the location.
+  - National Estates will, based on their financial situation, either Invest wealth in Locations or Seize it from them.
+  - Local Wealth is invested automatically every month per estate per location, building up Investment Levels, which provide scaling modifiers in theme with their estate. Investment levels require sustained influx of wealth, and if not maintained they can decay
+  - Local Estate Building maintenance is paid for by Local Wealth
+- Each Estate in each Location can construct Buildings using their Local Wealth
+  - They can also build RGO-buildings if the Country has the modifier that allows that Estate to build RGOs. 
+  - Estates try to build intelligently, factoring in profit, missing input Goods, output good price relative to base, food availability, urban rights, available workers and currently existing levels. 
+  - This system has no country-wide limits and does not interfere with the Vanilla system of National Estates constructing Buildings. 
+- New Looting Mechanic that can steal/destroy Buildings, Investments
+  - Army size is compared against Location Size to scale the effects of Looting
+  - Population can be killed, devastation applied and War Exhaustion will then be added to the owner in tandem with Antagonism for the Looter. 
+  - Buildings destroyed by looting don't just disappear but are turned into Rubble, which gives some negative modifiers and needs to be cleared (by 'upgrading'), Estates will also help clearing Rubble
+  - Looting is scaled by Looting Intensity, which is a combination of a Nations looting Stance (Restrained, Moderate or Ruthless) and the Armies Indiscipline
+  - Army Indiscipline will lower the morale of an army after it loots the location.
+  - Wealth gained from looting is divided between Country and Estates based on Power Share distribution and is gained immediately after occupying a Location
+  - An event at the end of each war will show an overview of the destruction your armies caused. 
+### Credit
+A full monetary and financial layer built around Credit (a new Good), Banks (BBCs), Companies, Colonies and a Stock Market.  
+
+- Adds Credit as a tradeable market good produced by banks and consumed by loans and financed buildings/production methods
+  - Many buildings can use Credit-augmented PMs, unlocked through Advances
+- Interest rates for each Country rise and fall based on local Credit supply/demand and a country's debt relative to income.
+  - Advances that used to give less interest on your loans now give credit output bonuses instead.
+  - Banks will offer Loans to nations at war and chose to do so strategically
+  - Add an interest-rate history chart in the Borrow tooltip 
+- Banking countries autonomously open, upgrade, or close foreign branches, negotiate charters, offer loans, refinance debt, buy debt on the secondary market, merge/buy out rivals, and spawn dynamically
+  - When a country goes bankrupt, banks that lent to it suffer either a liquidity crunch or a full bank-run crisis.
+  - Banking Countries and Trade Companies can offer shares on a live Stock Market
+  - These shares can then be traded, dividends can be doled out
+  - Companies can either go bankrupt or nationalized by the host nation, rise due to big profits and even stock market bubbles can occur
+  - Holdings of these companies can be impacted by the Looting mechanics
+  - Nations can become a Bank's Patron, after which the banks will lower rates for them and raise interest rates for their enemies and rivals in offer for protection. In case a Bank join a Patron in a war they are able to raise mercenaries to assist in the fighting. 
+  - BBCs that are struggling financially can be bought out/merged by other BBCs and fully annexed if all of their shares have been bought.
+  - BBCs can, after Global Trade, target even profitable other BBCs for a hostile takeover
+
+### Balance
+- Adjusted red turban situation integration action, ensuring China has some possibility of unifying.
+- Major balancing done in regards to goods production/demand via Buildings, PMs and technologies
+- Towns, Cities and Megapoleis now reduce Max Local Control (-2.5, -5 and -10 respectively)
+- Great Pestilence tweaked (aka made more deadly)
+- Each Location's size in KM^2 is now taken into account for their proximity cost over land (divided into 10 tiers)
+- Local governors now give only 35 proximity, but there is no limit on their amount
+  - The state directly pays full buildings maintenance for the governors though
+
+### Quality of Life
+- Added background coloring for Construction map markers in the color of the Estate who is building them (Purple for the Nation)
+- Introduce a Nation Dashboard showing different plots, stats, and tables regarding your nation. It features 4 sections: Macroeconomics, Microeconomics, Production, and Consumption.
+- UI adjustments to make seeing which PMs are being used by buildings easier at a glance.
+- UI adjustments in the balance tabs, e.g. updated graphs and a breakdown of what types of buildings you are paying maintenance for.
+
+##### 0.3.1
+
+### Balance
+
+#### Warfare and Conquest
+- Buff assaulting forts so that its actually somewhat viable sometimes instead of just being press button to delete your army
+- War score efficiency grows with the average tax base per location in the world so late game conquest scaling is more reasonable.
+  - Conquered land now adds +25% separatism instead of +50%
+  - Increase settler pull from newly conquered land has been removed
+  - Looting wealth causes five times the antagonism and twice the amount of war exhaustion
+- Restore Kingdom of Lombardy Cabinet Action for Milan nerfed to be less OP within our Autonomous Integration system
+  - From 1.5 montly integration to 0.5
+
+#### Armies and Levies
+- Make fishing boat naval levies more common
+  - Allow peasants to crew them too, not just laborers and take peasants into account too for calculating size of the levy
+  - Allow to build in coastal locations that have at least one level of the fish RGO building (any of its 3 tiers) or Pearls RGO-building or fishing village 
+  - Increase amount of boats but decrease number of dudes it can transport to 100 (to make it truly worse than cog)
+  - Change intended to help mainly small coastal nations be able to transport troops over sea without needing a professional navy
+- Making bribing mercs cost more than hiring them
+  - In Vanilla bribing mercs cost 0.6x base unit price because logic, cheaper than origanally hiring them which is 0.8x
+  - Make this cost 1.6x to be twice as much for bribing to your side than its original hirer paid
+- All land levies, tribal levies excluded, have had their base levy size doubled to account for our lower expected control ceilings
+- Land Unit maintenance costs synced with their goods demands. This brings Infantry back up to a reasonable cost compared with other unit types.
+  - Recruitment goods demand for all land units has been scaled to 1.5x their maintenance demand.
+  - Infantry use more weaponry, leather, cloth and tools. A regular infantry regiment goes from about 0.15 weaponry and 0.1 leather to 0.8 weaponry, 0.55 leather, 0.7 cloth and 0.2 tools. 
+
+#### Currency
+- Nerf base inflation from -0.2% back to Vanilla's -0.1%
+  - Aka nerf minting a lot, try to stop too much influx of money into the economic loop
+- Added fur as a currency type, with one as pure fur and one as fur and silver, for countries with limited access to silver, gold, and copper
+  - Russian language (including Novgorodian dialect) culture countries now use fur as currency by default, and the mint the denga event as Muscow now allows you to change to a mix of silver and fur as currency
+  - Swedish copper coins minting option now nerfed to normal minting levels instead of being randomly 2x better
+
+#### Population
+- Population capacity has been reworked globally, base size now comes from location size and from the Polders building. Climate, Topography, River Modifiers, and modifiers on RGOs then multiply to increase or decrease it. Development and Vegetation act as final multipliers. 5 advances have been given +25% population capacity modifiers to help global populations scale historically. Current goals target 1 Billion pops globally by 1837.
+  - The Nile Delta modifiers grant +200% local population capacity as the region is an outlier by all other existing metrics.
+  - Each point of development gives +0.0025 migration attraction, and +3% final population capacity instead of +2.5% local population capacity
+  - Population density now causes pops to migrate away twice as quickly
+  - Accelerated impacts of overpopulation gives -0.25 migration attraction instead of -25, and no longer has its own +50% migration speed modifier
+  - Population no longer lowers migration attraction
+  - Building levels now grant small migration attraction increases
+  - The collective intention here is that urban locations will offeset any penalties to migration attraction with building density and will eventually exxceed their population capacities. Less attractive rural locations will have their pops migrate out into cities and will sustain the majority of pop growth.
+- The Egyptian Plague gets weaker over time. Its death rate falls to a tenth of its starting rate between 1350 and 1500, so Egypt can slowly recover
+
+#### Food
+- Pop food demands re-adjusted. Provisions are now paid for by the pops that consume them from local wealth.
+  | Pop type  | Food before | Food now | Luxury food before | Luxury food now |
+  |-----------|:------------|---------:|:-------------------|----------------:|
+  | Nobles    |           4 |        4 |                  6 |               6 |
+  | Clergy    |         3.5 |        3 |                0.5 |               2 |
+  | Burghers  |           3 |      2.5 |                  3 |               3 |
+  | Soldiers  |           3 |      1.5 |                  1 |               1 |
+  | Laborers  |         2.5 |     1.25 |                  0 |               0 |
+  | Peasants  |           2 |        1 |                  0 |               0 |
+  | Slaves    |           2 |        1 |                  0 |               0 |
+  | Tribesmen |           0 |        0 |                  0 |               0 |
+  - Subsistence workers are exempted from paying for their provisions demands. Excess provisions, as well as 'common goods' added as a new direct income stream to local wealth.
+  - Wages are no longer paid for subsistence output
+  - Market food price lowered back to 0.05. Due to this not being removable, this cost is simply abstracted as the cost of moving food to a province within the market. Food purchase cost discount removed.
+- Provinces keep up to 95% of their food stockpile capacity, up from 75%, and sell the rest to the market plus their surplus each month. The market no longer refills provinces above that. This ends a vanilla loop where provinces sold food one month and bought it back the next, causing massive fluctuations in income
+
+#### Markets and Trade
+- Market stockpile size is now dynamic and follows 1/10th of market food stockpile size. Existing market stockpile modifiers have been raised.
+  - Goods stockpiles now add 1% of the goods they hold as additional supply, available only for trade, in the market.
+  - Additional supply from goods stockpiles now affects goods prices.
+- Base trade range modifiers reverted to vanilla values. This means a lower base trade distance and larger relative increases over time. Trade capacity costs now grow half as fast with route distance past the trade range
+  - Each generic light ship advance now gives +10% sea trade efficiency, and each generic supply cart advance now gives +10% land trade efficiency
+  - Merchants' Quarters now give +2 trade advantage, trade capacity and burgher trade capacity, up from +1.5, and Grand Marketplaces give +3, up from +2
+- Market/Staple Town Rights tweaks:
+  - No longer gives double the amount of intended marketplace levels
+  - Harbor capacity -> trade embark/disembark efficiency (for the staple rights)
+  - Market access -> local trade capacity modifier (for the market rights)
+  - All give some local burgher power
+
+#### Buildings and RGOs
+- RGO tiers are now more expensive with each upgrade. Cost per level scaling has been removed due to AI being unable to understand it.
+  - Farming: 200 | 400 | 600
+  - Mining: 500 | 1,000 | 1,500 | 2,000
+  - Hunting: 300 | 600 | 900
+  - Gathering: 300 | 600 | 900 | 1,200
+  - Logging: 200 | 400 | 600 | 800
+- Building costs raised and level scaling removed other than urban amenities. New costs per age: 250 | 250 | 500 | 1000 | 1500 | 2000
+- Buildings no longer get production efficiency from their level count. Instead each level of a building raises the output of its main good in the location by 0.5%, in addition to reducing overall output as a anti-snowballing measure, this makes upgraded buildings viable immediately after construction.
+- The RGO of a location's own raw material gets +0.5 Ideal RGO Size
+  - Development raises RGO size a fifth as much as before, copper no longer gets a unique bonus from it
+  - Farming RGO size from irrigation reduced from 0.15 to 0.05
+- Irrigation can be built in any location on a river or next to a lake, by players and the AI alike. It no longer needs a food RGO or RGO level 3
+- Clearing rubble is now free and takes 120 days. Each cleared level sells 20 masonry, 10 lumber and 10 stone to the local market, and the money from the sale goes to local wealth. Team discussions poointed towards rubble being something that historically helped with construction by providing already refined materials.
+  - Rubble no longer employs laborers or has a stone producing production method.
+  - Estates can always clear rubble, even with no wealth or while in debt in the location
+- Caravan stop now requires camels instead of horses to build and its trade capacity got a nerf (1 -> 0.8)
+- Requirements for Locations to be able to build Horse RGO-buildings loosened
+  - Hills and Plateau topography Locations are now eligible
+  - Cold Steppe and Hot Steppe Climates are now eligible
+
+#### Government and Estates
+- Reduce T1 Local Governor and Lieutenancy upkeep cost
+- Guilds, workshops and manufactorys, and their company versions, now give +5% local burghers power per level
+- Banks now give +50% local burghers power
+- Local markets and artisan guilds now give +50% local burghers power
+- Noble courts no longer lower max control
+- Noble investment lowers max control by 1% instead of 1.5%
+- Tribal buildings no longer lower tribal promotion by 5% per level. The percentage of Tribesmen in a location now provide a scaling -100% Tribesmen to Peasants promotion modifier 
+- Each 1% of estate satisfaction above or below 50% now moves the satisfaction of its pops by 1%, instead of 2%
+- Estates are now less likely to build a new type of building when there are already many different building types in a location.
+  - Estates no longer have a national limit on how much gold they move into their locations each month
+- A neglected estate lowers pop demand by 10% instead of 5% per level
+  - Neglected peasants lower the growth of peasants, laborers and soldiers by 5% instead of 0.05%
+- The wage rate now raises local pop demand by 5% per wage percent
+- Estates can now reclaim poorly performing production buildings, estate buildings that are pushing them too far into neglect
+  - Estates take down the estate buildings of an estate that has no power in the location, one level per turn, and keep the refund
+
+#### Religion and Disasters
+- Muslim countries can now import wine, beer and liquor
+- Muslim pop demand for wine, beer, and liquor set to 0
+- Decline of Empire nowat -50 stability or lower, instead of below 0. AI empires are far better at consolidating and less likely to fracture without good reason.
+
+### Fixes
+- Add fruit and olive output malus to raised_levies modifier
+- A company can now buy out a building at its max level
+- Setup issues with the locations of Barletta, Famagusta and Mechelen resolved
+- The gross output tooltip of the location window now lists local goods again
+- The economy dashboard was corrected to account for changes with how subsistence agriculture is valued by local wealth.
+
+### Diplomacy
+- AI Conquer desire now affects the decision to accept or maintain an alliance 4x more strongly
+  - AI Conquer desire now counts affects alliance decisions any opinion, not only below 150 opinion
+  - Great powers consider their Conquer Desires 4x more strongly when making alliances, regional powers 2x, and hegemons 10x
+- New alliance decline reason "Their Enemies Would Become Ours": a country is less willing to ally or stay allied with a nation whose rivals and threats are new and dangerous.
+  - New alliance decline reason "Allied to Their Enemy": -30 when a country is already allied to a rival or threat of the other
+- An alliance with a country that has a larger economy costs more diplomatic capacity. The economy factor has been increased from 2 to 4, and its cap from 3 to 6
+
+### AI
+- AI personality now matters more for how often the AI plans wars. Every 10% of aggressiveness now changes the chance to plan a war by 10%, instead of by 1%
+  - All personalities except for Isolationists now have some percent chance to declare war. Previously nearly 50% of AI nations never even considered declaring war.
+- AI great powers and regional powers now annex their vassals more aggressively and stop releasing new ones
+- AI gold importance now compares a country's treasury to its own tax base, not to a world average. A country in debt or with a small treasury values gold more
+  - Small countries now need a baseline amount of saved gold, so they no longer feel rich and waste their money before being able to consider buildings.
+
+#### Performance
+- Due to a variety of optimizations, Obsever games in 1837 are now running 25% faster than v0.3.0. Around 20 seconds faster per year.
+
+### Features
+
+#### Markets and Provisions
+- Market Stockpile Capacity now scales with Market Food Stockpile Capacity at 10% the size.
+- Stockpiles now add 1% of their stockpile to the market as available trade supply.
+- Supply from stockpiles now affects goods prices.
+- New good: Packaged Provisions, which lets prepared food be traded between markets.
+- Three buildings now handle provisions. They replace the windmill, fishmonger, butcher, game warden and produce market
+  - Provisions Market: turns food goods into provisions
+  - Provisions Export Market: turns food goods and packaging into packaged provisions
+  - Provisions Import Market: turns packaged provisions into provisions
+  - The three provisions buildings share one max level. Local food consumption, food RGOs and some advances give max levels
+  - All 3 provisions buildings can be converted into one another at no cost by hovering the building and selecting the target market type in the tooltip
+
+#### Buildings and Estates
+- Company buildings now share a max level with the domestic building they imitate so both compete for the same capacity.
+- Estates now reclaim buildings in locations when they are performing poorly or their employees could be better utilized. The estate that reclaims them will regain 50% of the current construction cost.
+  - While less than 3/4 of the local population is employed, builldings can be reclaimed if the workers would be more productive as subsistence farmers
+  - Estate Buildings may be reclaimed by their estate if the owning estate is at 2 or more levels of neglect and losing money.
+  - Estate Buildings owned by estates with no pops in the location can be reclaimed by other local estates
+  - If more than 3/4 of the population is employed, a building can be reclaimed if the pops employed are being less than 25% as productive as other pops of their pop type.
+  - Food production cannot be reclaimed if the province is short on food
+  - Special buildings, trade buildings, forts, unique buildings, government buildings, and other maintenance costing buildings cannot be reclaimed.
+
+### Quality of Life
+- The building tooltip has a lock button that keeps the production methods as the player set them
+- Production method slots with many methods wrap to a new row
+- The location population tooltip lists its population capacity modifiers in a compressed format with details on hover.

@@ -7,7 +7,8 @@ each good's percent of the input food, and the percent of the input food that be
 The script works out the amounts. It writes only the input amounts, the output line,
 debug_max_profit and a short note on the method's first line; everything else in the building
 files stays as written by hand. It also sets the provisions line of each army maintenance demand
-in army_demands.txt from the food_consumption_per_strength of the units that use it.
+in army_demands.txt from the food_consumption_per_strength of the units that use it, and the slot
+names of every building with a provisions method.
 
     python3 provisions_methods.py              report only, changes nothing
     python3 provisions_methods.py --import     add every method missing from the settings, with today's numbers
@@ -38,6 +39,8 @@ from tools.generators_from_game_data.generators.building_setup.building_setup im
     Problem, long_path, read_multipliers, read_number, read_settings_file)
 from tools.shared.fetch_logs import get_from_config  # noqa: E402
 from pdx_tree import get, load_folder  # noqa: E402
+sys.path.insert(0, str(SCRIPT_FOLDER.parent))
+from provisions_files import VALUE_FILES, copies_that_differ, read_game_values  # noqa: E402
 
 SETTINGS_FILE = SCRIPT_FOLDER / "provisions_methods_settings.txt"
 BACKUP_FOLDER = SCRIPT_FOLDER / "backups"
@@ -47,6 +50,10 @@ BACKUP_NAME = re.compile(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d(_\d+)?")
 METHOD_FOLDERS = ["in_game/common/building_types", "in_game/common/production_methods"]
 SCRIPT_VALUE_FOLDERS = ["main_menu/common/script_values", "in_game/common/script_values"]
 PROVISIONS = "provisions"
+# Provisions packed for trade. The good itself carries almost no food; food_per_unit in the settings
+# has the food that the Provisions Import Market makes from one unit.
+PACKAGED = "packaged_provisions"
+FOOD_OUTPUTS = (PROVISIONS, PACKAGED)
 # A recipe entry with no input good: food the method makes from nothing, such as milk
 MILK = "milk"
 GENERAL_SETTINGS = ("food_per_unit", "milk_food", "efficiency", "min_profit", "max_profit", "round_food_inputs", "round_percent_inputs", "fixed",
@@ -60,11 +67,13 @@ MAX_PROFIT_LINE = "debug_max_profit"
 NOTE = "# generated: tools/generators_from_game_data/generators/provisions_methods"
 # Amounts that differ by less than this share are the same. Input food and output food use it too.
 SAME = 0.001
+# {building: efficiency} from the settings, and None for the [general] one. read_settings fills it.
+BUILDING_EFFICIENCY = {}
 
 SETTINGS_HEADER = """\
 # PROVISIONS METHODS SETTINGS
 #
-# Every production method that makes provisions. The script works out each method's input amounts
+# Every production method that makes provisions or packaged provisions. The script works out each method's input amounts
 # from these settings.
 # Run after editing (py on Windows):
 #     python3 tools/generators_from_game_data/generators/provisions_methods/provisions_methods.py
@@ -93,7 +102,7 @@ SETTINGS_HEADER = """\
 #                     provisions slot: the building's own good with no inputs, at spare_labor_output from
 #                     [general]. It adds the method when it is missing.
 # One section per method, named like the method:
-#     food_out        Food the method makes per building level. 10 food is 1 provisions.
+#     food_out        Food the method makes per building level. 10 food is 1 provisions or 1 packaged provisions.
 #     recipe          Each good's percent of the input food. The total must be 100.
 #                     With fixed = inputs: each good's amount, like { "fish": 0.2 }. food_out then comes from the inputs and is not read.
 #                     "milk" needs no input good. A method with no recipe and no food_out makes nothing.
@@ -184,8 +193,8 @@ def read_game():
     methods = {}
 
     def add(name, block, owner):
-        if isinstance(block, list) and get(block, "produced") == PROVISIONS:
-            entry = methods.setdefault(name, {"block": block, "owners": []})
+        if isinstance(block, list) and get(block, "produced") in FOOD_OUTPUTS:
+            entry = methods.setdefault(name, {"block": block, "owners": [], "produced": get(block, "produced")})
             if owner:
                 entry["owners"].append(owner)
 
@@ -360,6 +369,10 @@ def read_settings(goods, building_names, methods, script_values):
         else:
             check_keys(name, section, METHOD_SETTINGS)
             method_sections[name] = section
+    # The description lines show each building's own efficiency
+    BUILDING_EFFICIENCY.clear()
+    BUILDING_EFFICIENCY.update({name: value or default_efficiency for name, value in building_efficiency.items()})
+    BUILDING_EFFICIENCY[None] = default_efficiency
 
     settings = {}
     for name, section in method_sections.items():
@@ -447,9 +460,18 @@ def differs(old, new):
     return abs(old - new) > SAME * max(abs(old), abs(new), 1e-9)
 
 
-def margin(inputs, output, prices):
+def output_food(method, food_per_unit, food_per_provisions):
+    """Food in one unit of what the method makes."""
+    if method["produced"] == PROVISIONS:
+        return food_per_provisions
+    if method["produced"] not in food_per_unit:
+        raise Problem(f'In [general], food_per_unit needs {method["produced"]}, because some methods make it.')
+    return food_per_unit[method["produced"]]
+
+
+def margin(inputs, output, prices, produced=PROVISIONS):
     """Share of the output's value left after paying for the inputs. None when the output is worth nothing."""
-    value_out = output * prices.get(PROVISIONS, 0)
+    value_out = output * prices.get(produced, 0)
     if value_out <= 0:
         return None
     return 1 - sum(prices.get(good, 0) * amount for good, amount in inputs.items()) / value_out
@@ -466,13 +488,14 @@ def same_profit(old, new):
 def check(name, method, setting, places, food_per_unit, food_per_provisions, prices, script_values):
     """Findings for one method: food match, pending changes, margin and its profit range."""
     inputs, output = method["inputs"], method["output"]
-    result = {"name": name, "inputs": inputs, "output": output, "changes": [], "mismatch": None,
+    food_per_provisions = output_food(method, food_per_unit, food_per_provisions)
+    result = {"name": name, "produced": method["produced"], "inputs": inputs, "output": output, "changes": [], "mismatch": None,
               "min_profit": None, "max_profit": profit_value(method["max_profit"], script_values),
               "setting": setting, "places": places, "owners": method["owners"], "efficiency": 1.0}
     food_out = output * food_per_provisions
     if setting is None:
         result["food_out"] = food_out
-        result["margin"] = margin(inputs, output, prices)
+        result["margin"] = margin(inputs, output, prices, method["produced"])
         return result
     efficiency = result["efficiency"] = setting["efficiency"]
     for key in ("min_profit", "max_profit"):
@@ -506,7 +529,7 @@ def check(name, method, setting, places, food_per_unit, food_per_provisions, pri
         result["changes"].append(("generator note", None, ""))
     result["amounts"], result["new_output"], result["milk"] = amounts, new_output, milk_types
     result["food_out"] = setting["food_out"]
-    result["margin"] = margin(amounts, new_output, prices)
+    result["margin"] = margin(amounts, new_output, prices, method["produced"])
     return result
 
 
@@ -680,7 +703,7 @@ def details(result):
 
 # ------------------------------------------------------------------ apply
 
-def apply(results, goods, food_per_unit, into=None, spare=(), army=()):
+def apply(results, goods, food_per_unit, into=None, spare=(), army=(), slot_text=None, description_texts=None):
     """Works out every file's new text first, so a problem stops the run before anything is written."""
     texts = {}
     for result in results:
@@ -723,9 +746,16 @@ def apply(results, goods, food_per_unit, into=None, spare=(), army=()):
         texts[path] = texts[path][:start] + army_block(texts[path][start:end], plan) + texts[path][end:]
     methods = [result["name"] for result in results] + [plan["name"] for plan in spare]
     names = methods + [plan["name"] for plan in army]
+    if slot_text is not None:
+        texts[SLOT_NAMES_FILE] = slot_text
+    for path, text in (description_texts or {}).items():
+        if path in texts:
+            raise Problem(f"{path.name} holds both descriptions and other generated lines. Nothing was written.")
+        texts[path] = text
     contents = {path: ("﻿" + text).encode("utf-8") for path, text in texts.items()}
     folder = write_with_backup(contents, "apply", names, into)
-    wrote = methods_text(len(methods)) + (f" and {len(army)} army demands" if army else "")
+    wrote = (methods_text(len(methods)) + (f" and {len(army)} army demands" if army else "") + (" and slot names" if slot_text else "")
+             + (" and descriptions" if description_texts else ""))
     print(method_name(f"wrote {wrote} in {files_text(len(texts))}") + quiet(f"   backup {folder.name}"))
 
 
@@ -742,14 +772,14 @@ def spare_block(plan, indent):
 # ------------------------------------------------------------------ spare labor
 
 def primary_good(block, goods):
-    """The good of the building's first method slot."""
+    """The good of the building's first method slot that makes a good other than provisions.
+    A slot that only names shared methods, such as the financing slot, has no good here, so the search goes on."""
     for key, _, value in block:
         if key in ("unique_production_methods", "possible_production_methods") and isinstance(value, list):
             for _, _, method in value:
                 good = get(method, "produced") if isinstance(method, list) else None
                 if good in goods and good != PROVISIONS:
                     return good
-            return None
     return None
 
 
@@ -809,6 +839,160 @@ def spare_labor(buildings, goods, prices, results):
     print()
     print(warning(f"{press('Apply', '--apply')} to write {methods_text(len(plans))}") if plans else method_name("all spare labor methods match"))
     return plans
+
+
+# ------------------------------------------------------------------ slot names
+
+SLOT_NAMES_FILE = MOD_FOLDER / "main_menu" / "localization" / "english" / "replace" / "MnT_pm_slots_l_english.yml"
+RGO_PREFIX = "RGO_building_"
+
+
+def slot_name(is_farm, names, provisions_methods):
+    """The name of one method slot, from the methods in it. None leaves the name as written by hand."""
+    if any(name == "mnt_no_credit_financing" or name.startswith("mnt_fin_") for name in names):
+        return "$mnt_credit_financing_slot$"
+    # Packaging methods make provisions too, so they are named first
+    if any(name.startswith("packaging_") for name in names):
+        return "Preservation"
+    if any(name in provisions_methods for name in names):
+        return "Provisions"
+    if is_farm:
+        return "Base Extraction" if any(name.endswith("_basic") for name in names) else "Advanced Production"
+    return None
+
+
+def slot_names(buildings, methods):
+    """Reports the slot names of every building with a provisions method. Returns the new text of the names file,
+    or None when every name matches."""
+    text = SLOT_NAMES_FILE.read_text(encoding="utf-8-sig")
+    lines = text.split("\n")
+    owners = sorted({owner for method in methods.values() for owner in method["owners"]})
+    changed = []
+    print()
+    print(title("slot names"))
+    for building in owners:
+        # A farm tier replaces the RGO building it lists as obsolete, so it names its slots the same way
+        is_farm = building.startswith(RGO_PREFIX) or any(
+            key == "obsolete" and str(value).startswith(RGO_PREFIX) for key, _, value in buildings[building][0])
+        slots = [[name for name, _, _ in value] for key, _, value in buildings[building][0]
+                 if key in ("unique_production_methods", "possible_production_methods") and isinstance(value, list)]
+        key_line = re.compile(r"^ " + re.escape(building) + r"_slot_(\d+):")
+        places = [index for index, line in enumerate(lines) if key_line.match(line)]
+        old = {int(key_line.match(lines[index]).group(1)): lines[index] for index in places}
+        new = dict(old)
+        for number, names in enumerate(slots):
+            name = slot_name(is_farm, names, methods)
+            if name:
+                new[number] = f' {building}_slot_{number}: "{name}"'
+        # A farm's slots are all named here, so a name past its last slot is left over from an older layout
+        if is_farm:
+            new = {number: line for number, line in new.items() if number < len(slots)}
+        shown = ", ".join(re.search(r'"(.*)"', new[number]).group(1) if number in new else "?" for number in range(len(slots)))
+        line = f"{pad(building_name(building), 28)} {shown}"
+        if new == old:
+            print(line)
+            continue
+        print(line + "  " + warning("changed" if old else "+ new names"))
+        changed.append(building)
+        block = [new[number] for number in sorted(new)]
+        start = places[0] if places else len(lines)
+        for index in reversed(places):
+            del lines[index]
+        if not places:
+            while start and not lines[start - 1].strip():
+                start -= 1
+        lines[start:start] = block
+    print()
+    print(warning(f"{press('Apply', '--apply')} to write the slot names of {len(changed)} buildings") if changed
+          else method_name("all slot names match"))
+    return "\n".join(lines) if changed else None
+
+
+# ------------------------------------------------------------------ descriptions
+
+# One line per food good, provisions method and building with a provisions method. Each item's description
+# ends with a reference to its line, so the number changes here and the description text stays as written.
+DESCRIPTIONS_FILE = MOD_FOLDER / "main_menu" / "localization" / "english" / "replace" / "MnT_provisions_descriptions_l_english.yml"
+LOC_FOLDER = Path("main_menu") / "localization" / "english"
+DESCRIPTIONS_HEADER = f"""\
+l_english:
+ {NOTE}
+ # Food Conversion Rate and Provisions Conversion Efficiency lines, and the descriptions that had none in the mod.
+ # Every run of --apply writes this whole file again.
+"""
+
+
+def loc_line(key):
+    """A loc line for key: indent, key, version, text, and what follows the text."""
+    return re.compile(r'^([ \t]*)(' + re.escape(key) + r')(:\d*[ \t]*)"(.*)"([ \t]*(?:#.*)?)$')
+
+
+def loc_texts(root):
+    """{key: [(path, text)]} for every _desc key in the english loc under root."""
+    found = {}
+    folder = root / LOC_FOLDER
+    for path in sorted(folder.rglob("*.yml")) if folder.is_dir() else []:
+        for match in re.finditer(r'(?m)^[ \t]*(\w+_desc):\d*[ \t]*"(.*)"[ \t]*(?:#.*)?$',
+                                 path.read_text(encoding="utf-8-sig", errors="replace")):
+            found.setdefault(match.group(1), []).append((path, match.group(2)))
+    return found
+
+
+def descriptions(methods, food_per_unit, settings):
+    """Reports the description lines. Returns {path: new text} for the loc files Apply writes."""
+    lines = {}
+    for good, food in food_per_unit.items():
+        if not is_milk_type(good):
+            lines[good] = ("mnt_food_rate_" + good, f"Food Conversion Rate: {number(food)}")
+    # A method with no recipe makes no food, so it has no rate
+    for name, setting in settings.items():
+        if name in methods and (setting["recipe"] or setting.get("recipe_fixed")):
+            lines[name] = ("mnt_food_rate_" + name, f"Food Conversion Rate: {percent(setting['efficiency'] * 100)}%")
+    owners = sorted({owner for name in lines if name in methods for owner in methods[name]["owners"]})
+    for building in owners:
+        efficiency = BUILDING_EFFICIENCY.get(building) or BUILDING_EFFICIENCY[None]
+        lines[building] = ("mnt_provisions_efficiency_" + building, f"Provisions Conversion Efficiency: {percent(efficiency * 100)}%")
+
+    in_mod, in_game = loc_texts(MOD_FOLDER), loc_texts(Path(get_from_config("Paths", "game_directory")))
+    # The generated file's own descriptions do not count as written in the mod
+    in_mod = {key: [(path, text) for path, text in found if path != DESCRIPTIONS_FILE] for key, found in in_mod.items()}
+    file_lines = [f' {key}: "{text}"' for key, text in lines.values()]
+    edits, made, copied = {}, 0, 0
+    for name, (key, _) in lines.items():
+        reference = f"${key}$"
+        found = in_mod.get(name + "_desc")
+        if found:
+            for path, text in found:
+                if reference in text:
+                    continue
+                if path not in edits:
+                    edits[path] = path.read_text(encoding="utf-8-sig").split("\n")
+                pattern = loc_line(name + "_desc")
+                for index, line in enumerate(edits[path]):
+                    match = pattern.match(line)
+                    if match and reference not in match.group(4):
+                        indent, key_text, version, text, rest = match.groups()
+                        edits[path][index] = f'{indent}{key_text}{version}"{text}\\n\\n{reference}"{rest}'
+            continue
+        # A description only in the game files is copied here with the line added. An item with none gets one.
+        game_text = (in_game.get(name + "_desc") or [(None, "")])[-1][1]
+        file_lines.append(f' {name}_desc: "{game_text}\\n\\n{reference}"' if game_text else f' {name}_desc: "{reference}"')
+        copied += bool(game_text)
+        made += not game_text
+
+    new_file = DESCRIPTIONS_HEADER + "\n".join(file_lines) + "\n"
+    old_file = DESCRIPTIONS_FILE.read_text(encoding="utf-8-sig") if DESCRIPTIONS_FILE.exists() else None
+    texts = {path: "\n".join(text) for path, text in edits.items()}
+    if new_file != old_file:
+        texts[DESCRIPTIONS_FILE] = new_file
+    print()
+    print(title("descriptions") + quiet(f"   {len(lines)} lines · {copied} copied from the game · {made} new"))
+    for path in sorted(edits):
+        print(warning(f"+ references in {shown_path(path)}"))
+    if new_file != old_file:
+        print(warning(("+ " if old_file is None else "changed ") + shown_path(DESCRIPTIONS_FILE)))
+    print(warning(f"{press('Apply', '--apply')} to write the descriptions") if texts else method_name("all descriptions match"))
+    return texts
 
 
 # ------------------------------------------------------------------ army demands
@@ -1068,7 +1252,7 @@ def derive_food_values(methods, food_per_provisions, known):
         food_inputs = [good for good in method["inputs"] if good in food]
         if len(food_inputs) == 1 and food_inputs[0] not in known and method["inputs"][food_inputs[0]] > 0:
             good = food_inputs[0]
-            value = round(method["output"] * food_per_provisions / method["inputs"][good], 2)
+            value = round(method["output"] * output_food(method, known, food_per_provisions) / method["inputs"][good], 2)
             values[good] = max(values.get(good, 0), value)
     return values
 
@@ -1097,7 +1281,7 @@ def import_methods(methods, food_per_provisions, food_per_unit, settings):
         lines = [f"# {owner} ({where})"] if owner != last_owner else []
         last_owner = owner
         lines += [f"[{name}]",
-                  f"food_out = {number(method['output'] * food_per_provisions)}",
+                  f"food_out = {number(method['output'] * output_food(method, food_per_unit, food_per_provisions))}",
                   "recipe = " + map_text(recipe)]
         if other:
             lines.append("other = " + map_text(other))
@@ -1141,6 +1325,15 @@ def merge_food_values(text, values):
 
 # ------------------------------------------------------------------ main
 
+def value_report():
+    """Says which values no longer follow the provisions price, food and subsistence food."""
+    if not all((MOD_FOLDER / path).is_file() for path in VALUE_FILES.values()):
+        return
+    for name, file, has, needs in copies_that_differ(MOD_FOLDER, read_game_values(MOD_FOLDER)):
+        print(warning(f"{name} is {has}, but the provisions values ask for {needs}.")
+              + quiet(f" {file}. Apply in the window, or generators.py provisions apply, writes it."))
+
+
 def main():
     parser = argparse.ArgumentParser(description="Keeps every provisions production method in line with provisions_methods_settings.txt.")
     action = parser.add_mutually_exclusive_group()
@@ -1180,9 +1373,12 @@ def main():
     to_change, results = report(prices, food_per_provisions, methods, food_per_unit, settings, script_values)
     spare = spare_labor(building_names, goods, prices, results)
     army = army_report(army_plans(army_food(), food_per_provisions))
-    if arguments.apply and (to_change or spare or army):
+    value_report()
+    slot_text = slot_names(building_names, methods)
+    description_texts = descriptions(methods, food_per_unit, settings)
+    if arguments.apply and (to_change or spare or army or slot_text or description_texts):
         print()
-        apply(to_change, goods, food_per_unit, arguments.into_backup, spare, army)
+        apply(to_change, goods, food_per_unit, arguments.into_backup, spare, army, slot_text, description_texts)
 
 
 if __name__ == "__main__":

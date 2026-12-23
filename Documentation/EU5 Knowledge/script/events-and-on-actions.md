@@ -2,7 +2,7 @@
 
 ## On_Action Scoping
 
-Keywords: on_action scopes, scope:target, root, hardcoded on_actions, events, delay
+Keywords: on_action scopes, scope:target, root, hardcoded on_actions, events, delay, building hooks, on_building_built, on_building_destroyed
 Related: [On_Action Events Can Be Dropped](#on_action-events-can-be-dropped), [Hooking Into On_Actions](#hooking-into-on_actions), [When Things Fire](#when-things-fire), [Parallelization vs Serial Execution](../performance.md#parallelization-vs-serial-execution), [Country Formation and Civil Wars](../systems/countries-and-diplomacy.md#country-formation-and-civil-wars)
 
 On_actions expose scopes relevant to their context. Vanilla hardcoded on_actions (`in_game/common/on_action/_hardcoded.txt`) have comments listing available scopes.
@@ -14,6 +14,12 @@ There is no location id trigger. Location identification must be set up manually
 Inside one on_action the `effect` block runs first, then nested on_actions, then the `events` list (tested 2026-10-05; see "Parallelization vs Serial Execution" in performance.md). Entries within one block run in order. A `delay = { days = N }` entry in the events list delays every event listed after it, so the events list is the place for anything that must wait; a delayed event only fires if its trigger passes both when queued and when due.
 
 Scripted effects must live in `common/scripted_effects`. A block defined in an on_action file is read as an on_action, every call to it logs `Unknown effect`, and the effect block containing the call is dropped. Proven on 2026-09-06 when the civil war hooks went dead for a whole run.
+
+The building hooks in `_hardcoded.txt` (`on_building_built`, `on_building_construction_ended`, `on_building_destroyed`, root = building) fire globally for every building, so a mod can list its own on_actions there. A building type's own `on_built` field is only needed for logic that belongs to that one type. Tested 2026-12-15 over 24 months: 12,470 built, 14,603 construction ended and 9,663 destroyed calls. `on_building_construction_started` is declared the same way but has no test yet.
+
+Script that changes buildings does not always fire these hooks. Tested 2026-12-16 in 1742, paused: `destroy_building` fires `on_building_destroyed` at once, inside the same effect. `change_building_level_in_location` (up or down by 1) and `construct_building` with `instant = yes` fire no hook in the same effect, and none had fired by a second effect call before any day passed. A mod that keeps building data from these hooks must also update it in its own effects that place or remove levels.
+
+A variable map keyed by a building loses that entry at once when `destroy_building` removes the building: the key count went from 1 to 0 in the same effect (tested 2026-12-16). A building rebuilt in its place is a new scope and is not in the map.
 
 ## On_Action Events Can Be Dropped
 
@@ -28,6 +34,7 @@ Keywords: on_action hook, merge, override on_action, hardcoded on_actions, mod c
 Related: [On_Action Scoping](#on_action-scoping), [On_Action Events Can Be Dropped](#on_action-events-can-be-dropped), [When Things Fire](#when-things-fire), [Parallelization vs Serial Execution](../performance.md#parallelization-vs-serial-execution), [Country Formation and Civil Wars](../systems/countries-and-diplomacy.md#country-formation-and-civil-wars), [Events](#events), [Limbo Characters and Garbage Collection](../systems/characters.md#limbo-characters-and-garbage-collection), [Which Override to Use](files-and-overrides.md#which-override-to-use)
 
 - The engine does not merge a mod's `effect` block into a hardcoded on_action such as `monthly_country_pulse`. Only the `on_actions` list and `random_events` merge with vanilla and other mods. So an `effect` block added straight to the hook clashes with vanilla's block and with other mods. Hook in through the list, and put the work in an on_action the mod defines: `monthly_country_pulse = { on_actions = { my_mod_pulse } }` and `my_mod_pulse = { trigger = { ... } effect = { ... } }`. The singular form `on_action = my_mod_pulse` fails too.
+- `REPLACE:` on an on_action does not empty its `on_actions` list, because that list merges (2026-12-18, 1.4.10). A test add-on that replaced `yearly_location_balanced_pulse_MnT` with an empty block changed nothing: the nested on_actions still ran. To switch work off in a test, replace the scripted effect or the nested on_action that does the work.
 - Copy the exact hook name: it is `weather_monthly_pulse`, not `monthly_weather_pulse`.
 - Engine on_actions fire from code, and they appear in vanilla script only where something hooks them. So their absence from vanilla files proves nothing. A token list that includes an on_action does not prove it is an engine hook either. Such lists can include on_actions that other mods in the playset define. For example, `on_game_start_after_lobby` comes from the Community Mod Framework (CMF), not from the engine. Check which file defines an on_action. When a system's whole startup hangs off one hook and the log floods with errors, a missing framework mod is a likely cause.
 - Within one on_action, the parts run serially in a fixed order: the `effect` block for every country, then nested on_actions per country (each child effect, then its events), then the `events` list in list order, with each event run for every country before the next one starts. Entries inside one block keep their order. A test on `monthly_country_pulse` (2026-10-05) logged a sequence number around each part and saw no interleaving and no change of order in 5 pulses. So an event in `events` runs after the `effect` of the same hook has finished. How these parts run across threads is on the performance page.

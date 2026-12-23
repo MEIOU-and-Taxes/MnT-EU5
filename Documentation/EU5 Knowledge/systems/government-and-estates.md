@@ -143,7 +143,13 @@ Related: [Estate spending (engine, 1.4.9)](#estate-spending-engine-149), [Estate
 
 - Wealth share (vanilla text, 1.4.9): the location's wealth goes to each estate by its pops times the estate's `tax_per_pop`. Peasant enfranchisement sets the part of the peasant estate's share that it keeps. The nobles get the rest. Enfranchisement does not touch political power.
   - Checked against the MnT save run5_1837 (2026-12-03): the save's `estate_possible_tax` split matches pops x `tax_per_pop` (clergy: median ratio 1.000, 90% of locations within 2%). Local estate power does not change the tax split.
-- Relative estate power (`local_relative_estate_power`): pops times the pop type's `power_per_pop`, times (1 + local estate power + global estate power), as a share of the total power of all non-crown estates in the location. (The user, 2026-12-03.)
+- Local estate power (`local_estate_power`, read from the exe 1.4.9, same code in 1.4.10, checked in a live 1.4.10 game, 2026-12-17): raw power x (1 + `base_<estate>_estate_power_modifier`) x (1 + local part + country part). Each product is cut to five decimals and cannot go below 0.
+  - Raw power is the sum over the estate's pops of pop size times the pop type's `power_per_pop`. The engine keeps it per location and estate, but no trigger reads it.
+  - The local part is `local_<estate>_estate_power`.
+  - The country part is the same in every location of the country: `global_<estate>_estate_power`, plus the terms for estate wealth, culture status, religious tolerance, unit commands and cabinet seats. Script cannot read this sum.
+- Relative estate power (`local_relative_estate_power`): the estate's local estate power divided by the sum of it over all estate types in the location.
+  - The engine caches the local and country parts and does not refresh them when a modifier changes. So `modifier:local_<estate>_estate_power` can differ from the value inside `local_estate_power`.
+- Do not calculate raw power back from `local_estate_power`. Tested in 1,509 locations: at game start the result was right to about 0.00001, apart from three locations with a stale cache. After 35 days it was wrong by up to 32% for the nobles and 232% for the peasants, because of the cache. Count raw power from `num_pop_type` or from the pops.
 - MnT splits its location wealth pool by relative estate power, then moves power between the nobles and the peasants and dhimmi by enfranchisement (`mnt_wealth_cache_apply_enfranchisement`).
 
 ## Unrest (exe trace, 1.4.9, 2026-11-28)
@@ -168,7 +174,7 @@ Related: [Estate spending (engine, 1.4.9)](#estate-spending-engine-149), [Estate
 
 `every_active_estate` is scopeless and iterates every estate in the game. `every_estate` is country-scoped. Inside `every_active_estate` the link `estate_type = { ... }` is invalid and the block silently does nothing; compare or save the estate through the country's `every_estate` instead, or key on the estate type scopes directly.
 
-`local_relative_estate_power(<estate_type>)` reads zero for every estate in a location on the tick it changes owner, and for a few hundred locations it reads zero all the time. The values across a location's estates do not sum to one. Anything that uses these as weights must scale them to add up to one itself and fall back to something else when they are all zero.
+`local_relative_estate_power(<estate_type>)` reads zero for every estate in a location on the tick it changes owner, and for a few hundred locations it reads zero all the time. When the total is above zero, the values across a location's estates sum to one, apart from rounding (read from the exe, 2026-12-17; an earlier note said they do not). Anything that uses these as weights must scale them to add up to one itself and fall back to something else when they are all zero.
 
 ## More Estate Facts
 
@@ -183,3 +189,12 @@ Related: [Estate spending (engine, 1.4.9)](#estate-spending-engine-149), [Estate
 - Estate privileges take an undocumented `ai_weight`, a script value that vanilla `dhimmi_estate.txt` uses *(user)*. A negative value stops the AI from granting the privilege, but it never makes the AI revoke one it already has. For revocation, use the AI-only modifier `revoke_privileges_importance_modifier`.
 - `every_estate` > `every_building_owned_by_estate` gives the buildings an estate owns. The engine tracks estate ownership itself, so a mod needs no map of its own for it.
 - Complacency is a 0 to 100 engine value (`add_complacency`, `set_complacency`). `complacency_percentage` reads it as a fraction: vanilla `decline_of_empire` starts at `complacency_percentage >= 0.75`.
+- Static modifier `relative_subject_power` (exe trace, 1.4.9, same code in 1.4.10, not checked in a live game): the engine scales the block by the sum over subjects of economical base × -`strength_vs_overlord` of the subject type, divided by the overlord's economical base, capped at 1. A type without `strength_vs_overlord` uses `NDiplomacy.SUBJECTS_STRENGTH_SCALE` (-2). At -1, subjects worth 100% of the overlord's base give the full modifier. A country with no subjects gets 0. An overlord with subjects and a base of 0 or less gets 1.
+
+## Government reform phase-in (tested 1.4.9, 2026-12-12)
+
+Keywords: government reform, years, country_modifier, phase-in, modifier strength
+Related: [Estates](#estates), [More Estate Facts](#more-estate-facts)
+
+- A reform's `country_modifier` does not apply in full at once. It grows over the reform's `years` value. With `years = 2`, `agricultural_cultivation` gave 10% of its values two days into a new game, 42% in another country one year in, and full values after two years.
+- Every line of the reform scales by the same share, so a test of a reform modifier must read it after `years` have passed, or compare it to another line of the same reform.

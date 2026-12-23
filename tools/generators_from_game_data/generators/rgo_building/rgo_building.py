@@ -9,8 +9,9 @@ MOD_ROOT = Path(__file__).resolve().parents[4]
 MAX_LEVELS_TEMPLATES = Path(__file__).resolve().parent / 'input_templates' / 'max_levels'
 MAX_LEVELS_OUTPUT = Path(__file__).resolve().parent / 'output' / 'max_levels'
 RGO_BUILDINGS_FILE = MOD_ROOT / 'in_game' / 'common' / 'building_types' / 'RGO_buildings.txt'
+COMPANY_VALUES_FILE = MOD_ROOT / 'in_game' / 'common' / 'script_values' / 'MnT_company_values.txt'
 MOD_GOODS_FOLDER = MOD_ROOT / 'in_game' / 'common' / 'goods'
-# Goods methods in output order. Each method gets one category base size modifier.
+# Goods methods in output order. Each method gets a category base size and size percent modifiers.
 METHODS = ['farming', 'mining', 'gathering', 'hunting', 'forestry']
 
 
@@ -25,9 +26,10 @@ def fill(template, **values):
 
 
 def rgo_goods():
-	"""Goods that have an RGO building, read from the max_levels lines in RGO_buildings.txt."""
-	content = RGO_BUILDINGS_FILE.read_text(encoding='utf-8-sig')
-	return sorted(set(re.findall(r'^\s*max_levels\s*=\s*rgo_(\w+)_max_level', content, re.MULTILINE)))
+	"""Goods that have an RGO building, read from the max_levels lines in RGO_buildings.txt and from the
+	values in MnT_company_values.txt that share an RGO max level with a company building."""
+	content = RGO_BUILDINGS_FILE.read_text(encoding='utf-8-sig') + COMPANY_VALUES_FILE.read_text(encoding='utf-8-sig')
+	return sorted(set(re.findall(r'^\s*(?:max_levels|value)\s*=\s*rgo_(\w+)_max_level', content, re.MULTILINE)))
 
 
 def goods_methods():
@@ -70,6 +72,8 @@ def generate_max_levels():
 		method_fill = dict(METHOD=method, METHOD_UPPER=method.upper(), METHOD_TITLE=method.title(), KEY=method)
 		types.append(fill(read_template('modifier_type.txt'), **method_fill))
 		icons.append(fill(read_template('modifier_icon.txt'), **method_fill))
+		types.append(fill(read_template('modifier_type_percent.txt'), **method_fill))
+		icons.append(fill(read_template('modifier_icon_percent.txt'), **method_fill))
 		modifier_loc.append(fill(read_template('modifier_loc_method.txt'), **method_fill))
 		row_loc.append(fill(read_template('level_rows_loc_method.txt'), **method_fill))
 
@@ -88,6 +92,8 @@ def generate_max_levels():
 			values.append(fill(template, **good_fill))
 			types.append(fill(read_template('modifier_type.txt'), **good_fill))
 			icons.append(fill(read_template('modifier_icon.txt'), **good_fill))
+			types.append(fill(read_template('modifier_type_percent.txt'), **good_fill))
+			icons.append(fill(read_template('modifier_icon_percent.txt'), **good_fill))
 			modifier_loc.append(fill(read_template('modifier_loc_good.txt'), **good_fill))
 			row_loc.append(fill(read_template('level_rows_loc_good.txt'), **good_fill))
 

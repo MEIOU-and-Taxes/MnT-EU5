@@ -29,7 +29,132 @@ mnt_stock_current_share_price = {
 	}
 }
 
+# Company scope. The gold that scope:mnt_stock_check_buyer holds in escrow for its open bid on this company.
+# A new bid gives that gold back before it takes its own, so the player's bid buttons count it as available.
+mnt_stock_check_buyer_escrow = {
+	value = 0
+	if = {
+		limit = {
+			has_variable_map = mnt_stock_bid_escrow_map
+			is_key_in_variable_map = { name = mnt_stock_bid_escrow_map target = scope:mnt_stock_check_buyer }
+			OR = {
+				NOT = { has_variable_map = mnt_stock_bid_is_burgher_map }
+				NOT = { is_key_in_variable_map = { name = mnt_stock_bid_is_burgher_map target = scope:mnt_stock_check_buyer } }
+				"variable_map(mnt_stock_bid_is_burgher_map|scope:mnt_stock_check_buyer)" = 0
+			}
+		}
+		value = "variable_map(mnt_stock_bid_escrow_map|scope:mnt_stock_check_buyer)"
+	}
+}
+
 # Cost to buy 1 share at best available price (Public Float with 2% fee, or Order Book Best Ask with 1% fee).
+# Company scope (optional scope:mnt_stock_check_buyer): lowest non-self resting Ask price (0 if none).
+mnt_stock_best_nonself_ask = {
+	value = 0
+	if = {
+		limit = {
+			has_variable = mnt_stock_best_ask
+			var:mnt_stock_best_ask > 0
+			has_variable_map = mnt_stock_ask_price_map
+			has_variable_list = mnt_stock_askers
+		}
+		if = {
+			limit = { NOT = { exists = scope:mnt_stock_check_buyer } }
+			value = var:mnt_stock_best_ask
+		}
+		else_if = {
+			limit = {
+				any_in_list = {
+					variable = mnt_stock_askers
+					country_exists = this
+					NOT = { this = scope:mnt_stock_check_buyer }
+					prev = {
+						is_key_in_variable_map = { name = mnt_stock_ask_price_map target = prev }
+						"variable_map(mnt_stock_ask_price_map|prev)" > 0
+					}
+				}
+			}
+			save_temporary_scope_as = mnt_sv_ask_co
+			value = 999999999
+			every_in_list = {
+				variable = mnt_stock_askers
+				limit = {
+					country_exists = this
+					NOT = { this = scope:mnt_stock_check_buyer }
+					scope:mnt_sv_ask_co = {
+						is_key_in_variable_map = { name = mnt_stock_ask_price_map target = prev }
+						"variable_map(mnt_stock_ask_price_map|prev)" > 0
+					}
+				}
+				save_temporary_scope_as = mnt_sv_asker
+				max = "scope:mnt_sv_ask_co.variable_map(mnt_stock_ask_price_map|scope:mnt_sv_asker)"
+			}
+		}
+	}
+}
+
+# Bidder scope, with scope:mnt_stock_ob_co as the company. The price of the bidder's resting bid.
+mnt_stock_resting_bid_price = {
+	save_temporary_scope_as = mnt_ob_price_bidder
+	value = "scope:mnt_stock_ob_co.variable_map(mnt_stock_bid_price_map|scope:mnt_ob_price_bidder)"
+}
+
+# Company scope, also saved as scope:mnt_stock_ob_co, with at least one resting bid. The highest bid price in the book.
+mnt_stock_highest_bid_price = {
+	value = 0
+	every_in_list = {
+		variable = mnt_stock_bidders
+		min = mnt_stock_resting_bid_price
+	}
+}
+
+# Company scope (optional scope:mnt_stock_check_seller): highest non-self resting Bid price (0 if none).
+mnt_stock_best_nonself_bid = {
+	value = 0
+	if = {
+		limit = {
+			has_variable = mnt_stock_best_bid
+			var:mnt_stock_best_bid > 0
+			has_variable_map = mnt_stock_bid_price_map
+			has_variable_list = mnt_stock_bidders
+		}
+		if = {
+			limit = { NOT = { exists = scope:mnt_stock_check_seller } }
+			value = var:mnt_stock_best_bid
+		}
+		else_if = {
+			limit = {
+				any_in_list = {
+					variable = mnt_stock_bidders
+					country_exists = this
+					NOT = { this = scope:mnt_stock_check_seller }
+					prev = {
+						is_key_in_variable_map = { name = mnt_stock_bid_price_map target = prev }
+						"variable_map(mnt_stock_bid_price_map|prev)" > 0
+					}
+				}
+			}
+			save_temporary_scope_as = mnt_sv_bid_co
+			every_in_list = {
+				variable = mnt_stock_bidders
+				limit = {
+					country_exists = this
+					NOT = { this = scope:mnt_stock_check_seller }
+					scope:mnt_sv_bid_co = {
+						is_key_in_variable_map = { name = mnt_stock_bid_price_map target = prev }
+						"variable_map(mnt_stock_bid_price_map|prev)" > 0
+					}
+				}
+				save_temporary_scope_as = mnt_sv_bidder
+				min = "scope:mnt_sv_bid_co.variable_map(mnt_stock_bid_price_map|scope:mnt_sv_bidder)"
+			}
+		}
+	}
+}
+
+# Cost to buy 1 share at best available price (Public Float with 2% fee, or Order Book Best Non-Self Ask with 1% fee).
+# When scope:mnt_stock_check_buyer is provided, excludes self-asks (finding the lowest higher non-self ask if buyer
+# is sole lowest asker) and forces the order book on self-buybacks (matching mnt_stock_buy_1 execution).
 mnt_stock_buy_1_cost = {
 	value = mnt_stock_current_share_price
 	multiply = {
@@ -38,20 +163,30 @@ mnt_stock_buy_1_cost = {
 	}
 	if = {
 		limit = {
-			has_variable = mnt_stock_best_ask
-			var:mnt_stock_best_ask > 0
-			OR = {
-				NOT = { has_variable = mnt_stock_public_float }
-				var:mnt_stock_public_float < 1
-				var:mnt_stock_best_ask < { value = mnt_stock_current_share_price multiply = 1.009 }
+			mnt_stock_best_nonself_ask > 0
+			trigger_if = {
+				limit = { exists = scope:mnt_stock_check_buyer }
+				OR = {
+					this = scope:mnt_stock_check_buyer
+					NOT = { has_variable = mnt_stock_public_float }
+					var:mnt_stock_public_float < 1
+					mnt_stock_best_nonself_ask < { value = mnt_stock_current_share_price multiply = 1.009 }
+				}
+			}
+			trigger_else = {
+				OR = {
+					NOT = { has_variable = mnt_stock_public_float }
+					var:mnt_stock_public_float < 1
+					mnt_stock_best_nonself_ask < { value = mnt_stock_current_share_price multiply = 1.009 }
+				}
 			}
 		}
-		value = var:mnt_stock_best_ask
+		value = mnt_stock_best_nonself_ask
 		multiply = 1.01
 	}
 }
 
-# Cost to buy 5 shares at best available price (Public Float or Order Book Best Ask).
+# Cost to buy 5 shares at best available price (Public Float or Order Book Best Non-Self Ask).
 mnt_stock_buy_5_cost = {
 	value = mnt_stock_current_share_price
 	multiply = {
@@ -60,21 +195,55 @@ mnt_stock_buy_5_cost = {
 	}
 	if = {
 		limit = {
-			has_variable = mnt_stock_best_ask
-			var:mnt_stock_best_ask > 0
-			OR = {
-				NOT = { has_variable = mnt_stock_public_float }
-				var:mnt_stock_public_float < 5
-				var:mnt_stock_best_ask < { value = mnt_stock_current_share_price multiply = 1.009 }
+			mnt_stock_best_nonself_ask > 0
+			trigger_if = {
+				limit = { exists = scope:mnt_stock_check_buyer }
+				OR = {
+					this = scope:mnt_stock_check_buyer
+					NOT = { has_variable = mnt_stock_public_float }
+					var:mnt_stock_public_float < 5
+					mnt_stock_best_nonself_ask < { value = mnt_stock_current_share_price multiply = 1.009 }
+				}
+			}
+			trigger_else = {
+				OR = {
+					NOT = { has_variable = mnt_stock_public_float }
+					var:mnt_stock_public_float < 5
+					mnt_stock_best_nonself_ask < { value = mnt_stock_current_share_price multiply = 1.009 }
+				}
 			}
 		}
-		value = var:mnt_stock_best_ask
+		value = mnt_stock_best_nonself_ask
 		multiply = 1.01
 	}
 	multiply = 5
 }
 
-# Proceeds from selling 1 share at best available value (Order Book Best Bid with 1% fee if higher than Public Float's 98%).
+# GUI wrappers evaluating Buy 1 / Buy 5 cost with buyer context (scope:company = target company, scope:mnt_stock_check_buyer or root = buyer).
+mnt_stock_buy_1_cost_gui = {
+	if = {
+		limit = {
+			NOT = { exists = scope:mnt_stock_check_buyer }
+			exists = this
+		}
+		save_temporary_scope_as = mnt_stock_check_buyer
+	}
+	scope:company = { value = mnt_stock_buy_1_cost }
+}
+
+mnt_stock_buy_5_cost_gui = {
+	if = {
+		limit = {
+			NOT = { exists = scope:mnt_stock_check_buyer }
+			exists = this
+		}
+		save_temporary_scope_as = mnt_stock_check_buyer
+	}
+	scope:company = { value = mnt_stock_buy_5_cost }
+}
+
+# Proceeds from selling 1 share at best available value (Order Book Best Non-Self Bid with 1% fee if higher than Public Float's 98%).
+# When scope:mnt_stock_check_seller is provided, excludes self-bids from the order book estimate.
 mnt_stock_sell_1_proceeds = {
 	value = mnt_stock_current_share_price
 	multiply = {
@@ -83,11 +252,10 @@ mnt_stock_sell_1_proceeds = {
 	}
 	if = {
 		limit = {
-			has_variable = mnt_stock_best_bid
-			var:mnt_stock_best_bid > 0
-			var:mnt_stock_best_bid > { value = mnt_stock_current_share_price multiply = 0.99 }
+			mnt_stock_best_nonself_bid > 0
+			mnt_stock_best_nonself_bid > { value = mnt_stock_current_share_price multiply = 0.99 }
 		}
-		value = var:mnt_stock_best_bid
+		value = mnt_stock_best_nonself_bid
 		multiply = 0.99
 	}
 }
@@ -96,6 +264,29 @@ mnt_stock_sell_1_proceeds = {
 mnt_stock_sell_5_proceeds = {
 	value = mnt_stock_sell_1_proceeds
 	multiply = 5
+}
+
+# GUI wrappers evaluating Sell 1 / Sell 5 proceeds with seller context (scope:company = target company, scope:mnt_stock_check_seller or root = seller).
+mnt_stock_sell_1_proceeds_gui = {
+	if = {
+		limit = {
+			NOT = { exists = scope:mnt_stock_check_seller }
+			exists = this
+		}
+		save_temporary_scope_as = mnt_stock_check_seller
+	}
+	scope:company = { value = mnt_stock_sell_1_proceeds }
+}
+
+mnt_stock_sell_5_proceeds_gui = {
+	if = {
+		limit = {
+			NOT = { exists = scope:mnt_stock_check_seller }
+			exists = this
+		}
+		save_temporary_scope_as = mnt_stock_check_seller
+	}
+	scope:company = { value = mnt_stock_sell_5_proceeds }
 }
 
 # Proceeds raised for the company treasury when issuing 10 new shares (net of 5% underwriting fee).
@@ -893,6 +1084,492 @@ mnt_stock_commoner_total_pct = {
 		divide = var:mnt_stock_total_shares
 		multiply = 100
 	}
+}
+
+# AI share buying. The buy actions in generic_actions/MnT_stock_ai_investing.txt read these values.
+# Country scope: the investor.
+
+# A bank or company keeps 180 gold and bids at most 12% above the share price.
+mnt_stock_ai_bbc_max_price = {
+	value = gold
+	subtract = 180
+	divide = 1.12
+}
+
+# The estates bid only out of the buy budget the monthly investing pass set this month.
+mnt_stock_ai_burgher_max_price = {
+	value = 0
+	if = {
+		limit = { has_variable = mnt_stock_burgher_buy_budget }
+		value = var:mnt_stock_burgher_buy_budget
+		divide = 1.12
+	}
+}
+
+mnt_stock_ai_noble_max_price = {
+	value = 0
+	if = {
+		limit = { has_variable = mnt_stock_noble_buy_budget }
+		value = var:mnt_stock_noble_buy_budget
+		divide = 1.12
+	}
+}
+
+mnt_stock_ai_commoner_max_price = {
+	value = 0
+	if = {
+		limit = { has_variable = mnt_stock_commoner_buy_budget }
+		value = var:mnt_stock_commoner_buy_budget
+		divide = 1.12
+	}
+}
+
+# Company scope from here on, with scope:actor as the investor.
+
+# Investors favor companies whose sovereign likes them, that sit on their continent, or that share
+# their culture or religion. The sovereign is the overlord of a subject company, else the company itself.
+mnt_stock_ai_buy_affinity_factor = {
+	value = 1
+	if = {
+		limit = { is_subject_of = scope:actor }
+		multiply = 1.25
+	}
+	else_if = {
+		limit = {
+			OR = {
+				AND = {
+					is_subject = yes
+					exists = overlord
+					overlord = { opinion = { target = scope:actor value >= 50 } }
+				}
+				AND = {
+					is_subject = no
+					opinion = { target = scope:actor value >= 50 }
+				}
+			}
+		}
+		multiply = 1.25
+	}
+	else_if = {
+		limit = {
+			OR = {
+				AND = {
+					is_subject = yes
+					exists = overlord
+					overlord = { opinion = { target = scope:actor value < 0 } }
+				}
+				AND = {
+					is_subject = no
+					opinion = { target = scope:actor value < 0 }
+				}
+			}
+		}
+		multiply = 0.75
+	}
+	if = {
+		limit = {
+			exists = capital
+			scope:actor = { exists = capital }
+			capital.continent = scope:actor.capital.continent
+		}
+		multiply = 1.2
+	}
+	if = {
+		limit = {
+			OR = {
+				AND = {
+					is_subject = yes
+					exists = overlord
+					overlord = { culture = scope:actor.culture }
+				}
+				AND = {
+					is_subject = no
+					culture = scope:actor.culture
+				}
+			}
+		}
+		multiply = 1.2
+	}
+	if = {
+		limit = {
+			OR = {
+				AND = {
+					is_subject = yes
+					exists = overlord
+					overlord = { religion = scope:actor.religion }
+				}
+				AND = {
+					is_subject = no
+					religion = scope:actor.religion
+				}
+			}
+		}
+		multiply = 1.15
+	}
+}
+
+# The weights below keep the old monthly pick's terms in their old order, then add diversification:
+# a stake of 10% or more makes a further buy less likely.
+mnt_stock_ai_bbc_buy_weight = {
+	value = 10
+	# The takeover target outweighs everything else.
+	if = {
+		limit = { scope:actor = { has_variable = mnt_ai_takeover_target var:mnt_ai_takeover_target ?= prev } }
+		add = 120
+	}
+	else_if = {
+		limit = {
+			has_variable_map = mnt_stock_shares_map
+			is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:actor }
+			"variable_map(mnt_stock_shares_map|scope:actor)" >= { value = var:mnt_stock_total_shares multiply = 0.25 }
+		}
+		multiply = 0.15
+		if = {
+			limit = {
+				scope:actor = {
+					OR = {
+						mnt_pers_is_risk_averse = yes
+						mnt_pers_is_patron = yes
+					}
+				}
+			}
+			multiply = 0.05
+		}
+	}
+	else_if = {
+		limit = {
+			has_variable_map = mnt_stock_shares_map
+			is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:actor }
+			"variable_map(mnt_stock_shares_map|scope:actor)" >= { value = var:mnt_stock_total_shares multiply = 0.10 }
+		}
+		multiply = 0.6
+	}
+	if = {
+		limit = {
+			exists = capital.market
+			scope:actor = { exists = capital.market }
+			capital.market = scope:actor.capital.market
+		}
+		add = 20
+		if = {
+			limit = { scope:actor = { mnt_pers_is_patron = yes } }
+			add = 15
+		}
+	}
+	if = {
+		limit = { has_variable = mnt_bbc_wbase }
+		add = var:mnt_bbc_wbase
+	}
+	if = {
+		limit = {
+			has_variable = mnt_bbc_f_dip
+			var:mnt_bbc_f_dip = 1
+			scope:actor = { mnt_pers_is_speculator = yes }
+		}
+		add = 22
+	}
+	if = {
+		limit = {
+			has_variable = mnt_bbc_f_mom
+			var:mnt_bbc_f_mom = 1
+			scope:actor = {
+				OR = {
+					mnt_pers_is_predator = yes
+					mnt_pers_is_syndicate = yes
+				}
+			}
+		}
+		add = 16
+	}
+	if = {
+		limit = {
+			has_variable = mnt_bbc_f_yld12
+			var:mnt_bbc_f_yld12 = 1
+			scope:actor = {
+				OR = {
+					mnt_pers_is_vault = yes
+					mnt_pers_is_patron = yes
+				}
+			}
+		}
+		add = 16
+	}
+	if = {
+		limit = {
+			has_variable = mnt_bbc_f_bub
+			var:mnt_bbc_f_bub = 1
+			scope:actor = {
+				mnt_pers_is_risk_averse = yes
+			}
+		}
+		multiply = 0.25
+	}
+	if = {
+		limit = {
+			has_variable = mnt_stock_fund_weak
+			NOT = { scope:actor = { has_variable = mnt_ai_takeover_target var:mnt_ai_takeover_target ?= prev } }
+		}
+		multiply = 0.5
+	}
+	multiply = mnt_stock_ai_buy_affinity_factor
+	min = 0
+}
+
+mnt_stock_ai_burgher_buy_weight = {
+	value = 10
+	if = {
+		limit = {
+			exists = capital.market
+			scope:actor = { exists = capital.market }
+			capital.market = scope:actor.capital.market
+		}
+		add = 28
+	}
+	if = {
+		limit = { has_variable = mnt_sw_b_wbase }
+		add = var:mnt_sw_b_wbase
+	}
+	if = {
+		limit = { has_variable = mnt_sw_b_wfac }
+		multiply = var:mnt_sw_b_wfac
+	}
+	if = {
+		limit = {
+			has_variable_map = mnt_stock_burgher_shares_map
+			is_key_in_variable_map = { name = mnt_stock_burgher_shares_map target = scope:actor }
+			"variable_map(mnt_stock_burgher_shares_map|scope:actor)" >= { value = var:mnt_stock_total_shares multiply = 0.10 }
+		}
+		multiply = 0.6
+	}
+	multiply = mnt_stock_ai_buy_affinity_factor
+	min = 0
+}
+
+mnt_stock_ai_noble_buy_weight = {
+	value = 10
+	if = {
+		limit = {
+			exists = capital.market
+			scope:actor = { exists = capital.market }
+			capital.market = scope:actor.capital.market
+		}
+		add = 24
+	}
+	if = {
+		limit = { has_variable = mnt_est_n_wbase }
+		add = var:mnt_est_n_wbase
+	}
+	if = {
+		limit = { has_variable = mnt_est_n_wfac }
+		multiply = var:mnt_est_n_wfac
+	}
+	if = {
+		limit = {
+			has_variable_map = mnt_stock_noble_shares_map
+			is_key_in_variable_map = { name = mnt_stock_noble_shares_map target = scope:actor }
+			"variable_map(mnt_stock_noble_shares_map|scope:actor)" >= { value = var:mnt_stock_total_shares multiply = 0.10 }
+		}
+		multiply = 0.6
+	}
+	multiply = mnt_stock_ai_buy_affinity_factor
+	min = 0
+}
+
+mnt_stock_ai_commoner_buy_weight = {
+	value = 10
+	if = {
+		limit = {
+			exists = capital.market
+			scope:actor = { exists = capital.market }
+			capital.market = scope:actor.capital.market
+		}
+		add = 24
+	}
+	if = {
+		limit = { has_variable = mnt_est_c_wbase }
+		add = var:mnt_est_c_wbase
+	}
+	if = {
+		limit = { has_variable = mnt_est_c_wfac }
+		multiply = var:mnt_est_c_wfac
+	}
+	if = {
+		limit = {
+			has_variable_map = mnt_stock_commoner_shares_map
+			is_key_in_variable_map = { name = mnt_stock_commoner_shares_map target = scope:actor }
+			"variable_map(mnt_stock_commoner_shares_map|scope:actor)" >= { value = var:mnt_stock_total_shares multiply = 0.10 }
+		}
+		multiply = 0.6
+	}
+	multiply = mnt_stock_ai_buy_affinity_factor
+	min = 0
+}
+
+# The market review ranks companies only by facts that change slowly. Company scope, with scope:actor
+# as the investor. Banks and companies use the company weights, every other country its burghers' weights.
+mnt_stock_ai_review_weight = {
+	value = 10
+	if = {
+		limit = {
+			exists = capital.market
+			scope:actor = { exists = capital.market }
+			capital.market = scope:actor.capital.market
+		}
+		if = {
+			limit = { scope:actor = { country_type = building } }
+			add = 20
+		}
+		else = {
+			add = 28
+		}
+	}
+	if = {
+		limit = {
+			scope:actor = { country_type = building }
+			has_variable = mnt_bbc_wbase
+		}
+		add = var:mnt_bbc_wbase
+	}
+	else_if = {
+		limit = {
+			NOT = { scope:actor = { country_type = building } }
+			has_variable = mnt_sw_b_wbase
+		}
+		add = var:mnt_sw_b_wbase
+	}
+	multiply = mnt_stock_ai_buy_affinity_factor
+	min = 0
+}
+
+# Country scope, with scope:target_company as a candidate. The interest the investor rolled for this
+# company at its last review, or 1 for a company that is not on its watchlist.
+mnt_stock_ai_watch_interest = {
+	value = 1
+	if = {
+		limit = {
+			has_variable_map = mnt_stock_watch_interest
+			is_key_in_variable_map = { name = mnt_stock_watch_interest target = scope:target_company }
+		}
+		value = "variable_map(mnt_stock_watch_interest|scope:target_company)"
+	}
+}
+
+# Company scope. Buyers favor a company with shares on offer, so their bids can fill.
+mnt_stock_ai_supply_bonus = {
+	value = 0
+	if = {
+		limit = {
+			OR = {
+				AND = {
+					has_variable = mnt_stock_public_float
+					var:mnt_stock_public_float >= 1
+				}
+				AND = {
+					has_variable = mnt_stock_best_ask
+					var:mnt_stock_best_ask > 0
+				}
+			}
+		}
+		add = 15
+	}
+}
+
+# Company scope. A resting bid priced below 76% of the share price is too far from the market, so its bidder takes it down.
+mnt_stock_bid_floor_price = {
+	value = var:mnt_stock_share_price
+	multiply = 0.76
+}
+
+# Company scope. A resting bid priced below this cut is buried in the book, so its bidder withdraws it on a 15% roll each month.
+# The cut is 94% of the share price, or 92% of the best bid when that is lower.
+mnt_stock_bid_fade_price = {
+	value = var:mnt_stock_share_price
+	multiply = 0.94
+	if = {
+		limit = { has_variable = mnt_stock_best_bid var:mnt_stock_best_bid > 0 }
+		max = { value = var:mnt_stock_best_bid multiply = 0.92 }
+	}
+}
+
+# Company scope, with scope:actor as the bidder. A number from 0 to 672 for this bidder and company, new every month.
+# Worker threads read it, so it holds no random call: the monthly valuation phase draws the random part for everybody.
+mnt_stock_bid_fade_roll = {
+	value = 0
+	if = {
+		limit = { has_variable = mnt_stock_day }
+		add = { value = var:mnt_stock_day multiply = 28 }
+	}
+	if = {
+		limit = { scope:actor = { has_variable = mnt_stock_investor_day } }
+		add = scope:actor.var:mnt_stock_investor_day
+	}
+	if = {
+		limit = { has_global_variable = mnt_stock_fade_roll_factor }
+		multiply = global_var:mnt_stock_fade_roll_factor
+		add = global_var:mnt_stock_fade_roll_offset
+	}
+	modulo = 673
+}
+
+# Company scope, with scope:actor as an investor with a sell mode. The investor sells its highest-ranked company.
+# A forced sale ranks by share price. A rebalance ranks by sell priority, plus 8 for a company at war with the investor.
+# The AI takes a target only when its score is above 0, so a rebalance rank starts at 1000.
+mnt_stock_burgher_sell_rank = {
+	if = {
+		limit = { scope:actor.var:mnt_stock_burgher_sell_mode >= 3 }
+		value = 1000
+		if = { limit = { has_variable = mnt_sw_b_sell_prio } add = var:mnt_sw_b_sell_prio }
+		if = {
+			limit = {
+				scope:actor = { at_war = yes }
+				mnt_stock_company_is_at_war_with_actor = yes
+			}
+			add = 8
+		}
+	}
+	else = { value = mnt_stock_current_share_price }
+}
+
+mnt_stock_noble_sell_rank = {
+	if = {
+		limit = { scope:actor.var:mnt_stock_noble_sell_mode = 3 }
+		value = 1000
+		if = { limit = { has_variable = mnt_stock_n_sell_prio } add = var:mnt_stock_n_sell_prio }
+		if = {
+			limit = {
+				scope:actor = { at_war = yes }
+				mnt_stock_company_is_at_war_with_actor = yes
+			}
+			add = 8
+		}
+	}
+	else = { value = mnt_stock_current_share_price }
+}
+
+mnt_stock_commoner_sell_rank = {
+	if = {
+		limit = { scope:actor.var:mnt_stock_commoner_sell_mode = 3 }
+		value = 1000
+		if = { limit = { has_variable = mnt_stock_sell_prio } add = var:mnt_stock_sell_prio }
+		if = {
+			limit = {
+				scope:actor = { at_war = yes }
+				mnt_stock_company_is_at_war_with_actor = yes
+			}
+			add = 8
+		}
+	}
+	else = { value = mnt_stock_current_share_price }
+}
+
+# A bank trading sale (mode 2) ranks by sentiment, so the most overheated company goes first.
+mnt_stock_bbc_sell_rank = {
+	if = {
+		limit = { scope:actor.var:mnt_stock_bbc_sell_mode = 2 }
+		value = 0.01
+		if = { limit = { has_variable = mnt_stock_sentiment } add = var:mnt_stock_sentiment }
+	}
+	else = { value = mnt_stock_current_share_price }
 }
 
 # Country scope: Tax-base scaled cost to sponsor an independent International Trading Company.

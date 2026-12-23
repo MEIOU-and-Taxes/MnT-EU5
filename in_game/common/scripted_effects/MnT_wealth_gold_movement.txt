@@ -3,6 +3,53 @@
 
 mnt_wealth_change_location_wealth = {
 	# Call: mnt_wealth_change_location_wealth = { AMOUNT = <signed gold> }
+	# The settle below writes many locals, and a caller can pass one of them as AMOUNT. So the amount is read first.
+	set_local_variable = { name = mnt_wealth_location_wealth_change_requested value = $AMOUNT$ }
+	# A company debit can leave the estate split owed. The split below divides by each estate's share of the pool,
+	# so the owed split is settled first.
+	mnt_wealth_settle_owed_estate_split = yes
+	mnt_wealth_split_location_wealth_change = { AMOUNT = local_var:mnt_wealth_location_wealth_change_requested }
+}
+
+mnt_wealth_take_location_wealth_split_later = {
+	# Call: mnt_wealth_take_location_wealth_split_later = { AMOUNT = <positive gold> }
+	# A foreign company takes its profit share out of each host location every quarter, about 1,960 times a month.
+	# One split over the estates costs about 19 us, so the company takes the gold from the pool at once and only
+	# the split waits. The pool, the caps and the map mode see the loss on the same day.
+	# Measured over 24 months from 1737: about 6 debits share one split, and this file's main thread time fell
+	# from 58.3 to 34.3 ms a month.
+	# The split stays stale: mnt_wealth_estate_wealth still holds the amounts from before the debit.
+	# mnt_wealth_settle_owed_estate_split settles it before any statement reads the map directly, and
+	# mnt_wealth_get_estate_wealth corrects every other read.
+	change_variable = { name = mnt_wealth_pool subtract = $AMOUNT$ }
+	# The owed amount is the gold taken from the pool that the estates have not yet paid.
+	# change_variable does nothing on an unset variable, so the first debit sets it.
+	if = {
+		limit = { has_variable = mnt_wealth_estate_split_owed }
+		change_variable = { name = mnt_wealth_estate_split_owed add = $AMOUNT$ }
+	}
+	else = {
+		set_variable = { name = mnt_wealth_estate_split_owed value = $AMOUNT$ }
+	}
+}
+
+mnt_wealth_settle_owed_estate_split = {
+	# The estates pay the owed company debits here. Proportional debits compose, so one split of the sum gives
+	# each estate the same wealth as one split per debit. The pool gets the owed gold back first, because the split
+	# takes it out again by each estate's share.
+	# The wealth update and both gold change hooks run this before they read the map, so no direct read sees a stale split.
+	if = {
+		limit = { has_variable = mnt_wealth_estate_split_owed }
+		set_local_variable = { name = mnt_wealth_owed_split_change value = { value = var:mnt_wealth_estate_split_owed multiply = -1 } }
+		change_variable = { name = mnt_wealth_pool add = var:mnt_wealth_estate_split_owed }
+		remove_variable = mnt_wealth_estate_split_owed
+		mnt_wealth_split_location_wealth_change = { AMOUNT = local_var:mnt_wealth_owed_split_change }
+	}
+}
+
+mnt_wealth_split_location_wealth_change = {
+	# Call: mnt_wealth_split_location_wealth_change = { AMOUNT = <signed gold> }
+	# Only mnt_wealth_change_location_wealth and mnt_wealth_settle_owed_estate_split call it, after the owed split is settled.
 	set_local_variable = { name = mnt_wealth_location_wealth_change value = $AMOUNT$ }
 
 	if = {
@@ -38,6 +85,9 @@ mnt_wealth_change_location_wealth = {
 								local_var:mnt_wealth_chg_has_wealth_map = 1
 								is_key_in_variable_map = { name = mnt_wealth_estate_wealth target = scope:mnt_wealth_change_key }
 							}
+							# mnt_wealth_change_location_wealth or mnt_wealth_settle_owed_estate_split settled the owed estate split before this point, so the stored estate wealth is current.
+							# That is the only reason this statement can read the map directly. Every other reader uses
+							# mnt_wealth_get_estate_wealth or mnt_wealth_get_scope_estate_wealth.
 							set_local_variable = {
 								name = mnt_wealth_change_estate_wealth_before
 								value = "variable_map(mnt_wealth_estate_wealth|scope:mnt_wealth_change_key)"
@@ -205,7 +255,14 @@ mnt_wealth_change_estate_wealth_direct = {
 
 mnt_wealth_change_estate_wealth = {
 	# Call: mnt_wealth_change_estate_wealth = { ESTATE = <estate_type> AMOUNT = <signed gold> }
-	set_local_variable = { name = mnt_wealth_estate_key value = $ESTATE$ }
+	# The settle below writes mnt_wealth_estate_key and other locals that a caller can pass in. So both
+	# parameters are read first, and the key is set again after the settle.
+	set_local_variable = { name = mnt_wealth_estate_change_requested_key value = $ESTATE$ }
+	set_local_variable = { name = mnt_wealth_estate_change_requested value = $AMOUNT$ }
+	# A company debit can leave the estate split owed. The change below reads and writes one estate's stored wealth,
+	# so the owed split is settled first.
+	mnt_wealth_settle_owed_estate_split = yes
+	set_local_variable = { name = mnt_wealth_estate_key value = local_var:mnt_wealth_estate_change_requested_key }
 
 	# Never create orphaned keys for estates with no pops here; spread the change over present estates instead.
 	if = {
@@ -215,12 +272,12 @@ mnt_wealth_change_estate_wealth = {
 			var:mnt_wealth_local_raw_power_total > 0
 			NOT = { is_key_in_variable_map = { name = mnt_estate_raw_power target = local_var:mnt_wealth_estate_key } }
 		}
-		mnt_wealth_change_location_wealth = { AMOUNT = $AMOUNT$ }
+		mnt_wealth_change_location_wealth = { AMOUNT = local_var:mnt_wealth_estate_change_requested }
 	}
 	else = {
 		mnt_wealth_change_estate_wealth_direct = {
-			ESTATE = $ESTATE$
-			AMOUNT = $AMOUNT$
+			ESTATE = local_var:mnt_wealth_estate_change_requested_key
+			AMOUNT = local_var:mnt_wealth_estate_change_requested
 		}
 	}
 }
@@ -230,6 +287,8 @@ mnt_wealth_repay_estate_debt_from_wealth = {
 	# estate wealth into invested wealth until the debt is gone or the wealth runs out. The survey and
 	# mnt_wealth_change_estate_wealth call it so wealth does not wait next to debt.
 	# Reads local_var:mnt_wealth_estate_key.
+	# Callers: mnt_wealth_split_location_wealth_change and mnt_wealth_change_estate_wealth_direct run after the
+	# gold change hooks settle the owed split; mnt_wealth_survey_redistribute_to_estate runs after mnt_wealth_update_location.
 	if = {
 		limit = {
 			has_variable_map = mnt_wealth_invested_wealth
@@ -237,9 +296,15 @@ mnt_wealth_repay_estate_debt_from_wealth = {
 			"variable_map(mnt_wealth_invested_wealth|local_var:mnt_wealth_estate_key)" < 0
 			has_variable_map = mnt_wealth_estate_wealth
 			is_key_in_variable_map = { name = mnt_wealth_estate_wealth target = local_var:mnt_wealth_estate_key }
+			# Every caller (see above) settled the owed estate split before this point, so the stored estate wealth is current.
+			# That is the only reason this statement can read the map directly. Every other reader uses
+			# mnt_wealth_get_estate_wealth or mnt_wealth_get_scope_estate_wealth.
 			"variable_map(mnt_wealth_estate_wealth|local_var:mnt_wealth_estate_key)" > 0
 		}
 		set_local_variable = { name = mnt_wealth_debt_repay_invested value = "variable_map(mnt_wealth_invested_wealth|local_var:mnt_wealth_estate_key)" }
+		# Every caller (see above) settled the owed estate split before this point, so the stored estate wealth is current.
+		# That is the only reason this statement can read the map directly. Every other reader uses
+		# mnt_wealth_get_estate_wealth or mnt_wealth_get_scope_estate_wealth.
 		set_local_variable = { name = mnt_wealth_debt_repay_wealth value = "variable_map(mnt_wealth_estate_wealth|local_var:mnt_wealth_estate_key)" }
 		set_local_variable = {
 			name = mnt_wealth_debt_repaid_from_wealth
@@ -259,7 +324,7 @@ mnt_wealth_repay_estate_debt_from_wealth = {
 			name = mnt_wealth_pool
 			subtract = local_var:mnt_wealth_debt_repaid_from_wealth
 		}
-		if = { limit = { has_global_variable = is_logging_yearly_wealth_information } mnt_wealth_log_count = { NAME = debt_repaid VALUE = local_var:mnt_wealth_debt_repaid_from_wealth } }
+		if = { limit = { has_global_variable = is_logging_yearly_wealth_information mnt_debug_logging_allowed = yes } mnt_wealth_log_count = { NAME = debt_repaid VALUE = local_var:mnt_wealth_debt_repaid_from_wealth } }
 	}
 }
 
@@ -377,9 +442,9 @@ mnt_wealth_start_estate_construction = {
 			}
 		}
 		add_to_variable_map = { name = mnt_wealth_estate_construction_refunded key = local_var:mnt_wealth_estate_key value = local_var:mnt_wealth_estate_construction_refunded_here }
-		mnt_wealth_dbg_record_start = yes
+		if = { limit = { local_var:mnt_wealth_cache_debug_allowed = 1 } mnt_wealth_dbg_record_start = yes }
 		if = {
-			limit = { has_global_variable = is_logging_yearly_wealth_information }
+			limit = { local_var:mnt_wealth_cache_is_logging = 1 }
 			mnt_wealth_log_record_start = yes
 		}
 	}
