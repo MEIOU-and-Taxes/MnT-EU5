@@ -1008,6 +1008,9 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - AI great powers and regional powers now annex their vassals more aggressively and stop releasing new ones
 - AI gold importance now compares a country's treasury to its own tax base, not to a world average. A country in debt or with a small treasury values gold more
   - Small countries now need a baseline amount of saved gold, so they no longer feel rich and waste their money before being able to consider buildings.
+- AI countries in debt or saving money keep paying for stability
+- AI armies and fleets attack with a smaller advantage, chase enemies for longer, and rely more on regulars than on levies
+- AI countries hold out for bigger peace deals in the first 3 years of a war and tire of war later
 
 #### Performance
 - Due to a variety of optimizations, Obsever games in 1837 are now running 25% faster than v0.3.0. Around 20 seconds faster per year.
