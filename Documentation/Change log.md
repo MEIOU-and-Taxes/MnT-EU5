@@ -1008,6 +1008,9 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - AI great powers and regional powers now annex their vassals more aggressively and stop releasing new ones
 - AI gold importance now compares a country's treasury to its own tax base, not to a world average. A country in debt or with a small treasury values gold more
   - Small countries now need a baseline amount of saved gold, so they no longer feel rich and waste their money before being able to consider buildings.
+- AI countries now start wars while they are already at war, and wait less between wars. Aggressive countries fight up to 3 wars at once, defensive ones fight 1, and isolationists never start one this way
+  - They only attack AI neighbors, or AI neighbors of their subjects, when they expect to win against the target with its allies and guarantors. Like any country, they cannot declare war while their levies are raised. Each war they already fight raises the win chance they need by 10%. A war without a casus belli costs them far more stability
+  - They start no such war while the countries angry enough to form a coalition have more than 75% of their strength, and none without a casus belli while anyone is close to joining a coalition
 - AI countries in debt or saving money keep paying for stability
 - AI armies and fleets attack with a smaller advantage, chase enemies for longer, and rely more on regulars than on levies
 - AI countries hold out for bigger peace deals in the first 3 years of a war and tire of war later
