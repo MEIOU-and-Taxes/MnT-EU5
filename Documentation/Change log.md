@@ -989,6 +989,7 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - A neglected estate lowers pop demand by 10% instead of 5% per level
   - Neglected peasants lower the growth of peasants, laborers and soldiers by 5% instead of 0.05%
 - The wage rate now raises local pop demand by 5% per wage percent
+- Estate buildings now cost about 1 gold a month per level in upkeep goods, up from 0.06 to 0.53. The few that already cost more are unchanged
 - Estates can now reclaim poorly performing production buildings, estate buildings that are pushing them too far into neglect
   - Estates take down the estate buildings of an estate that has no power in the location, one level per turn, and keep the refund
 - The Agricultural Cultivation reform now also moves the country towards Traditionalist by 0.2 a month
