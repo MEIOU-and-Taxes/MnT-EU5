@@ -1,14 +1,13 @@
 ﻿# MEIOU & Taxes - Joint 2-Hop Benders Optimal-Transport Governor AI
-# Replaces vanilla's blind HandleProximityBuildings for AI countries with our benchmark-winning
-# (99.02% of Exact HiGHS MILP) 2-hop `every_neighbor_location` + port-jump + Benders V_j(P_j)
-# joint (Governor, Policing) marginal-ROI solver over the country's real road/river/terrain/sea graph.
+# Replaces vanilla's blind HandleProximityBuildings for AI countries. It picks the governor site and tier with the
+# highest gain, and counts the best policing level of every location that the governor would reach.
 #
-# For every eligible urban site i and unlocked tier t in {T1=35/40, T2=50, Naval=55, T3=70}:
-#   1. Run ONE 2-hop terrain/road/river `every_neighbor_location` relaxation (plus 1 coastal port jump)
-#      at S_max into a deduplicated scratch local_variable_map `mnt_gov_p_map`.
-#   2. For each unique reached location j, shift P_t(j) = P_max(j) - (S_max - S_t) and accumulate exact
-#      joint Benders surplus gain: sum_j [ V_j(P_t(j)) - V_j(P_old(j)) ] - DeltaC_t - (BuildCost_t / 240)
-#      where V_j(P) maximizes Crown net surplus over optimal policing p in {0, 1, 2, 3} with max_control <= 1.0.
+# For every eligible urban site and unlocked tier in {T1=35/40, T2=50, Naval=55, T3=70}:
+#   1. One prospective_proximity_calculation gives the engine's path cost from the site to every location.
+#   2. mnt_governor_ai_tier_lift turns the path cost into the proximity that this tier would give each location,
+#      then adds the monthly gain V_j(P_new) - V_j(P_old). V_j(P) is the Crown's best monthly surplus from the
+#      location over policing levels {0, 1, 2, 3} with max_control <= 1.0.
+#   3. The tier's score is its total gain minus its running cost minus its build cost over 240 months.
 # Also includes a fiscal-distress downsizing pass that dismantles negative-ROI or overshadowed governors.
 
 mnt_governor_ai_init_costs = {
@@ -280,97 +279,87 @@ mnt_governor_ai_tick = {
 	}
 }
 
-mnt_governor_ai_update_pmap = {
-	# Location scope (this = target node). Updates scratch mnt_gov_p_map with local_var:mnt_gov_p_cand if strictly higher.
-	if = {
-		limit = { local_var:mnt_gov_p_cand > 0.5 }
-		save_temporary_scope_as = mnt_gov_node
-		set_local_variable = { name = mnt_gov_prev_p value = 0 }
-		if = {
-			limit = {
-				has_local_variable_map = mnt_gov_p_map
-				is_key_in_local_variable_map = { name = mnt_gov_p_map target = scope:mnt_gov_node }
-			}
-			set_local_variable = { name = mnt_gov_prev_p value = "local_variable_map(mnt_gov_p_map|scope:mnt_gov_node)" }
-		}
-		if = {
-			limit = { local_var:mnt_gov_p_cand > { value = local_var:mnt_gov_prev_p add = 0.5 } }
-			add_to_local_variable_map = { name = mnt_gov_p_map key = scope:mnt_gov_node value = local_var:mnt_gov_p_cand }
-		}
-	}
-}
-
 mnt_governor_ai_accum_benders_node = {
-	# Location scope (unique key from mnt_gov_p_map). Accumulates exact joint Benders gain V_j(P_t) - V_j(P_old)
-	# across all eligible governor tiers at scope:mnt_gov_cand via shift P_t = P_max - (S_max - S_t).
+	# Location scope (a location that the engine reached from scope:mnt_gov_cand). Adds its gain to every tier's lift.
 	if = {
 		limit = { location_potential_tax_base > 0 }
 		save_temporary_scope_as = mnt_gov_j
-		set_local_variable = { name = mnt_gov_j_pmax value = "local_variable_map(mnt_gov_p_map|scope:mnt_gov_j)" }
+		# The engine ran at strength 70, so the path cost is what was lost on the way.
+		set_local_variable = { name = mnt_gov_j_cost value = { value = 70 subtract = "local_variable_map(map|scope:mnt_gov_j)" } }
 		set_local_variable = { name = mnt_gov_j_pold value = proximity }
 
+		# A new governor can only slow its own steps, so the strongest tier gives at most its strength minus this cost.
+		set_local_variable = { name = mnt_gov_j_pmax value = { value = local_var:mnt_gov_smax subtract = local_var:mnt_gov_j_cost } }
 		if = {
 			limit = { local_var:mnt_gov_j_pmax > { value = local_var:mnt_gov_j_pold add = 0.5 } }
+			# Every step costs its base / (1 + proximity speed), and a location loses 0.01 speed for each point of its
+			# proximity. The engine used today's speeds, but the governor raises proximity, so the real steps cost more.
+			# Speed on the path is the mean of the site's and this location's.
+			set_local_variable = {
+				name = mnt_gov_j_speed
+				value = { value = modifier:local_distance_from_capital_speed_propagation multiply = 0.5 add = local_var:mnt_gov_c_speed min = 0.05 }
+			}
+			# The same speed without the loss from today's proximity. The 0.05 is there because a step pays the speed of
+			# the location it leaves, which has the higher proximity (fitted on 77 new governors, 2026-12-23).
+			set_local_variable = {
+				name = mnt_gov_j_free_speed
+				value = { value = local_var:mnt_gov_j_pold divide = 200 add = local_var:mnt_gov_c_prox_speed add = local_var:mnt_gov_j_speed subtract = 0.05 }
+			}
+			set_local_variable = {
+				name = mnt_gov_j_work
+				value = { value = local_var:mnt_gov_j_cost multiply = local_var:mnt_gov_j_speed divide = 50 }
+			}
+
 			mnt_admin_prep_loc_base = yes
 			set_local_variable = { name = mnt_vj_use_amort value = 1 }
 			set_local_variable = { name = mnt_vj_prox value = local_var:mnt_gov_j_pold }
 			mnt_admin_eval_vj = yes
 			set_local_variable = { name = mnt_gov_j_vold value = local_var:mnt_vj_out }
 
-			if = {
-				limit = { local_var:mnt_gov_try_t1 = 1 }
-				set_local_variable = { name = mnt_vj_prox value = { value = local_var:mnt_gov_j_pmax subtract = local_var:mnt_gov_shift_t1 } }
-				if = {
-					limit = { local_var:mnt_vj_prox > { value = local_var:mnt_gov_j_pold add = 0.5 } }
-					mnt_admin_eval_vj = yes
-					if = {
-						limit = { local_var:mnt_vj_out > local_var:mnt_gov_j_vold }
-						change_local_variable = { name = mnt_gov_lift_t1 add = { value = local_var:mnt_vj_out subtract = local_var:mnt_gov_j_vold } }
-					}
-				}
+			mnt_governor_ai_tier_lift = { tier = t1 strength = local_var:mnt_gov_t1_s }
+			mnt_governor_ai_tier_lift = { tier = t2 strength = 50 }
+			mnt_governor_ai_tier_lift = { tier = nav strength = 55 }
+			mnt_governor_ai_tier_lift = { tier = t3 strength = 70 }
+		}
+	}
+}
+
+mnt_governor_ai_tier_lift = {
+	# Location scope. Adds this location's monthly gain from a governor of $strength$ to local_var:mnt_gov_lift_$tier$.
+	if = {
+		limit = { local_var:mnt_gov_try_$tier$ = 1 }
+		# Proximity P at the end of the path solves: path cost x today's speed = sum over the path of
+		# (free speed - proximity / 100) for each point lost. That is a quadratic in the points lost:
+		# lost = 100 x (sqrt(h^2 + work) - h), where h is the free speed at the governor's own proximity.
+		set_local_variable = {
+			name = mnt_gov_j_h
+			value = { value = $strength$ divide = -100 add = local_var:mnt_gov_j_free_speed min = 0.05 }
+		}
+		set_local_variable = {
+			name = mnt_vj_prox
+			value = {
+				value = local_var:mnt_gov_j_h
+				multiply = local_var:mnt_gov_j_h
+				add = local_var:mnt_gov_j_work
+				pow = 0.5
+				subtract = local_var:mnt_gov_j_h
+				multiply = -100
+				add = $strength$
 			}
+		}
+		if = {
+			limit = { local_var:mnt_vj_prox > { value = local_var:mnt_gov_j_pold add = 0.5 } }
+			mnt_admin_eval_vj = yes
 			if = {
-				limit = { local_var:mnt_gov_try_t2 = 1 }
-				set_local_variable = { name = mnt_vj_prox value = { value = local_var:mnt_gov_j_pmax subtract = local_var:mnt_gov_shift_t2 } }
-				if = {
-					limit = { local_var:mnt_vj_prox > { value = local_var:mnt_gov_j_pold add = 0.5 } }
-					mnt_admin_eval_vj = yes
-					if = {
-						limit = { local_var:mnt_vj_out > local_var:mnt_gov_j_vold }
-						change_local_variable = { name = mnt_gov_lift_t2 add = { value = local_var:mnt_vj_out subtract = local_var:mnt_gov_j_vold } }
-					}
-				}
-			}
-			if = {
-				limit = { local_var:mnt_gov_try_nav = 1 }
-				set_local_variable = { name = mnt_vj_prox value = { value = local_var:mnt_gov_j_pmax subtract = local_var:mnt_gov_shift_nav } }
-				if = {
-					limit = { local_var:mnt_vj_prox > { value = local_var:mnt_gov_j_pold add = 0.5 } }
-					mnt_admin_eval_vj = yes
-					if = {
-						limit = { local_var:mnt_vj_out > local_var:mnt_gov_j_vold }
-						change_local_variable = { name = mnt_gov_lift_nav add = { value = local_var:mnt_vj_out subtract = local_var:mnt_gov_j_vold } }
-					}
-				}
-			}
-			if = {
-				limit = { local_var:mnt_gov_try_t3 = 1 }
-				set_local_variable = { name = mnt_vj_prox value = { value = local_var:mnt_gov_j_pmax subtract = local_var:mnt_gov_shift_t3 } }
-				if = {
-					limit = { local_var:mnt_vj_prox > { value = local_var:mnt_gov_j_pold add = 0.5 } }
-					mnt_admin_eval_vj = yes
-					if = {
-						limit = { local_var:mnt_vj_out > local_var:mnt_gov_j_vold }
-						change_local_variable = { name = mnt_gov_lift_t3 add = { value = local_var:mnt_vj_out subtract = local_var:mnt_gov_j_vold } }
-					}
-				}
+				limit = { local_var:mnt_vj_out > local_var:mnt_gov_j_vold }
+				change_local_variable = { name = mnt_gov_lift_$tier$ add = { value = local_var:mnt_vj_out subtract = local_var:mnt_gov_j_vold } }
 			}
 		}
 	}
 }
 
 mnt_governor_ai_score_candidate = {
-	# Location scope. Evaluates all legally eligible governor tiers at this urban site over its 2-hop graph (+ ports).
+	# Location scope. Evaluates all legally eligible governor tiers at this urban site.
 	# Updates scope:mnt_gov_best_loc, local_var:mnt_gov_best_tier (1=T1/Lieut, 2=T2, 3=Naval, 4=T3), local_var:mnt_gov_best_roi.
 	save_temporary_scope_as = mnt_gov_cand
 
@@ -527,110 +516,46 @@ mnt_governor_ai_score_candidate = {
 					local_var:mnt_gov_try_t3 = 1
 				}
 			}
-			# 2-hop `every_neighbor_location` relaxation (plus 1 coastal port jump) at S_max into mnt_gov_p_map.
-			# One single 2-hop sweep scores ALL eligible governor tiers via exact Benders V_j(P_t) - V_j(P_old)!
 			set_local_variable = { name = mnt_gov_smax value = local_var:mnt_gov_t1_s }
 			if = { limit = { local_var:mnt_gov_try_t3 = 1 } set_local_variable = { name = mnt_gov_smax value = 70 } }
 			else_if = { limit = { local_var:mnt_gov_try_nav = 1 } set_local_variable = { name = mnt_gov_smax value = 55 } }
 			else_if = { limit = { local_var:mnt_gov_try_t2 = 1 } set_local_variable = { name = mnt_gov_smax value = 50 } }
-			set_local_variable = { name = mnt_gov_shift_t1 value = { value = local_var:mnt_gov_smax subtract = local_var:mnt_gov_t1_s } }
-			set_local_variable = { name = mnt_gov_shift_t2 value = { value = local_var:mnt_gov_smax subtract = 50 } }
-			set_local_variable = { name = mnt_gov_shift_nav value = { value = local_var:mnt_gov_smax subtract = 55 } }
-			set_local_variable = { name = mnt_gov_shift_t3 value = { value = local_var:mnt_gov_smax subtract = 70 } }
-
 			set_local_variable = { name = mnt_gov_lift_t1 value = 0 }
 			set_local_variable = { name = mnt_gov_lift_t2 value = 0 }
 			set_local_variable = { name = mnt_gov_lift_nav value = 0 }
 			set_local_variable = { name = mnt_gov_lift_t3 value = 0 }
 
-			if = { limit = { has_local_variable_map = mnt_gov_p_map } clear_local_variable_map = mnt_gov_p_map }
-			# Seed candidate itself at S_max
-			add_to_local_variable_map = { name = mnt_gov_p_map key = scope:mnt_gov_cand value = local_var:mnt_gov_smax }
-
-			# Precompute cand terrain & river flags for Hop 1 (road uses exact pairwise has_road_to = scope:mnt_gov_u)
-			set_local_variable = { name = mnt_gov_c_topo value = 11.5 }
-			if = { limit = { topography = mountains } set_local_variable = { name = mnt_gov_c_topo value = 30.0 } }
-			else_if = { limit = { topography = wetlands } set_local_variable = { name = mnt_gov_c_topo value = 21.0 } }
-			else_if = { limit = { OR = { topography = hills topography = plateau } } set_local_variable = { name = mnt_gov_c_topo value = 18.0 } }
-			set_local_variable = { name = mnt_gov_c_river value = 0 }
-			if = { limit = { has_river = yes } set_local_variable = { name = mnt_gov_c_river value = 1 } }
-
-			# Hop 1 + Hop 2 via every_neighbor_location
-			every_neighbor_location = {
-				limit = { owner ?= scope:mnt_gov_country }
-				scope:mnt_gov_cand = { save_temporary_scope_as = mnt_gov_u }
-				set_local_variable = { name = mnt_gov_u_topo value = local_var:mnt_gov_c_topo }
-				set_local_variable = { name = mnt_gov_u_river value = local_var:mnt_gov_c_river }
-				mnt_admin_edge_cost_from_u = yes
-				set_local_variable = { name = mnt_gov_h1_p value = { value = local_var:mnt_gov_smax subtract = local_var:mnt_gov_edge } }
-				set_local_variable = { name = mnt_gov_p_cand value = local_var:mnt_gov_h1_p }
-				mnt_governor_ai_update_pmap = yes
-
-				if = {
-					limit = { local_var:mnt_gov_h1_p > 8.0 }
-					save_temporary_scope_as = mnt_gov_h1
-					set_local_variable = { name = mnt_gov_h1_topo value = local_var:mnt_gov_v_topo }
-					set_local_variable = { name = mnt_gov_h1_river value = 0 }
-					if = { limit = { has_river = yes } set_local_variable = { name = mnt_gov_h1_river value = 1 } }
-
-					every_neighbor_location = {
-						limit = {
-							owner ?= scope:mnt_gov_country
-							NOT = { this = scope:mnt_gov_cand }
-						}
-						scope:mnt_gov_h1 = { save_temporary_scope_as = mnt_gov_u }
-						set_local_variable = { name = mnt_gov_u_topo value = local_var:mnt_gov_h1_topo }
-						set_local_variable = { name = mnt_gov_u_river value = local_var:mnt_gov_h1_river }
-						mnt_admin_edge_cost_from_u = yes
-						set_local_variable = { name = mnt_gov_p_cand value = { value = local_var:mnt_gov_h1_p subtract = local_var:mnt_gov_edge } }
-						mnt_governor_ai_update_pmap = yes
-					}
+			# The half of the path speed that comes from the site and the country, the same for every location below.
+			set_local_variable = {
+				name = mnt_gov_c_speed
+				value = {
+					value = modifier:local_distance_from_capital_speed_propagation
+					multiply = 0.5
+					add = scope:mnt_gov_country.modifier:global_distance_from_capital_speed_propagation
+					add = scope:mnt_gov_country.modifier:land_cost_on_distance_from_capital_speed_propagation
+					add = 1
 				}
 			}
+			set_local_variable = { name = mnt_gov_c_prox_speed value = { value = proximity divide = 200 } }
 
-			# Maritime port-to-port sea-lane jump (only when candidate itself is a port)
+			# One engine call serves every tier, because the path cost does not depend on the strength. The engine
+			# ignores a variable here, so strength and distance must be plain numbers.
+			if = { limit = { has_local_variable_map = map } clear_local_variable_map = map }
 			if = {
-				limit = { is_port = yes }
-				area = {
-					every_location_in_area = {
-						limit = {
-							owner ?= scope:mnt_gov_country
-							is_port = yes
-							NOT = { this = scope:mnt_gov_cand }
-						}
-						set_local_variable = { name = mnt_gov_pdist value = "distance_to(scope:mnt_gov_cand)" }
-						if = {
-							limit = { local_var:mnt_gov_pdist < 260 }
-							set_local_variable = { name = mnt_gov_p_cand value = { value = local_var:mnt_gov_smax subtract = 7.0 subtract = { value = local_var:mnt_gov_pdist multiply = 0.16 } } }
-							mnt_governor_ai_update_pmap = yes
-						}
-					}
-					every_neighbor_area = {
-						every_location_in_area = {
-							limit = {
-								owner ?= scope:mnt_gov_country
-								is_port = yes
-								NOT = { this = scope:mnt_gov_cand }
-							}
-							set_local_variable = { name = mnt_gov_pdist value = "distance_to(scope:mnt_gov_cand)" }
-							if = {
-								limit = { local_var:mnt_gov_pdist < 260 }
-								set_local_variable = { name = mnt_gov_p_cand value = { value = local_var:mnt_gov_smax subtract = 7.0 subtract = { value = local_var:mnt_gov_pdist multiply = 0.16 } } }
-								mnt_governor_ai_update_pmap = yes
-							}
-						}
-					}
-				}
+				limit = { local_var:mnt_gov_try_t3 = 1 }
+				scope:mnt_gov_country = { prospective_proximity_calculation = { location = scope:mnt_gov_cand strength = 70 distance = 70 } }
 			}
-
-			# Evaluate exact Benders joint surplus gain V_j(P_t) - V_j(P_old) once per unique reached location
+			else = {
+				scope:mnt_gov_country = { prospective_proximity_calculation = { location = scope:mnt_gov_cand strength = 70 distance = 55 } }
+			}
 			if = {
-				limit = { has_local_variable_map = mnt_gov_p_map }
+				limit = { has_local_variable_map = map }
 				every_key_in_local_variable_map = {
-					variable = mnt_gov_p_map
+					variable = map
+					limit = { owner ?= scope:mnt_gov_country }
 					mnt_governor_ai_accum_benders_node = yes
 				}
-				clear_local_variable_map = mnt_gov_p_map
+				clear_local_variable_map = map
 			}
 
 			# Joint Benders gains are already in Crown monthly ducats.
