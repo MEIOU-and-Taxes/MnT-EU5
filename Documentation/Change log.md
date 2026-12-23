@@ -872,7 +872,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - War score efficiency grows with the average tax base per location in the world so late game conquest scaling is more reasonable.
   - Conquered land now adds +25% separatism instead of +50%
   - Increase settler pull from newly conquered land has been removed
-  - Looting wealth causes five times the antagonism and twice the amount of war exhaustion
+  - Looting causes five times the antagonism and war exhaustion
+  - Antagonism from looting now fades by 5 a year, up from 2
 - Restore Kingdom of Lombardy Cabinet Action for Milan nerfed to be less OP within our Autonomous Integration system
   - From 1.5 montly integration to 0.5
 
@@ -938,11 +939,6 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
   - Each generic light ship advance now gives +10% sea trade efficiency, and each generic supply cart advance now gives +10% land trade efficiency
 - Trade weight of packaged provisions lowered from 1 to 0.25, and of wheat and legumes from 1 to 0.75
   - Merchants' Quarters now give +2 trade advantage, trade capacity and burgher trade capacity, up from +1.5, and Grand Marketplaces give +3, up from +2
-- Market/Staple Town Rights tweaks:
-  - No longer gives double the amount of intended marketplace levels
-  - Harbor capacity -> trade embark/disembark efficiency (for the staple rights)
-  - Market access -> local trade capacity modifier (for the market rights)
-  - All give some local burgher power
 
 #### Buildings and RGOs
 - RGO tiers are now more expensive with each upgrade. Cost per level scaling has been removed due to AI being unable to understand it.
@@ -960,10 +956,6 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Clearing rubble is now free and takes 120 days. Each cleared level sells 20 masonry, 10 lumber and 10 stone to the local market, and the money from the sale goes to local wealth. Team discussions poointed towards rubble being something that historically helped with construction by providing already refined materials.
   - Rubble no longer employs laborers or has a stone producing production method.
   - Estates can always clear rubble, even with no wealth or while in debt in the location
-- Caravan stop now requires camels instead of horses to build and its trade capacity got a nerf (1 -> 0.8)
-- Requirements for Locations to be able to build Horse RGO-buildings loosened
-  - Hills and Plateau topography Locations are now eligible
-  - Cold Steppe and Hot Steppe Climates are now eligible
 
 #### Government and Estates
 - Reduce T1 Local Governor and Lieutenancy upkeep cost
@@ -1048,7 +1040,3 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - The building tooltip has a lock button that keeps the production methods as the player set them
 - Production method slots with many methods wrap to a new row
 - The location population tooltip lists its population capacity modifiers in a compressed format with details on hover.
-
-
-##### 0.3.2
-- Increase distance divisor for institution trade spread to allow institutions to spread from trade again. 
