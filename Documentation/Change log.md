@@ -969,7 +969,7 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
   - New Slave Quarters employ 1,000 slaves per level and need only provisions. They have room for 20% of the population and are the only source of the Slaves good. Captives taken in war are sent there
   - Towns with slaves in 1337 start with 1 to 5 levels of Slave Quarters, and the slaves who work there stay slaves. All other slaves still become peasants at the start
   - Slave Markets and Slave Centers now only enslave people and no longer make the Slaves good
-  - New Rural Slave Market for rural settlements: a quarter of the enslavement for half the upkeep. It becomes a Slave Market when the settlement becomes a town
+  - New Rural Slave Market for rural settlements: a quarter of the enslavement for half the upkeep. It is lost when the settlement becomes a town
   - Slave Markets, Slave Quarters and slave labor in RGOs need the modifier "Slaves working with Raw Materials" (Muslim, folk and tonal religions, and colonial nations). Other countries can build the markets and quarters overseas only
   - Slave Centers can be built where most people follow our religion, and disappear when there is no one left to enslave and no slaves are left
   - Burghers reclaim Slave Markets in locations with no one left to enslave
