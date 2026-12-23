@@ -1017,6 +1017,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
   - New alliance decline reason "Allied to Their Enemy": -30 when a country is already allied to a rival or threat of the other
 - AI great powers and regional powers now seek out smaller countries that border their rivals, improve relations with them and guarantee them. Opinion matters more, up to +25
   - They no longer guarantee a country whose land they want, and are less willing to guarantee other AI countries
+- Each guarantee costs 0.2 more diplomatic capacity for every other guarantee the country gives. AI countries lose interest with each one and stop when the next would not fit
+- Regional powers can no longer be guaranteed, like great powers, and a guarantee ends when the protected country becomes one
 - An alliance with a country that has a larger economy costs more diplomatic capacity. The economy factor has been increased from 2 to 4, and its cap from 3 to 6
 
 ### AI
