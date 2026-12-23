@@ -9,6 +9,7 @@ MOD_ROOT = Path(__file__).resolve().parents[4]
 MAX_LEVELS_TEMPLATES = Path(__file__).resolve().parent / 'input_templates' / 'max_levels'
 MAX_LEVELS_OUTPUT = Path(__file__).resolve().parent / 'output' / 'max_levels'
 RGO_BUILDINGS_FILE = MOD_ROOT / 'in_game' / 'common' / 'building_types' / 'RGO_buildings.txt'
+COMPANY_VALUES_FILE = MOD_ROOT / 'in_game' / 'common' / 'script_values' / 'MnT_company_values.txt'
 MOD_GOODS_FOLDER = MOD_ROOT / 'in_game' / 'common' / 'goods'
 # Goods methods in output order. Each method gets a category base size and size percent modifiers.
 METHODS = ['farming', 'mining', 'gathering', 'hunting', 'forestry']
@@ -25,9 +26,10 @@ def fill(template, **values):
 
 
 def rgo_goods():
-	"""Goods that have an RGO building, read from the max_levels lines in RGO_buildings.txt."""
-	content = RGO_BUILDINGS_FILE.read_text(encoding='utf-8-sig')
-	return sorted(set(re.findall(r'^\s*max_levels\s*=\s*rgo_(\w+)_max_level', content, re.MULTILINE)))
+	"""Goods that have an RGO building, read from the max_levels lines in RGO_buildings.txt and from the
+	values in MnT_company_values.txt that share an RGO max level with a company building."""
+	content = RGO_BUILDINGS_FILE.read_text(encoding='utf-8-sig') + COMPANY_VALUES_FILE.read_text(encoding='utf-8-sig')
+	return sorted(set(re.findall(r'^\s*(?:max_levels|value)\s*=\s*rgo_(\w+)_max_level', content, re.MULTILINE)))
 
 
 def goods_methods():

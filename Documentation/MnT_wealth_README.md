@@ -12,8 +12,11 @@ systems to interact with wealth without accidentally breaking it or needing to u
 - Local Neglect:                This is debt held by the estate in a location. It grants negative modifiers and must be paid off before investment can rise.
 - Gross Output:                 This is the sum value of all goods produced in a location, along with the value of local subsistence agriculture and local 
                                 base production of goods multiplied by their current prices. It is updated yearly.
-- Wage Rate:                    This is the percentage of gross output that is paid directly into local wealth. The wage rate also applies an equivalent
-                                production efficiency penalty to pay for itself. It is cached yearly in the Estate Update.
+- Wage Rate:                    This is the percentage of gross output, less subsistence output, that is paid directly into local wealth. The wage rate
+                                also applies an equivalent production efficiency penalty to pay for itself. It is cached yearly in the Estate Update.
+- Subsistence Income:           The workers own their subsistence output, so no wages are paid on it. Instead the subsistence output, less the food the
+                                unemployed peasants eat at the provisions price, is paid into local wealth and split between estates like wages.
+                                It is updated yearly in the Survey.
 - Estate Raw Power:             This is the local population of the estate multiplied by its political power per pop type before estate power modifiers.
                                 Raw Power is used to decide where the national estate spends into or seizes from wealth. It is cached yearly in the Survey.
 - Estate Relative Power:        This is the percentage of power held by an estate in the location after estate power modifiers. Relative power is used 
@@ -33,7 +36,16 @@ systems to interact with wealth without accidentally breaking it or needing to u
                                 and constructed if it passes.
 - Pick Weight:                  Estates choose buildings to save towards based on a set of weights. It favors buildings with higher profit margins, higher existing levels, 
                                 buildings that produce goods with higher base priority, goods with higher prices relative to their base price, and estate buildings if they
-                                have below 20% relative power. Much of this is recognized based on building tags.
+                                have below 20% relative power. A building the location does not have yet loses weight for every kind of
+                                building already there, so estates in crowded places only start something new when it is really worth it. Much of this is recognized based on building tags.
+- Reclaiming:                   Every five years the estates look for buildings that are not worth keeping. Each estate takes down one level of the worst building
+                                it could have built itself, if its workers would earn at least as much without it. While under 75% of the population works, the
+                                workers would farm for subsistence and keep what they do not eat. From 75%, labor is tight and they would take other jobs of their pop type, so the building must also
+                                earn a quarter of what those jobs earn per worker. The estate gets half of the current price back in local wealth. Farms are left alone
+                                while the province is short of food. Estate buildings are an upkeep cost, not producers, so this test skips them. It also skips trade, infrastructure, government and special
+                                buildings, and buildings that cannot be looted.
+                                Instead an estate with at least 2 levels of neglect that still loses gold in the location takes down a level of its own
+                                estate building that earns the least per level.
 - Looting Reach:                How many pixels of location size 1000 soldiers can loot per occupation. Base rates for each looting effect can be tuned in wealth tuning script values
 - Looting Intensity:            How much 1000 soldiers can loot from each pixel of location size. Base rates for each looting effect can be tuned in wealth tuning script values
 

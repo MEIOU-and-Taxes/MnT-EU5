@@ -26,8 +26,8 @@ How an AI country builds the peace deal it demands. Static decode only; no in-ga
 - × war goal factor: 1 + `AI_CONQUER_TREATY_DESIRE_WARGOAL_BASE` = 3 inside the war goal, `AI_CONQUER_TREATY_DESIRE_NOT_WARGOAL_MULT` 0.5 outside it, 1 if the war has no goal area.
 - + the war CB's `ai_cede_location_desire` script value (root = taker, scope:location, scope:war). Vanilla sets -1000 on CBs that must not take land.
 
-**Reach** (`0x142c697a0`): 1 or 0. The location gets 1 when one of these is true:
-- A neighbor belongs to the taker and has max control above 0 (`0x143108480` is location max control).
+**Reach** (`0x142c697a0`, same code in 1.4.10 at `0x142c6bef0`): 1 or 0. The location gets 1 when one of these is true:
+- A neighbor belongs to the taker, or to any subject below the taker in the overlord chain (`0x1425f8c30`), and has max control above 0 (`0x143108480` is location max control). So the AI can take land that touches only a subject. The geography factor counts such land as bordering too.
 - A path search finds a connection. The search can cross locations already offered to the same taker in this deal (cede location and treaty type 0x19). It ends at a taker location with max control above 0.
 - The CB has `allow_ports_for_reach_ai = yes` (CB +0xb11), the taker has ports, and the location is coastal. Vanilla sets this only on the crusade CB.
 - A taker with no locations uses only the deal's own locations for the search.
@@ -107,3 +107,97 @@ How an AI country builds the peace deal it demands. Static decode only; no in-ga
 - Raise the war goal's `conquer_cost` so each location eats more budget. This also makes the deal smaller for players.
 - The war goal's `allowed_locations` trigger makes a location an invalid demand for everyone, the AI included.
 - Far land outside the war goal already scores 0. Lower `AI_CONQUER_DESIRE_DISTANCE_*` to apply that to nearer land.
+
+## When the AI looks for a war of conquest (exe 1.4.10, static, 2026-12-19)
+
+Keywords: AI war, expansion, aggressiveness_modifier, personality, conquest, months between wars, defines, exe trace
+Related: [AI peace deals](#ai-peace-deals-exe-149-static-2026-12-06), [1. What the AI values, and what it is blind to](overview.md#1-what-the-ai-values-and-what-it-is-blind-to)
+
+Function `0x147fc8320`. Each month the AI rolls once to look for conquest targets. No roll, no new conquest plan.
+
+- Chance = `DEFAULT_CHANCE_OF_EXPANSION` (0.30) × (1 + `CHANCE_OF_EXPANSION_AGGRESSIVENESS_SCALE` (10) × `aggressiveness_modifier`) − `AI_WAR_EXHAUSTION_EXPANSION_PENALTY` (0.1) × war exhaustion.
+- So at `aggressiveness_modifier` −0.1 the chance is 0, and below that it is negative. The vanilla personalities friendly (−0.1), cautious (−0.15), defensive (−0.2) and isolationist (−0.25) do not roll a conquest unless traits or other modifiers raise the sum.
+- The chance is then divided by 1 to 3: a low country rank divides by more, the highest ranks by 1.
+- With `aggressiveness_modifier` at 1 or below, unintegrated land lowers it: × (1 − unintegrated share × `AI_UNINTEGRATED_LAND_EXPANSION_PENALTY` × (1 + `unintegrated_land_expansion_penalty_modifier`)), once more than `AI_UNINTEGRATED_LAND_EXPANSION_PENALTY_MINIMUM` locations are unintegrated.
+- A parliament in session multiplies it by `PARLIAMENT_IN_SESSION_EXPANSION_CHECK_MULTIPLIER` (5).
+- The wait of `ai_months_between_wars` applies only when `aggressiveness_modifier` is 0 or below.
+- MEASURED in a 500-year MnT run, 1737 to 1837: an average aggressive country declared 0.68 wars in those 100 years, about one war every 150 years. The others: expansionist 0.57, opportunistic 0.52, balanced 0.38, friendly 0.13, cautious 0.10 (one war in 1,000 years), defensive 0.09, isolationist 0.09.
+
+## How the AI scores a conquest target (exe 1.4.10, static, 2026-12-20)
+
+Keywords: AI war, conquest target, carefulness_modifier, win_war_chance_threshold, win_war_chance_lower_limit, aggressiveness_modifier, DEFAULT_AGGRESSIVENESS, POWER_BALANCE_AGGRESSIVENESS_FACTOR, exe trace
+Related: When the AI looks for a war of conquest
+
+Function `0x147fcdc60`. It is the only code that reads `carefulness_modifier`.
+
+- Gate: the target scores 0 when the AI's win chance against it is below the larger of `win_war_chance_lower_limit` and `win_war_chance_threshold`. Base values are 0.5 and 0.6, so a target needs a win chance of 60%.
+- Personalities and traits add to the threshold: balanced +0.05, defensive +0.075, cautious and isolationist +0.15, the careful ruler trait +0.05. A cautious AI needs 75%.
+- Score factor = (1 + `aggressiveness_modifier`) × (`DEFAULT_AGGRESSIVENESS` (-1.05) × (1 + carefulness) + `POWER_BALANCE_AGGRESSIVENESS_FACTOR` (20) × (min(win chance, 0.75) − 0.45) / (1 + carefulness)).
+- Carefulness makes the negative part larger and the win-chance part smaller. The factor turns positive above a win chance of 50% at carefulness 0, and above 54% at 0.3. Both are below the 60% gate, so carefulness lowers the score of a valid target but does not decide which targets are valid.
+- Example at a 70% win chance: the bracket is 3.95 at carefulness 0 and 2.48 at 0.3.
+- At `aggressiveness_modifier` -1 or below the factor is 0 or negative, so no target scores.
+- UNVERIFIED: the -1.05 value is `DEFAULT_AGGRESSIVENESS`, matched by its place in the define table between `AI_USE_CONQUER_CB_FACTOR` and `POWER_BALANCE_AGGRESSIVENESS_FACTOR`.
+
+## How the AI picks conquest targets and judges its win chance (exe 1.4.10, static, 2026-12-20)
+
+Keywords: AI war, conquest target, win chance, WAR_WIN_CHANCE_SENSITIVITY, WAR_BALANCE, AI_NUM_EXPANSION_TARGETS, EXPANSION_TARGET_SCORE_NEEDED_TO_PICK, SAFE_AMOUNT_OF_ANTAGONISM, POTENTIAL_COALITION_MAX_SAFE_RELATIVE_STRENGTH, alliances, exe trace
+Related: When the AI looks for a war of conquest, How the AI scores a conquest target
+
+After a successful monthly roll, function `0x147fc8320` builds a list of candidate countries and ranks them by conquest desire. Conquest desire is stored per country in the save as `ai_conquer_desires`.
+
+- Only the top `AI_NUM_EXPANSION_TARGETS` (20) candidates get the full score in `0x147fcdc60`. A candidate with a score above `EXPANSION_TARGET_SCORE_NEEDED_TO_PICK` (20) becomes a target. A valid 21st candidate is never checked.
+- Coalition gate: the AI adds up the strength of every country whose antagonism toward it is above `SAFE_AMOUNT_OF_ANTAGONISM` (30). If that sum is more than `POTENTIAL_COALITION_MAX_SAFE_RELATIVE_STRENGTH` (0.75) × its own strength, it trims its target list, and it stops if nothing is left. Which targets it trims is not traced.
+- Once a target is chosen, the AI waits up to `MONTHS_TO_WAIT_FOR_CASUS_BELLI` (24) months for a casus belli.
+
+Win chance, function `0x147ff8b00`:
+
+- The AI builds a test war against the target with the same code that a real declaration uses (`0x142bfc480`). Each ally on either side is added if it would accept the call to arms (`0x142c00280`). Members that join without a call are always added. Each one counts at full strength. No code reads `WAR_PLANNER_CAN_CALL_DEFENDER_FACTOR` or `WAR_PLANNER_CAN_CALL_ATTACKER_FACTOR` except the define loader.
+- Strength of one country (`0x1427b8610`) = (manpower × `WAR_BALANCE_MANPOWER_IMPORTANCE` 0.5 + tax base × `WAR_BALANCE_TAXBASE_IMPORTANCE` 0.05 + regulars × `WAR_BALANCE_REGULARS_IMPORTANCE` 3 + levies × `WAR_BALANCE_LEVIES_IMPORTANCE` 1) × (1 + `land_morale_modifier`) × (1 + `discipline`). Subjects add their own strength. The army part alone (regulars and levies) is a second figure.
+- Win chance = 1 / (1 + e^(−`WAR_WIN_CHANCE_SENSITIVITY` (8) × (us − them) / (us + them))). The AI computes this for the total figure and for the army figure, and keeps the lower one.
+- So a 60% win chance needs about 11% more strength than the other side, 65% needs 17% more and 75% needs 32% more.
+- A third ratio, from naval strength, is also returned. If the AI has under half of the naval strength, a target must border the AI or one of its subjects, or the score is 0. A bordering target gets × `AI_BORDERING_CONQUEST_FACTOR` (5).
+- Other score factors: × `AI_USE_CONQUER_CB_FACTOR` (25) with a casus belli; × `ALLIANCE_CONQUEST_FACTOR` (0) for an ally; × `GUARANTEEING_CONQUEST_FACTOR` (0) for a country it guarantees; × `ROYAL_MARRIAGE_CONQUEST_FACTOR` (0.1); × `RIVAL_CONQUEST_FACTOR` (1.25); × (1 − opinion × `EXPANSION_SCORE_OPINION_FACTOR`); × `AI_VERY_SMALL_TARGET_MULTIPLIER` (0.33) for a target under 5% of the AI's tax base.
+- MEASURED in the 1837 save of a 500-year MnT run (balance3-500y): most AI countries had a conquest desire of 20 or more for some country, but only 155 of 799 had any expansion target. By personality: opportunistic 27%, aggressive 25%, balanced and expansionist 20%, friendly 10%, defensive 8%, isolationist 4%, cautious 3%.
+
+## When the AI annexes a subject (exe 1.4.10, static, with save checks, 2026-12-19)
+
+Keywords: AI annexation, integrate subject, vassal, fiefdom, border control, AI_ANNEX_SUBJECT_BORDERING_CONTROL_NEEDED, consolidation, defines, exe trace
+Related: When the AI looks for a war of conquest
+
+- The AI diplomacy function (`0x147fddab0`) starts an annexation only while fewer than two run, unless the subject is on the AI's wanted list.
+- The "want" check (`0x147fb3f40`) comes first. It passes at once with modifier `ai_force_annexation_modifier` above 0 and the subject in range or bordering.
+- Otherwise the straight distance between the capitals must be below `AI_CONQUER_DESIRE_DISTANCE_BASE` + the per-age define × age + the per-size define × overlord locations.
+- A subject that touches the overlord then needs one neighboring overlord location with control of at least `AI_ANNEX_SUBJECT_BORDERING_CONTROL_NEEDED` (0.35).
+- A subject that does not touch the overlord needs ports on both sides and a path within `AI_ANNEX_SUBJECT_DISTANCE_THRESHOLD` (50) to an overlord location with that control.
+- After the want check come the normal action rules (minimum years, loyalty, war, civil war). With opinion below `annexation_min_opinion`, the AI improves relations instead.
+- MEASURED in MnT saves of 1587 and 1837: of 69 touching subjects with border control of 0.35 or more, 24 were being annexed. Of 365 touching subjects below 0.35, one was.
+
+## When the AI releases its own land as a subject (exe 1.4.10, static, with save checks, 2026-12-19)
+
+Keywords: AI release subject, new vassal, unintegrated provinces, cabinet, AI_MAX_PROVINCES_TO_INTEGRATE_PER_CABINET_MEMBER, annex and release cycle, defines, exe trace
+Related: When the AI annexes a subject
+
+- The AI release function (`0x147fb0160`) has two routes. The first one counts the unintegrated provinces of the country and subtracts cabinet size × `AI_MAX_PROVINCES_TO_INTEGRATE_PER_CABINET_MEMBER` (4).
+- First route, over that limit: it looks for areas where the country owns at least `AI_RELEASE_SUBJECT_AREA_MINIMUM_SIZE` (6) locations and releases a subject there.
+- Second route, at or under the limit: it chooses one random area where the country owns land. It needs the same 6 locations there, unless one of its subjects has its capital in the area.
+- The second route releases land in that area that is not a core, not integrated, and at least `AI_ANNEX_SUBJECT_DISTANCE_THRESHOLD` (50) away from the other land of the country.
+- A country that is itself a subject never releases land this way. Neither does a country with `ai_force_annexation_modifier` above 0.
+- Only this function reads the first two defines. A very high per-cabinet value turns off the first route only: in 10-year tests from 1437, it cut releases from 19 to 10.
+- The search skips land that is a core of the country or is integrated. When a country annexes a subject, the cores and integrated land of the subject arrive as integrated, so that land does not count toward the limit.
+- MEASURED in a 500-year MnT run: of 382 peaceful annexations of a vassal or fiefdom, 17 had land given out again as a vassal or fiefdom within 10 years. The same country came back in 4.
+
+## ai_force_annexation_modifier (exe 1.4.10, static, with test runs, 2026-12-19)
+
+Keywords: ai_force_annexation_modifier, ai_force_annexation, forced annexation, is_great_power, is_regional_power, consolidation, vassal, release subject, subjugation, exe trace
+Related: When the AI annexes a subject; When the AI releases its own land as a subject
+
+- A numeric country modifier that only AI code reads. Sources add up, and the code only tests for a total above 0, so the size has no effect.
+- It stops the AI release function.
+- It makes the AI want every subject that borders it or is in range, with no need for border control.
+- In the AI function that finds countries to subjugate by diplomacy (`0x147fd00d0`), it skips the monthly roll of `AI_SUBJUGATION_OBJECTIVE_MONTHLY_CHANCE` (0.083). It also limits the targets to countries that pass the annexation want check.
+- `AI_SUBJUGATION_OBJECTIVE_MAX_ALLOWED` (2) still applies. The normal annexation rules (years, loyalty, opinion, war) also still apply.
+- Vanilla gives it to the Ottomans through the static modifier `ai_force_annexation`, together with `aggressiveness_modifier = 2.5`.
+- The engine applies the static modifiers `is_great_power` and `is_regional_power` by itself, so an `INJECT:` there gives it to those ranks only.
+- MEASURED, 10 years from 1437, every AI country has it: 117 peaceful annexations and 3 releases, against 21 and 19 without it. Conquest did not change (166 and 164).
+- MEASURED, 100 years from 1637, great and regional powers have it: 949 countries, against 1056 without it. Vassals and fiefdoms: 278, against 396. Detached pieces of land: 362, against 327.
+- MEASURED in the same run: 2 of 162 annexed subjects had land given out again within 10 years, so it causes no cycle of annexation and release.
