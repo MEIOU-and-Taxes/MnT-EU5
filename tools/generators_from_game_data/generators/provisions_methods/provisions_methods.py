@@ -851,6 +851,8 @@ def slot_name(is_farm, names, provisions_methods):
     """The name of one method slot, from the methods in it. None leaves the name as written by hand."""
     if any(name == "mnt_no_credit_financing" or name.startswith("mnt_fin_") for name in names):
         return "$mnt_credit_financing_slot$"
+    if "mnt_no_slave_labor" in names:
+        return "$mnt_slave_labor_slot$"
     # Packaging methods make provisions too, so they are named first
     if any(name.startswith("packaging_") for name in names):
         return "Preservation"

@@ -96,7 +96,9 @@ def method_slots(body, producing):
         if match.group(1) == "unique":
             names = [name for _, name, method in blocks(inside) if re.search(r"\bproduced\s*=", method)]
         else:
-            names = [name for name in re.findall(r"\w+", inside) if name in producing]
+            # The slave labor slot of an RGO is an extra that a country without slavery cannot use, so no weight counts it.
+            names = [name for name in re.findall(r"\w+", inside)
+                     if name in producing and not name.startswith("mnt_slave_labor_")]
         if names:
             slots.append(names)
     return slots

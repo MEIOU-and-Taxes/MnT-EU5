@@ -296,7 +296,9 @@ def financed_sources(game, building):
     financing slot: the last production slot first, then the others from the top."""
     slots = game.slots(building)
     current = next(([name for name, _ in slot] for slot in slots if is_financing_slot(slot)), [])
-    production = [slot for slot in slots if not is_financing_slot(slot)]
+    # The slave labor slot of an RGO is an extra, so it gets no copies
+    production = [slot for slot in slots if not is_financing_slot(slot)
+                  and not any(name == "mnt_no_slave_labor" for name, _ in slot)]
     for name, statements in (method for slot in production for method in slot):
         if statements is None:
             raise Problem(f"{building} uses {name}, but no file defines {name}.")

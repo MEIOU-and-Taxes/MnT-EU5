@@ -161,6 +161,27 @@ Tick task `969_UpdateLocationsForMigration` runs `0x143392220` for every locatio
 - `devastation` scales its block by 0 to -1, so a positive value there acts as a penalty. For example, `local_population_growth = 0.015` in the block gives -1.5% a year at full devastation.
 - A one-month population change is dominated by disease outbreak timing: in a 1462 test, locations under 80% fill gained between -146k and +162k per month, while the same locations without disease, war or occupation gained 57k to 114k every month.
 
+## Slaves: the Good and the Pops (exe 1.4.10, static, 2026-12-22)
+
+Keywords: slaves, slaves_goods, slave trade, slave market, building_enslavement_power, unemployed_slave_promotion, TRADE_SLAVE_FACTOR, SLAVE_MONTHLY_MAX_DISTRIBUTION, exe trace
+Related: [Pop caps, promotion and demotion (exe 1.4.9 and game, 2026-12-04)](#pop-caps-promotion-and-demotion-exe-149-and-game-2026-12-04), [Prices, Demand and Markets](economy.md#prices-demand-and-markets)
+
+Decoded from Ghidra only; not yet checked on a live game.
+
+- The good and the pops are two separate systems. A building makes `slaves_goods` from its inputs and staff, and uses no slave pops for it. A building that consumes `slaves_goods` gets no pops from it. The only link is a trade of the good between two markets, which also moves pops.
+- Trade move (`977_SlaveryImports`, `0x143cc0890`): pops moved per month, in thousands = trade volume x backed share x `TRADE_SLAVE_FACTOR` (0.2).
+- Backed share (`0x142e097c0`) = min(1, source pops in thousands / total slave export volume of the source market). Source pops are all slave pops, employed ones too, in locations of that market with a building that has a method producing `slaves_goods`. Staff and output of the building are not read. A market with exports but no such building passes on the backed share of its own imports, up to two passes.
+- The importing market splits each trade equally between all its locations below their slave cap, and does not read how many slaves each one needs. With no such location, the good arrives and no pops move. Source locations are emptied in list order.
+- Move inside a market (`977_SlaveryDistribution`, `0x143cc4550`): slaves over the cap of their location go to locations of the same market under their cap, in any country. No good, trade or slave market is needed. A location receives at most `SLAVE_MONTHLY_MAX_DISTRIBUTION` (0.25 = 250 pops) per month. The largest need goes first, and sources are chosen at random, weighted by surplus.
+- Both moves skip locations whose owner has `slavery_blocked`, as receivers. The move inside a market also skips them as sources.
+- The slave cap is the job slots of buildings with `pop_type = slaves`. With `allow_rgo_slave_demand`, free RGO jobs count as need too, and each 1,000 free RGO jobs demand 0.2 `slaves_goods`.
+- Who has `allow_rgo_slave_demand` in vanilla: the Muslim, folk and tonal religion groups, and colonial nations (`subject_modifier` of `colonial_nation`). Christian, dharmic, buddhist and israelite countries do not have it. `has_slavery` is true for every country at the start, so it does not separate them. Vanilla starts with 29.6 million slaves in 1,783 locations, 20.7 million of them in Delhi (1.4.10 setup files, 2026-12-22).
+- Enslavement (`0x143993650`): each building with `building_enslavement_power` converts power x level x employment share (in thousands) per month, at most 1% of the chosen pop. It chooses the largest eligible pop of type peasants, laborers or tribesmen in its own location.
+- Eligible, judged against the building's owner: the religion differs, the religion group differs if the owner's group has `allow_slaves_of_same_group = no`, and the culture is not primary or accepted. `any_pop_can_be_slave` lifts all three.
+- Captives of war (`0x14318ad60`): the occupier needs `auto_slave_raid`, or `auto_slave_raid_different_religion` and a different religion from the location owner. It takes `ENSLAVE_AT_OCCUPATION` x (1 + `slave_raid_efficiency`) of one pop: the largest eligible peasants, laborers or tribesmen pop. Each location has a cooldown of `ENSLAVE_AT_OCCUPATION_DAY_COOLDOWN` days. Privateers use the same function, with a monthly chance of `MONTHLY_PRIVATEER_SLAVE_CHANCE` in 1000.
+- Captive destination (`GetSlaveDestinationForCountry`, `0x14318bc50`), also used for sold prisoners: a random location from the first group that is not empty. (1) Locations the captor owns with a building that can make `slaves_goods`, in the same market as the raided location, if the pop is not of the captor's religion or primary or accepted culture. (2) Any location the captor owns with such a building. (3) Owned locations in the same part of the world as the capital (exact geographic level not decoded). (4) The capital. The search does not read slave jobs, building level or the slave cap. It checks the location's owner, not the building's owner.
+- Freeing (monthly pop pass `0x143398c50`): a slave pop that is not eligible for the location owner, or any slave pop under `slavery_blocked`, becomes peasants at once and in full. An exception holds it if it is eligible for a foreign country with an enslaving building in the location. In a month with no such freeing, unemployed slaves x `unemployed_slave_promotion` become peasants.
+
 ## Moving Pops Between Countries: add_pop Merges, Destroy Before Copy
 
 Keywords: move pops, add_pop, destroy_pop, merge, transfer pops

@@ -960,6 +960,20 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Clearing rubble is now free and takes 120 days. Each cleared level sells 20 masonry, 10 lumber and 10 stone to the local market, and the money from the sale goes to local wealth. Team discussions poointed towards rubble being something that historically helped with construction by providing already refined materials.
   - Rubble no longer employs laborers or has a stone producing production method.
   - Estates can always clear rubble, even with no wealth or while in debt in the location
+- Slave rework. One Slaves good is now a month of work by 1,000 slaves
+  - New Slave Quarters employ 1,000 slaves per level and need only provisions. They have room for 20% of the population and are the only source of the Slaves good. Captives taken in war are sent there
+  - Towns with slaves in 1337 start with 1 to 5 levels of Slave Quarters, and the slaves who work there stay slaves. All other slaves still become peasants at the start
+  - Slave Markets and Slave Centers now only enslave people and no longer make the Slaves good
+  - New Rural Slave Market for rural settlements: a quarter of the enslavement for half the upkeep. It becomes a Slave Market when the settlement becomes a town
+  - Slave Markets, Slave Quarters and slave labor in RGOs need the modifier "Slaves working with Raw Materials" (Muslim, folk and tonal religions, and colonial nations). Other countries can build the markets and quarters overseas only
+  - Slave Centers can be built where most people follow our religion, and disappear when there is no one left to enslave and no slaves are left
+  - Burghers reclaim Slave Markets in locations with no one left to enslave
+  - Estates never reclaim Slave Quarters
+  - RGOs have a slave labor slot. Slaves equal to a quarter of the workforce of the RGO make as much as its basic method, at every tier: 0.1625 Slaves for 0.5 output in a basic mine, 0.0875 for 0.95 in a tier 4 mine
+  - The Slaves good has a base price of 0.5, down from 1.5, and a transport cost of 0.25, down from 1
+  - Plantations use 0.083 Slaves per level, down from 0.25
+  - Slave barracks use 0.083 Slaves for every 1,000 slaves they employ and buy food for them. Mamluk and Saqaliba Barracks employ 1,000 slaves, down from 2,000. Ghilman Barracks give 0.064 manpower, up from 0.052, and Saqaliba Barracks 0.022, up from 0.01
+  - Trading 1 unit of Slaves moves 83 slaves a month, down from 200
 
 #### Government and Estates
 - Reduce T1 Local Governor and Lieutenancy upkeep cost
