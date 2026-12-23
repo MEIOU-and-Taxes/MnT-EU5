@@ -972,7 +972,7 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
   - Estates never reclaim Slave Quarters
   - RGOs have a slave labor slot. Slaves equal to a quarter of the workforce of the RGO make as much as its basic method, at every tier: 0.1625 Slaves for 0.5 output in a basic mine, 0.0875 for 0.95 in a tier 4 mine
   - The Slaves good has a base price of 0.5, down from 1.5, and a transport cost of 0.25, down from 1
-  - Plantations use 0.083 Slaves per level, down from 0.25
+  - Plantations use 0.083 Slaves per level, down from 0.25, and buy the food of their slaves
   - Slave barracks use 0.083 Slaves for every 1,000 slaves they employ and buy food for them. Mamluk and Saqaliba Barracks employ 1,000 slaves, down from 2,000. Ghilman Barracks give 0.064 manpower, up from 0.052, and Saqaliba Barracks 0.022, up from 0.01
   - Trading 1 unit of Slaves moves 83 slaves a month, down from 200
 
