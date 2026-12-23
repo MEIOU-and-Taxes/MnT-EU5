@@ -6,10 +6,6 @@
   - The Borough Privileges advance, which unlocks generic specialization Urban Rights, has been moved from the Age of Discovery to the Age of Renaissance (banking tree) so it is available earlier
 - Change scaling production efficiency to 1% per additional building level, not modified by current age
 - Buildings that only boost the output of goods in their location, without producing anything themselves, are now Infrastructure buildings: mercury patios, smelters, windmills, sawmills and the special buildings doing the same. They are no longer left unstaffed by employment systems that staff the most profitable buildings first, and they moved out of other building categories, which also affects the categories' triggers.
-- Moving between different topographies now changes proximity cost, so proximity drops faster into hills, wetlands and mountains. Terrain can raise the cost of a step to 2.5 times at most
-- Buildings that the Crown pays a salary for now show it as a Crown Salary modifier
-- The Bailiff is disabled, and existing ones are removed. Governors and the Bailiff's Court cover what it did
-- The Windmill is back: +20% wheat output, one per location, wherever wheat can grow
 
 
 ### Initial test-release v0.1
@@ -877,8 +873,7 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - War score efficiency grows with the average tax base per location in the world so late game conquest scaling is more reasonable.
   - Conquered land now adds +25% separatism instead of +50%
   - Increase settler pull from newly conquered land has been removed
-  - Looting causes five times the antagonism and war exhaustion
-  - Antagonism from looting now fades by 5 a year, up from 2
+  - Looting wealth causes five times the antagonism and twice the amount of war exhaustion
 - Restore Kingdom of Lombardy Cabinet Action for Milan nerfed to be less OP within our Autonomous Integration system
   - From 1.5 montly integration to 0.5
 
@@ -928,26 +923,21 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
   | Tribesmen |           0 |        0 |                  0 |               0 |
   - Subsistence workers are exempted from paying for their provisions demands. Excess provisions, as well as 'common goods' added as a new direct income stream to local wealth.
   - Wages are no longer paid for subsistence output
-  - Forts, naval buildings, guards and manpower buildings buy the food of their soldiers as upkeep. Manpower buildings now buy exactly what their soldiers eat, 0.15 provisions per level, down from 0.35 to 1.05
-  - Idle peasants and slaves grow less food: 1.2 → 1.1 per 1,000. The four villages make 1.1 food per level, and the farming, fishing and forest villages no longer make or use staple crops, fish and wild game
-  - New Ration Wages: a job feeds its worker. Local employers pay for the provisions of every pop with a job, and the location loses the same share of production efficiency that this takes of its output, up to 25%. The Standard Wage, the old Wage Rate, comes on top of that
-  - Pops without a job still eat from their estate's local wealth
-  - Neglect no longer lowers the Standard Wage
-  - New map modes: Ration Wage Rate, and Local Wages for both together. The Wage Rate map mode is now Standard Wage Rate
   - Market food price lowered back to 0.05. Due to this not being removable, this cost is simply abstracted as the cost of moving food to a province within the market. Food purchase cost discount removed.
 - Provinces keep up to 95% of their food stockpile capacity, up from 75%, and sell the rest to the market plus their surplus each month. The market no longer refills provinces above that. This ends a vanilla loop where provinces sold food one month and bought it back the next, causing massive fluctuations in income
 
 #### Markets and Trade
-- Trade weight of packaged provisions lowered from 1 to 0.25, and of wheat and legumes from 1 to 0.75
-- Settlements give +1% yearly population growth, and their upkeep can use only stone, only masonry or only lumber instead of stone and lumber
-- Gravel roads cost 20 gold per distance, up from 8, and paved roads 40, up from 25
-- Proximity cost over land, with open land at 30: gravel road 26 → 22, paved road 23 → 18, modern road 16 → 14, railroad 8 → 10. River 23 → 18 upstream, the same as a paved road, and 19 → 14 downstream, the same as a modern road
 - Market stockpile size is now dynamic and follows 1/10th of market food stockpile size. Existing market stockpile modifiers have been raised.
   - Goods stockpiles now add 1% of the goods they hold as additional supply, available only for trade, in the market.
   - Additional supply from goods stockpiles now affects goods prices.
 - Base trade range modifiers reverted to vanilla values. This means a lower base trade distance and larger relative increases over time. Trade capacity costs now grow half as fast with route distance past the trade range
   - Each generic light ship advance now gives +10% sea trade efficiency, and each generic supply cart advance now gives +10% land trade efficiency
   - Merchants' Quarters now give +2 trade advantage, trade capacity and burgher trade capacity, up from +1.5, and Grand Marketplaces give +3, up from +2
+- Market/Staple Town Rights tweaks:
+  - No longer gives double the amount of intended marketplace levels
+  - Harbor capacity -> trade embark/disembark efficiency (for the staple rights)
+  - Market access -> local trade capacity modifier (for the market rights)
+  - All give some local burgher power
 
 #### Buildings and RGOs
 - RGO tiers are now more expensive with each upgrade. Cost per level scaling has been removed due to AI being unable to understand it.
@@ -965,20 +955,10 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Clearing rubble is now free and takes 120 days. Each cleared level sells 20 masonry, 10 lumber and 10 stone to the local market, and the money from the sale goes to local wealth. Team discussions poointed towards rubble being something that historically helped with construction by providing already refined materials.
   - Rubble no longer employs laborers or has a stone producing production method.
   - Estates can always clear rubble, even with no wealth or while in debt in the location
-- Slave rework. One Slaves good is now a month of work by 1,000 slaves
-  - New Slave Quarters employ 1,000 slaves per level and need only provisions. They have room for 20% of the population and are the only source of the Slaves good. Captives taken in war are sent there
-  - Towns with slaves in 1337 start with 1 to 5 levels of Slave Quarters, and the slaves who work there stay slaves. All other slaves still become peasants at the start
-  - Slave Markets and Slave Centers now only enslave people and no longer make the Slaves good
-  - New Rural Slave Market for rural settlements: a quarter of the enslavement for half the upkeep. It is lost when the settlement becomes a town
-  - Slave Markets, Slave Quarters and slave labor in RGOs need the modifier "Slaves working with Raw Materials" (Muslim, folk and tonal religions, and colonial nations). Other countries can build the markets and quarters overseas only
-  - Slave Centers can be built where most people follow our religion, and disappear when there is no one left to enslave and no slaves are left
-  - Burghers reclaim Slave Markets in locations with no one left to enslave
-  - Estates never reclaim Slave Quarters
-  - RGOs have a slave labor slot. Slaves equal to a quarter of the workforce of the RGO make as much as its basic method, at every tier: 0.1625 Slaves for 0.5 output in a basic mine, 0.0875 for 0.95 in a tier 4 mine
-  - The Slaves good has a base price of 0.5, down from 1.5, and a transport cost of 0.25, down from 1
-  - Plantations use 0.083 Slaves per level, down from 0.25, and buy the food of their slaves
-  - Slave barracks use 0.083 Slaves for every 1,000 slaves they employ and buy food for them. Mamluk and Saqaliba Barracks employ 1,000 slaves, down from 2,000. Ghilman Barracks give 0.064 manpower, up from 0.052, and Saqaliba Barracks 0.022, up from 0.01
-  - Trading 1 unit of Slaves moves 83 slaves a month, down from 200
+- Caravan stop now requires camels instead of horses to build and its trade capacity got a nerf (1 -> 0.8)
+- Requirements for Locations to be able to build Horse RGO-buildings loosened
+  - Hills and Plateau topography Locations are now eligible
+  - Cold Steppe and Hot Steppe Climates are now eligible
 
 #### Government and Estates
 - Reduce T1 Local Governor and Lieutenancy upkeep cost
@@ -993,13 +973,9 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
   - Estates no longer have a national limit on how much gold they move into their locations each month
 - A neglected estate lowers pop demand by 10% instead of 5% per level
   - Neglected peasants lower the growth of peasants, laborers and soldiers by 5% instead of 0.05%
-- The Standard Wage now raises local pop demand by 5% per wage percent
-- Estate buildings now cost about 1 gold a month per level in upkeep goods, up from 0.06 to 0.53. The few that already cost more are unchanged
+- The wage rate now raises local pop demand by 5% per wage percent
 - Estates can now reclaim poorly performing production buildings, estate buildings that are pushing them too far into neglect
   - Estates take down the estate buildings of an estate that has no power in the location, one level per turn, and keep the refund
-- The Agricultural Cultivation reform now also moves the country towards Traditionalist by 0.2 a month
-- The Milan event "A United Realm" needs 10% less average control: 50% at 0 stability and 40% at 100, down from 60% and 50%
-  - Milan can revoke the Visconti City States privilege at 40% average control, down from 50%
 
 #### Religion and Disasters
 - Muslim countries can now import wine, beer and liquor
@@ -1019,10 +995,6 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
   - Great powers consider their Conquer Desires 4x more strongly when making alliances, regional powers 2x, and hegemons 10x
 - New alliance decline reason "Their Enemies Would Become Ours": a country is less willing to ally or stay allied with a nation whose rivals and threats are new and dangerous.
   - New alliance decline reason "Allied to Their Enemy": -30 when a country is already allied to a rival or threat of the other
-- AI great powers and regional powers now seek out smaller countries that border their rivals, improve relations with them and guarantee them. Opinion matters more, up to +25
-  - They no longer guarantee a country whose land they want, and are less willing to guarantee other AI countries
-- Each guarantee costs 0.2 more diplomatic capacity for every other guarantee the country gives. AI countries lose interest with each one and stop when the next would not fit
-- Regional powers can no longer be guaranteed, like great powers, and a guarantee ends when the protected country becomes one
 - An alliance with a country that has a larger economy costs more diplomatic capacity. The economy factor has been increased from 2 to 4, and its cap from 3 to 6
 
 ### AI
@@ -1031,12 +1003,6 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - AI great powers and regional powers now annex their vassals more aggressively and stop releasing new ones
 - AI gold importance now compares a country's treasury to its own tax base, not to a world average. A country in debt or with a small treasury values gold more
   - Small countries now need a baseline amount of saved gold, so they no longer feel rich and waste their money before being able to consider buildings.
-- AI countries now start wars while they are already at war, and wait less between wars. Aggressive countries fight up to 3 wars at once, defensive ones fight 1, and isolationists never start one this way
-  - They only attack AI neighbors, or AI neighbors of their subjects, when they expect to win against the target with its allies and guarantors. Like any country, they cannot declare war while their levies are raised. Each war they already fight raises the win chance they need by 10%. A war without a casus belli costs them far more stability
-  - They start no such war while the countries angry enough to form a coalition have more than 75% of their strength, and none without a casus belli while anyone is close to joining a coalition
-- AI countries in debt or saving money keep paying for stability
-- AI armies and fleets attack with a smaller advantage, chase enemies for longer, and rely more on regulars than on levies
-- AI countries hold out for bigger peace deals in the first 3 years of a war and tire of war later
 
 #### Performance
 - Due to a variety of optimizations, Obsever games in 1837 are now running 25% faster than v0.3.0. Around 20 seconds faster per year.
@@ -1048,7 +1014,7 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Stockpiles now add 1% of their stockpile to the market as available trade supply.
 - Supply from stockpiles now affects goods prices.
 - New good: Packaged Provisions, which lets prepared food be traded between markets.
-- Three buildings now handle provisions. They replace the fishmonger, butcher, game warden and produce market
+- Three buildings now handle provisions. They replace the windmill, fishmonger, butcher, game warden and produce market
   - Provisions Market: turns food goods into provisions
   - Provisions Export Market: turns food goods and packaging into packaged provisions
   - Provisions Import Market: turns packaged provisions into provisions
@@ -1069,3 +1035,94 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - The building tooltip has a lock button that keeps the production methods as the player set them
 - Production method slots with many methods wrap to a new row
 - The location population tooltip lists its population capacity modifiers in a compressed format with details on hover.
+
+##### 0.3.2
+
+### Balance
+
+#### Proximity and Governors
+- Proximity reworked to be more forgiving in similar terrains and harsher at transitions.
+  - Moving between different topographies now changes proximity cost scaled by the difficulty in making the transition. Flatland to Mountains applies more of a penalty than Mountains to Mountains. This is in addition to the baseline effect of the topography on proximity efficiency.
+  - Final proximity costs of traversing via roads and rivers generally reduced. No Infrastructure 30 -> 30, Gravel road 26 → 22, paved road 23 → 18, modern road 16 → 14, railroad 8 → 10. River 23 → 18 upstream, the same as a paved road, and 19 → 14 downstream, the same as a modern road
+  - Gravel roads cost 20 gold per distance, up from 8, and paved roads 40, up from 25
+- The Itinerant Court Seat gives 70 proximity, up from 40 to improve Castille's performance.
+- The Bailiff is disabled, and existing ones are removed as it had no clear role with new buildings introduced.
+
+#### Warfare
+- Antagonism from looting decays by 5 a year, up from 2
+
+#### Food and Wages
+- New Local Wealth feature: Ration Wages. Instead of driving the entire world into permanent wealth wages will now rise to cover provisions expenses. These Ration wages do not rovide the same pop demand and migration attraction benefits as the Wage Rate, which has been renamed to Standard Wages.
+- Neglect no longer lowers the Standard Wage
+- Subsistence agriculture output reduced from 1.2->1.1
+- The four villages now make 1.1 provisions directly instead of making a food good then turning it into provisions.
+- All soldier worked maintenance buildings now pay for their workers provisions as building upkeep.
+
+#### Slavery
+- Slave rework. One Slaves good is now a month of work by 1,000 slaves and is consistently sized across all production methods.
+  - RGOs now have a slave labor production method slot. These methods take the Slave good as an input, scaled to 1/4 the size of the employees working the building, and produce the same amount of output as the best basic extraction method currently unlocked. 
+  - New Slave Quarters building employ 1,000 slaves per level and produces 1.0 Slave good with provisions as an input. They are the only source of the Slaves good
+  - Towns with slaves in 1337 start with 1 to 5 levels of Slave Quarters. All other slaves still become peasants at game start
+  - Slave Markets and Slave Centers now only enslave people and no longer make the Slaves good
+  - A new Rural Slave Market building has been added for rural settlements which produces a quarter of the enslavement for half the upkeep. It employs 25 Burghers.
+  - Slave Markets, Slave Quarters and slave labor in RGOs need the modifier "Slaves working with Raw Materials" (Muslim, folk and tonal religions, and colonial nations). Other countries can build the markets and quarters overseas only
+  - Slave Centers are no longer blocked from locations whose dominant religion is the builder's
+  - Slave Centers are now removed when there is no one left to enslave and no slaves are left
+  - Burghers reclaim Slave Markets in locations with no one left to enslave
+  - The Slaves good has a base price of 0.5, down from 1.5, and a transport cost of 0.25, down from 1. Both are intended to maintain its viability as a trade good and input good.
+  - Plantations use 0.083 Slaves per level, down from 0.25, and also require enough provisions as input to feed them.
+  - Slave barracks use 0.083 Slaves for every 1,000 slaves they employ and also require enough provisions as input to feed them. Mamluk and Saqaliba Barracks employ 1,000 slaves, down from 2,000. Ghilman Barracks give 64 monthly manpower, up from 52, and Saqaliba Barracks 22, up from 10
+  - Trading 1 unit of Slaves moves 83 slaves a month, down from 200. It's intended that it takes 1 year of trading 1 Slave good to move 1000 Slave pops.
+
+#### Buildings and Trade
+- The Windmill is back, its vanilla function is restored with +20% wheat output instead of +10% and can be built wherever wheat can be grown.
+- Fiber crops, chili and silk farms get a second tier for their RGO: Retting Ponds (New World Crops), Chili Seedbeds (the same Age of Reformation tech as coffee, cocoa and tea) and Mulberry Groves (Silk Guild tech, which also gives 25% more silk farm levels). Like the other second tiers they make 1.5 per level instead of 1 with fewer workers
+- Settlements give +1% yearly population growth again, and their upkeep can now use stone, masonry, or lumber instead of stone and lumber
+- Estate buildings now cost about 1 gold a month per level in upkeep goods, up from 0.06 to 0.53. The few that already cost more are unchanged
+- Estates can no longer build Village Granaries, maybe they'll find a new obsession
+- Trade weight of packaged provisions lowered from 1 to 0.25, and of wheat and legumes from 1 to 0.75
+- Ternate, Tidore and Amassing get +10 cloves RGO size
+
+#### Centers of Importance
+- With all the new features our Centers of Imortance needed a face lift as something to strive towards. Formatted as Local | Regional | Continental | world
+  - Trade: +5 | +10 | +25 | +50 trade capacity and trade advantage, instead of burgher trade caacity
+  - Production: +2.5% | +5% | +10% | +20% production efficiency, up from 1% | 2.5% | 5% | 10%
+  - Culture: now also gives
+    - +1 | +2.5 | +5 | +10 pop assimilation speed
+    - +1 | +2.5 | +5 | +10 pop conversion speed
+    - +0.1 | +0.25 | +0.5 | +1 migration attraction
+  - Education: now also give
+    - +10% | +25% | +50% | +100% institution growth
+    - +10% | +25% | +50% | +100% monthly development growth
+
+#### Government
+- The Agricultural Cultivation reform now also moves the country towards Traditionalist by 0.2 a month
+- The Milan event "A United Realm" needs 10% less average control: 50% at 0 stability and 40% at 100, down from 60% and 50%
+  - Milan can revoke the Visconti City States privilege at 40% average control, down from 50%
+
+### Diplomacy
+- AI great powers and regional powers now seek out smaller countries that border their rivals, improve relations with them and guarantee them. Opinion matters more when deciding who to offer guarantees to, up to +25
+  - The AI will not guarantee a country whose land they want
+- Each guarantee offered raises the dilomatic capacity cost by 0.2 for all existing guarantees. AI are less likely to offer guarantees the more they have.
+- Regional powers can no longer be guaranteed, like great powers. Rising to great power status will turn an existing guarantee into an alliance.
+
+### AI (With some influence from Xorme for warfare behavior changes)
+- AI countries can now start wars against their neighbors while they are already at war if they don't have levies raised, and wait less between wars. Aggressive countries fight up to 3 wars at once, defensive ones fight 1, and isolationists never start multi front wars. They take into account potential coalitions but will use no CB wars if their antagonism is low and stability is high.
+- AI armies and fleets attack with a smaller advantage, chase enemies for longer, and rely more on regulars than on levies
+- AI countries hold out for bigger peace deals in the first 3 years of a war and tire of war later
+- AI countries in debt or saving money pay more to try to get out of stability deficits
+- AI countries now also choose production buildings by the total profit they would make rather than only considering government profit
+- AI countries running a larger deficits value gold more
+- AI countries place governors better: they now predict how far a new governor would reach with the game's own proximity calculation
+
+### Fixes
+- AI countries build rural buildings again in provinces with a town(All I want for Christmas is this bug to be fixed)
+- AI countries are no longer blocked from converting provisions buildings to export or import markets if they have less than 250 gold
+- The economy window shows Farming and Extraction output again
+- Estates can no longer plan lan more buildings than their local construction limit allows
+
+### Quality of Life
+- Buildings that the Crown pays a salary for now show it as a Crown Salary modifier
+- New map modes: Ration Wage Rate, and Local Wages for both together. The old Wage Rate map mode is now Standard Wage Rate
+- Building lists show five or six production methods three to a line, so the icons no longer spill out of the row
+- Calculations in tooltips use real multiply and divide signs
