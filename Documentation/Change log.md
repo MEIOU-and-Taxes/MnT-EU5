@@ -939,6 +939,7 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Base trade range modifiers reverted to vanilla values. This means a lower base trade distance and larger relative increases over time. Trade capacity costs now grow half as fast with route distance past the trade range
   - Each generic light ship advance now gives +10% sea trade efficiency, and each generic supply cart advance now gives +10% land trade efficiency
 - Trade weight of packaged provisions lowered from 1 to 0.25, and of wheat and legumes from 1 to 0.75
+- Gravel roads cost 20 gold per distance, up from 8, and paved roads 40, up from 25
 - Proximity cost over land, with open land at 30: gravel road 26 → 22, paved road 23 → 18, modern road 16 → 14, railroad 8 → 10. River 23 → 18 upstream, the same as a paved road, and 19 → 14 downstream, the same as a modern road
   - Merchants' Quarters now give +2 trade advantage, trade capacity and burgher trade capacity, up from +1.5, and Grand Marketplaces give +3, up from +2
 
