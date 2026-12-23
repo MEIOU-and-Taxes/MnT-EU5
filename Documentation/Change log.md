@@ -1099,6 +1099,9 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - The Agricultural Cultivation reform now also moves the country towards Traditionalist by 0.2 a month
 - The Milan event "A United Realm" needs 10% less average control: 50% at 0 stability and 40% at 100, down from 60% and 50%
   - Milan can revoke the Visconti City States privilege at 40% average control, down from 50%
+- Buff Innovativeness and Capital Economy Societal Values
+  - Capital Economy max Production Effiency bonus from 10% to 25%
+  - Innovativeness now grants up to 0.15 monthly base Research Speed
 
 #### Institutions
 - Increase distance divisor for institution trade spread to allow institutions to spread from trade again.
