@@ -12,11 +12,12 @@ systems to interact with wealth without accidentally breaking it or needing to u
 - Local Neglect:                This is debt held by the estate in a location. It grants negative modifiers and must be paid off before investment can rise.
 - Gross Output:                 This is the sum value of all goods produced in a location, along with the value of local subsistence agriculture and local 
                                 base production of goods multiplied by their current prices. It is updated yearly.
-- Wage Rate:                    This is the percentage of gross output, less subsistence output, that is paid directly into local wealth. The wage rate
+- Standard Wage:                This is the percentage of gross output, less subsistence output, that is paid directly into local wealth. The Standard Wage
                                 also applies an equivalent production efficiency penalty to pay for itself. It is cached yearly in the Estate Update.
-- Ration Wages:                   A job has to feed its worker. Employers pay for the provisions of every estate, and wages come on top of that. It has
-                                no limit. The location pays with a production efficiency penalty equal to the share of gross output, less subsistence
-                                output, that it takes. It does not repay Local Neglect. It is cached yearly.
+- Ration Wages:                 A job feeds its worker. Employers pay for the provisions of every pop with a job, and the Standard Wage comes on top.
+                                The location pays with a production efficiency penalty equal to the share of its output that the food costs. The output is
+                                measured without both wage penalties, or the rate would rise each year. The rate stops at 25%. Pops without a job eat from
+                                their estate's local wealth. Forts, military buildings and Slave Quarters buy the food of their own workers. It is cached yearly.
 - Subsistence Income:           The workers own their subsistence output, so no wages are paid on it. Instead the subsistence output, less the food the
                                 unemployed peasants eat at the provisions price, is paid into local wealth and split between estates like wages.
                                 It is updated yearly in the Survey.

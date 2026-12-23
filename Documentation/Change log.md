@@ -924,24 +924,25 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
   | Tribesmen |           0 |        0 |                  0 |               0 |
   - Subsistence workers are exempted from paying for their provisions demands. Excess provisions, as well as 'common goods' added as a new direct income stream to local wealth.
   - Wages are no longer paid for subsistence output
-  - Farms, fisheries, herds, hunting RGOs, food villages and the Provisions Markets now buy provisions for their own workers. The peasants, laborers and soldiers of the location pay for that much less, and the market's provisions demand no longer counts that food twice
   - Forts, naval buildings, guards and manpower buildings buy the food of their soldiers as upkeep. Manpower buildings now buy exactly what their soldiers eat, 0.15 provisions per level, down from 0.35 to 1.05
   - Idle peasants and slaves grow less food: 1.2 → 1.1 per 1,000. The four villages that replace this food make 1.1 per level too.
-  - New Ration Wages: local employers pay for the provisions of every estate, and wages come on top of that. Estates no longer pay for food from local wealth. The location loses the same share of production efficiency that Ration Wages takes of its output
-  - Neglect no longer lowers the wage rate
+  - New Ration Wages: a job feeds its worker. Local employers pay for the provisions of every pop with a job, and the location loses the same share of production efficiency that this takes of its output, up to 25%. The Standard Wage, the old Wage Rate, comes on top of that
+  - Pops without a job still eat from their estate's local wealth
+  - Neglect no longer lowers the Standard Wage
+  - New map modes: Ration Wage Rate, and Local Wages for both together. The Wage Rate map mode is now Standard Wage Rate
   - Market food price lowered back to 0.05. Due to this not being removable, this cost is simply abstracted as the cost of moving food to a province within the market. Food purchase cost discount removed.
 - Provinces keep up to 95% of their food stockpile capacity, up from 75%, and sell the rest to the market plus their surplus each month. The market no longer refills provinces above that. This ends a vanilla loop where provinces sold food one month and bought it back the next, causing massive fluctuations in income
 
 #### Markets and Trade
+- Trade weight of packaged provisions lowered from 1 to 0.25, and of wheat and legumes from 1 to 0.75
+- Settlements give +1% yearly population growth, and their upkeep can use only stone, only masonry or only lumber instead of stone and lumber
+- Gravel roads cost 20 gold per distance, up from 8, and paved roads 40, up from 25
+- Proximity cost over land, with open land at 30: gravel road 26 → 22, paved road 23 → 18, modern road 16 → 14, railroad 8 → 10. River 23 → 18 upstream, the same as a paved road, and 19 → 14 downstream, the same as a modern road
 - Market stockpile size is now dynamic and follows 1/10th of market food stockpile size. Existing market stockpile modifiers have been raised.
   - Goods stockpiles now add 1% of the goods they hold as additional supply, available only for trade, in the market.
   - Additional supply from goods stockpiles now affects goods prices.
 - Base trade range modifiers reverted to vanilla values. This means a lower base trade distance and larger relative increases over time. Trade capacity costs now grow half as fast with route distance past the trade range
   - Each generic light ship advance now gives +10% sea trade efficiency, and each generic supply cart advance now gives +10% land trade efficiency
-- Trade weight of packaged provisions lowered from 1 to 0.25, and of wheat and legumes from 1 to 0.75
-- Settlements give +1% yearly population growth, and their upkeep can use only stone, only masonry or only lumber instead of stone and lumber
-- Gravel roads cost 20 gold per distance, up from 8, and paved roads 40, up from 25
-- Proximity cost over land, with open land at 30: gravel road 26 → 22, paved road 23 → 18, modern road 16 → 14, railroad 8 → 10. River 23 → 18 upstream, the same as a paved road, and 19 → 14 downstream, the same as a modern road
   - Merchants' Quarters now give +2 trade advantage, trade capacity and burgher trade capacity, up from +1.5, and Grand Marketplaces give +3, up from +2
 
 #### Buildings and RGOs
@@ -988,7 +989,7 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
   - Estates no longer have a national limit on how much gold they move into their locations each month
 - A neglected estate lowers pop demand by 10% instead of 5% per level
   - Neglected peasants lower the growth of peasants, laborers and soldiers by 5% instead of 0.05%
-- The wage rate now raises local pop demand by 5% per wage percent
+- The Standard Wage now raises local pop demand by 5% per wage percent
 - Estate buildings now cost about 1 gold a month per level in upkeep goods, up from 0.06 to 0.53. The few that already cost more are unchanged
 - Estates can now reclaim poorly performing production buildings, estate buildings that are pushing them too far into neglect
   - Estates take down the estate buildings of an estate that has no power in the location, one level per turn, and keep the refund
