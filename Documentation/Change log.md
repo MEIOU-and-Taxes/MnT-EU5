@@ -9,6 +9,7 @@
 - Moving between different topographies now changes proximity cost, so proximity drops faster into hills, wetlands and mountains. Terrain can raise the cost of a step to 2.5 times at most
 - Buildings that the Crown pays a salary for now show it as a Crown Salary modifier
 - The Bailiff is disabled, and existing ones are removed. Governors and the Bailiff's Court cover what it did
+- The Windmill is back: +20% wheat output, one per location, wherever wheat can grow
 
 
 ### Initial test-release v0.1
@@ -1047,7 +1048,7 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Stockpiles now add 1% of their stockpile to the market as available trade supply.
 - Supply from stockpiles now affects goods prices.
 - New good: Packaged Provisions, which lets prepared food be traded between markets.
-- Three buildings now handle provisions. They replace the windmill, fishmonger, butcher, game warden and produce market
+- Three buildings now handle provisions. They replace the fishmonger, butcher, game warden and produce market
   - Provisions Market: turns food goods into provisions
   - Provisions Export Market: turns food goods and packaging into packaged provisions
   - Provisions Import Market: turns packaged provisions into provisions
