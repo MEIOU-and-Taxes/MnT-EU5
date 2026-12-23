@@ -925,7 +925,7 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
   - Subsistence workers are exempted from paying for their provisions demands. Excess provisions, as well as 'common goods' added as a new direct income stream to local wealth.
   - Wages are no longer paid for subsistence output
   - Forts, naval buildings, guards and manpower buildings buy the food of their soldiers as upkeep. Manpower buildings now buy exactly what their soldiers eat, 0.15 provisions per level, down from 0.35 to 1.05
-  - Idle peasants and slaves grow less food: 1.2 → 1.1 per 1,000. The four villages that replace this food make 1.1 per level too.
+  - Idle peasants and slaves grow less food: 1.2 → 1.1 per 1,000. The four villages make 1.1 food per level, and the farming, fishing and forest villages no longer make or use staple crops, fish and wild game
   - New Ration Wages: a job feeds its worker. Local employers pay for the provisions of every pop with a job, and the location loses the same share of production efficiency that this takes of its output, up to 25%. The Standard Wage, the old Wage Rate, comes on top of that
   - Pops without a job still eat from their estate's local wealth
   - Neglect no longer lowers the Standard Wage
