@@ -1000,6 +1000,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
   - Great powers consider their Conquer Desires 4x more strongly when making alliances, regional powers 2x, and hegemons 10x
 - New alliance decline reason "Their Enemies Would Become Ours": a country is less willing to ally or stay allied with a nation whose rivals and threats are new and dangerous.
   - New alliance decline reason "Allied to Their Enemy": -30 when a country is already allied to a rival or threat of the other
+- AI great powers and regional powers now seek out smaller countries that border their rivals, improve relations with them and guarantee them. Opinion matters more, up to +25
+  - They no longer guarantee a country whose land they want, and are less willing to guarantee other AI countries
 - An alliance with a country that has a larger economy costs more diplomatic capacity. The economy factor has been increased from 2 to 4, and its cap from 3 to 6
 
 ### AI
