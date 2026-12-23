@@ -64,6 +64,10 @@ How gold is valued:
 - A country with a low profit margin values gold more: weight x (1 + `AI_GOLD_COST_UTIL_FROM_LOW_PROFIT_MARGIN` x (1 - margin / `AI_PROFIT_MARGIN_TARGET`)), margin = median monthly balance / income. This margin is the country's, not the building's.
 - Monthly incomes count for many months. The country discount d sets how many: T = 1 / (1 - d), d between 23/24 and 1 - 1/2400. A rich country (gold large against 50 x tax base) has d near the top, so it values future income more. A country in debt has a lower d, set by the slope of its loan interest.
 - Profit is delayed: it is multiplied by d to the power of the build months.
+- "Profit to state" and "estate enrichment" count location control. At control 0 both are 0 (MnT save of 1437, 1.4.10, 559 scored rows of Castile). The shortage terms, "used in construction" and "Missing military goods need" do not count control, so a building that fills a shortage scores nearly the same at control 0 as in the capital.
+- The gold a cost is valued from is the treasury minus the debt (591 gold with 300 debt is valued from 291).
+- `gold_importance_modifier` multiplies cost and profit alike. When the gold terms of a building sum below 0, a higher value pushes the score further down and drowns the shortage terms.
+- The 1.4.10 scorer is at 0x147ecf790. The `ai_debug` flag is at 0x14fc2d640 and `GameStateTick.ForceSerial` is at 0x14fb8b86e (matched by code bytes, capture works).
 
 Queue and starts:
 - The queue is the country's positive candidates, highest score first, scored at the last rebuild.
@@ -164,3 +168,17 @@ The pages `build-gates.md`, `modifier-valuation.md` and `economy-sliders.md` hol
 - The AI builds few roads and bridges and almost no governors. One mod's 10-year run had 160 road links, 5 bridge levels and 1 governor in the world (2026-10-09). Governors are placed by `HandleProximityBuildings` and are never scored. So `ai_construct_weight` and the road and governor defines change nothing, and `local_governor` was in none of 701 candidate lists. That routine runs only in countries with a tax base of at least `AI_LOCAL_GOVERNOR_TAX_BASE_THRESHOLD` (vanilla 100). It also runs only when a country rebuilds its queue: an empty queue every 6 months, a starving market, or `AI_CONSTRUCTIONS_CLEAR_QUEUE_MONTHS` (vanilla 60). Large countries always have a queue, so they look about once a decade. `AI_PROXIMITY_SOURCE_MINIMUM_DISTANCE` is 150.
 - The AI goes through its construction queue every max(`AI_CONSTRUCTION_DAILY_RANK_BASE_DIVISION` - 1 - level, 1) months, where level is the country's rank level. With the define at 6, a county does this every 5 months.
 - To change AI behavior, use the levers the engine scores: `ai_weight`, `ai_will_do`, `wants_this_policy_bias`, `ai_construct_weight`, the modifiers its utility reads, and AI-only modifiers like `revoke_privileges_importance_modifier`. Script that takes the action for the AI (for example `construct_building` or `revoke_estate_privilege` behind `is_ai`) goes around the AI's judgment and its costs. If a weight change does not move the AI, compare it with the weights of competing buildings in a save, and check the engine gates.
+
+## Building count limit: stack overflow crash
+
+Keywords: crash, stack overflow, EXCEPTION_STACK_OVERFLOW, building count, building_manager, late game, AI building, 4 MB stack
+Related: [AI building choice](#ai-building-choice), [More AI Building Facts](#more-ai-building-facts)
+
+Decoded from three 1.4.10 crash dumps (2026-12-17). Each dump crashed in a different MnT 500-year run, between 1824 and 1831.
+
+- An AI building function (`0x147ec97b0` in 1.4.10) puts one 8-byte slot per building in the world on the stack. It sizes the array from the building database count (`TPdxRefDatabase<CBuilding>`, game +0x108, then +0x14c68).
+- The game runs it on a task thread with a 4 MB stack. All three dumps had the same 35-frame call chain, and this one frame took about 4,044,000 bytes of it.
+- So the game crashes with `EXCEPTION_STACK_OVERFLOW` once the world holds about 505,000 building instances. The crash report gives no function names.
+- The count is of live buildings. The database reuses the slots of destroyed buildings: an MnT 1787 save held 456,219 buildings, and its highest slot index was 456,227.
+- One building instance is one building type in one location for one owner. Each company with the same foreign type in a location adds its own instance (1837 save: 330,412 instances, 301,539 location and type pairs). Levels do not add instances, so more building types and wider spread raise the count, and more levels do not.
+- In that MnT run the count rose from 146,431 in 1387 to 289,286 in 1587 and 456,219 in 1787.

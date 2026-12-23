@@ -35,6 +35,7 @@ Decoded in the monthly location pass `0x143395e70`. Checked on Florence in the v
 - `building_employment_size_amount` (building scope) is the jobs the building offers now: `employment_size` × level for an open building, 0 for an open building with input access 0 or potential profit below 0. A closed building (`is_opened = no`) still reads its full jobs while it hires nobody (Florence 1837: closed Mason offer 4.5, hired 0). So jobs the cap counts but no building offers = full size − (offered if open, else 0) (game, 1.4.9, 2026-12-05).
 - `local_<type>_desired_pop = -1` sized N takes N × 1,000 pops off the cap, the same unit as `employment_size`: size 2.48 showed -2,480 in Florence's burgher cap tooltip (game, 2026-12-05).
 - `unemployed_pops_of_pop_type_in_location` and the census "Unemployed <type>" columns go negative when the location has unfilled jobs of that type. A negative value is the number of open jobs (user, 2026-12-05).
+- The jobs of a building level count as filled as soon as its construction starts. `unemployed_pops_of_pop_type_in_location` falls by the level's `employment_size` at once, in the same effect (measured over 619 starts, 2026-12-18).
 
 **Result:** buildings that do not hire still hold the cap up, so their pops stay as unemployed pops at the cap. Florence had 21,828 burghers at a cap of 21,821, 9,530 burgher jobs and 12,298 unemployed burghers. 94 burgher building levels hired nobody and held 9,400 of the cap.
 
@@ -77,6 +78,7 @@ Decoded from Ghidra only; not yet checked on a live game.
 
 **Engine-applied static modifiers** (`0x1431b07c0`, location update)
 - Population at or below capacity: `approaching_capacity` at scale clamp((population / capacity − `GROWTH_DAMPING_START`) / (1 − `GROWTH_DAMPING_START`), 0, 1). Vanilla 0.6 starts it at 60% of capacity. It does not apply above capacity (rechecked 2026-12-12).
+- Population capacity (decoded, exe 1.4.10 `0x1431293a0`; confirmed in game on 19,017 locations, 2026-12-19) = `local_population_capacity` × (1 + `local_population_capacity_modifier` + the owner's `global_population_capacity_modifier`) × (1 + `total_population_capacity_modifier`). So it has three parts that multiply. `total_population_capacity_modifier` is a location modifier; no vanilla file sets it, but it works from static modifiers and vegetation.
 - Population above capacity: `overpopulation` at scale (population − capacity) / capacity, and `overpopulation_growth` at scale 1 + that excess.
 - Free land (rechecked 2026-12-12): at or below capacity, a location with an owner (+0xbc8) and a nonzero `free_capacity_attracts_pops` gets one of two modifiers, both at scale free share = (capacity − population) / capacity. `abundant_free_land` applies when the free share is at least 0.9 and population is below 10 (10,000 people), so its scale is 0.9 to 1. Otherwise `available_free_land` applies, at scale 0 to 1. The two never stack. There is no other threshold. Every MnT climate sets `free_capacity_attracts_pops`.
 - Food price: scale = (market food price - `FOOD_PRICE`) / `FOOD_PRICE`, clamped to -0.5..0.5. Above 0 gives `expensive_food_in_location` at that scale, below 0 gives `cheap_food_in_location` at minus that scale (decoded 1.4.10; economy.md "Market food price").
@@ -120,7 +122,7 @@ Tick task `969_UpdateLocationsForMigration` runs `0x143392220` for every locatio
 **Destination choice.** One destination per source location per run, from the market's above-average list:
 - score = (destination attraction − source attraction).
 - × 10 if both locations have the same owner. A different owner is skipped when either owner has `disallow_migration_beyond_borders`.
-- × settler pull: 1 + `SETTLER_PULL_BASE` × (1 − years since the destination changed owner / `SETTLER_PULL_RAMP_YEARS`), only when the new and old owners have different primary cultures and within the ramp years.
+- × settler pull: 1 + `SETTLER_PULL_BASE` × (1 − years since the destination changed owner / `SETTLER_PULL_RAMP_YEARS`), only when the new and old owners have different primary cultures and within the ramp years. `SETTLER_PULL_RAMP_YEARS = 0` turns the pull off and removes its tooltip line; `SETTLER_PULL_BASE = 0` keeps a 1.00x line.
 - × distance factor 1 − clamp(map distance, 1, 300) / 600, so 0.5 to 0.998.
 - × a random factor 0.5 to 1.5 from a table keyed on the location.
 - The highest score wins if it is above 0.009.

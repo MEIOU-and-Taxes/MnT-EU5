@@ -6,6 +6,9 @@ Bare items in a list, such as `possible_production_methods = { a b }`, are (item
 import os
 import re
 
+# What can stand before a top level key. A mod file uses one to change a block of another file.
+PREFIXES = ("REPLACE:", "REPLACE_OR_CREATE:", "TRY_REPLACE:", "INJECT:", "INJECT_OR_CREATE:", "TRY_INJECT:")
+
 TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|#[^\n]*|[{}]|<=|>=|!=|\?=|==|[=<>]|[^\s{}=<>"#]+')
 
 
