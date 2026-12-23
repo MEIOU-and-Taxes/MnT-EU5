@@ -1100,6 +1100,9 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - The Milan event "A United Realm" needs 10% less average control: 50% at 0 stability and 40% at 100, down from 60% and 50%
   - Milan can revoke the Visconti City States privilege at 40% average control, down from 50%
 
+#### Institutions
+- Increase distance divisor for institution trade spread to allow institutions to spread from trade again.
+
 ### Diplomacy
 - AI great powers and regional powers now seek out smaller countries that border their rivals, improve relations with them and guarantee them. Opinion matters more when deciding who to offer guarantees to, up to +25
   - The AI will not guarantee a country whose land it wants
