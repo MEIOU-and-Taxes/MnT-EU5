@@ -254,6 +254,16 @@ Related: [Setup Files](systems/map-and-setup.md#setup-files), [Multiplayer "Mism
 - Location ids in a save are 1-based indexes into the metadata `locations={...}` list. The top-level section is `locations={` with a nested `\tlocations={`, and country entries sit at indent 0 inside `countries={`.
 - In `-force_text_save` text saves, top-level sections terminate at `\n}\n[a-z][a-z0-9_]*={`; inside `locations={`, `population={` is a nested block (not a scalar float); inside `building_manager={`, `missing={ demand=... }` with no `good=val` lines inside indicates zero missing inputs (verified 1.4.10, 2026-12-10).
 
+## Out of Sync Check
+
+Keywords: multiplayer, out of sync, OOS, desync, checksum, RANDOM_COUNT, RANDOM_SEED, taskthreads, force_serial_tick_tasks, determinism
+Related: [Multiplayer "Mismatching Mods"](#multiplayer-mismatching-mods), [Launching](#launching)
+
+- Each machine runs the daily AI tasks and executes the AI's commands locally (decoded: tick loop 0x143002b30, 0x1441035b0, 0x142fec540). So every machine must compute the same results.
+- By default the check compares only two numbers of the global random generator, RANDOM_COUNT and RANDOM_SEED (decoded: 0x142fe58f0). A difference in script variables stays hidden until it changes how often the game draws a random number.
+- The launch options `oos_bias`, `oos_levies` and `oos_modifiers` add more checksums. The exe describes them so; nobody has tested them.
+- To test script for thread timing on one PC, run the same save twice, once normally and once with `-force_serial_tick_tasks`, save on the same date and compare the text saves. The mod gave 0 different lines in 52.6 million after 4.5 months, and a deliberate race gave 10 (tested 2026-12-21, 1.4.10). This does not test the network or the interface.
+
 ## Multiplayer "Mismatching Mods"
 
 Keywords: multiplayer, checksum, mismatching mods, join, host, lobby
