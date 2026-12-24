@@ -1,22 +1,11 @@
 ﻿# Release
 #### Balancing
-- Organic wartime military economics and fortress cost rework (Phase 1):
-  - Raised land unit reinforcement gold from 10% to 60% of build cost and scaled Age 3–6 unit build/reinforce gold by equipment goods value (excluding auxiliaries, levies, and Age 1–2 units), while doubling recruitment goods throughput (`recruitment_per_upkeep = 2`).
-  - Steepened Age 3–6 regular goods demands (saltpeter, firearms, cannons, horses, cloth, tools) and professional soldier salaries, and added `ai_rgo_expansion_priority = 0.25` to saltpeter to support gunpowder-era demand.
-  - Raised organic campaigning and mobilization defines (`LEVY_MAINTENANCE_FACTOR = 0.4`, `MERCENARY_MONTHLY_MAINTENANCE_MULTIPLIER = 1.6`, `ATTRITION_ON_FOOD_CONSUMPTION_IMPACT = 3.0`, `MAX_FOOD_CONSUMPTION_PENALTY = 4.5`, `AI_MAINTENANCE_BUDGET_RATIO_AGE_INCREASE = 0.055`, `AI_ALLOWED_FORT_BUDGET = 0.15`).
-  - Split fort maintenance PMs by era: leaner medieval stockades/castles alongside heavier gunpowder bastions, star forts, and fortresses.
 - Remove location building limit
 - Changes to industry-specialization urban rights
   - Urban Rights for industry specialization now completely uncap their associated industry levels rather than giving inherent production bonuses/maluses
   - The Borough Privileges advance, which unlocks generic specialization Urban Rights, has been moved from the Age of Discovery to the Age of Renaissance (banking tree) so it is available earlier
 - Change scaling production efficiency to 1% per additional building level, not modified by current age
 - Buildings that only boost the output of goods in their location, without producing anything themselves, are now Infrastructure buildings: mercury patios, smelters, windmills, sawmills and the special buildings doing the same. They are no longer left unstaffed by employment systems that staff the most profitable buildings first, and they moved out of other building categories, which also affects the categories' triggers.
-- Condition-driven credit market and bank loan pricing (zero synthetic age caps):
-  - Scaled capital-market Credit surplus and low-loan-saturation interest discounts smoothly by real market Credit depth (`supply / (supply + 6)`), so shallow frontier markets stay near base rates while capital-deep hubs with banking buildings and staked vaults organically unlock deep discounts; updated interest tooltips to show Market Depth.
-  - Replaced flat bank loan undercutting (both diplomatic `mnt_offer_bank_loan` and war-financing auctions in `mnt_bank_ai.10`) with risk-adjusted banker pricing anchored to home-market funding cost and staking opportunity yield, plus removable unchartered/no-branch enforcement spreads, distance and religious-group friction (mitigated by Banking Charters and local branches), wartime/solvency/debt-leverage risk, and institutional credibility discounts; aligned `take_over_loan` and refinancing floors.
-  - Replaced the flat `+2.0pp` debt-sustainability cap with a progressive debt-to-revenue surcharge (`0` inside an organic `0.75×`–`2.0×` safe debt cushion widened by Banking, Stock Exchange / Bonds, accounting reforms, and Republican/Constitutional institutions, scaling progressively up to `+10.0pp` under severe leverage).
-  - Added societal Estate Credit Friction (`+0%` at Capital Economy + Free Subjects up to `+4%` at Traditional Economy + Serfdom) on domestic estate loans, paired with a dual-button Estate Loan vs. one-click Bank Loan layout in the Credit and Economy panels (auto-selecting the cheapest willing bank with free liquid gold) and an updated Diplomacy `Request Loan` action using the same condition-driven bank pricing.
-  - Added a persistent mute option ("Silence future minor Bourse alerts") on minor Bourse/Burgher popups (`mnt_stock_ev.3`, `.7`, `.8`, and minor `.10` shocks), a minimum impact threshold (`max(50, 2× monthly income)`) for Burgher/hub crash popups while keeping underlying economic effects and sovereign-default bear market alerts active, and Economy Decisions to silence or re-enable minor Bourse alerts at any time.
 
 
 ### Initial test-release v0.1
@@ -1155,6 +1144,14 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Stock Market: Replaced the fixed −5% / Market / +5% buttons with a custom Buy & Sell composer (−50% to +200% of market price, up to 10,000 shares)
 - Stock Market: Share prices now drift toward Estimated Fair Value each month based on sentiment and direction, and excess-demand pulls require 3+ non-self bids above 105%
 - Stock Market: Unfilled non-takeover AI bids now fade and turn over more naturally (anchored to 94% of market/fair value, ~12%/mo withdrawal, immediate withdrawal in war or bankruptcy), AI sellers harvest live overpaying bids more often, and players win equal-price tie-breaks
+- Warfare: Land unit reinforcement gold cost increased from 10% to 60% of build cost, with Age 3–6 unit build and reinforcement costs scaling with equipment goods value (excluding auxiliaries, levies, and Age 1–2 units)
+- Warfare: Recruiting land units now draws twice as many monthly equipment goods while training, and Age 3–6 regular regiments require more gunpowder-era goods (saltpeter, firearms, cannons, horses, cloth, and tools) and higher soldier pay
+- Warfare: Raised levies now cost slightly more to maintain while mobilized (0.25 of full upkeep in Age 1, up from 0.2, scaling across later ages to 0.375–0.50; still free at peace), mercenary monthly maintenance multiplier increased from 1.35 to 1.6, and campaigning out of supply incurs steeper food attrition penalties
+- Warfare: Fort upkeep differentiated by era — medieval stockades and castles are leaner to maintain, while gunpowder-era bastions, star forts, and fortresses require heavier cannon, firearm, saltpeter, and stone upkeep; AI countries now budget more for late-game armies and forts and expand saltpeter RGOs to meet demand
+- Credit & Banking: Capital-market Credit surplus and low-loan-saturation interest discounts now scale smoothly with local market Credit depth, so shallow frontier markets stay near base rates while capital-deep banking hubs unlock deeper discounts
+- Credit & Banking: Replaced flat bank loan undercutting with risk-adjusted pricing anchored to each bank's home funding cost and staking yield, plus enforcement spreads for unchartered or branchless lending, distance and religious friction, wartime and solvency risk, and institutional credibility discounts
+- Credit & Banking: Replaced the flat +2% debt-sustainability cap with a progressive debt-to-revenue surcharge (0% inside a 0.75×–2.0× safe debt cushion widened by banking, bond/stock exchange, accounting, and constitutional institutions, scaling up to +10% under severe leverage)
+- Credit & Banking: Added Estate Credit Friction on domestic estate loans (0% at full Capital Economy and Free Subjects, up to +4% at Traditional Economy and Serfdom)
 
 ### Fixes
 - Stock Market: Quick Buy (`Buy 1` / `Buy 5`) and Quick Sell (`Sell 1` / `Sell 5`) now fill directly against open orders, Public Float, or buybacks instead of leaving resting orders behind
@@ -1163,3 +1160,5 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 
 ### Quality of Life
 - Stock Market: Added an `Outbid` button, Shift-click on rival Buy rows to outbid them, pinned `Your Buy` / `Your Sell` bars, and plainer Bourse order tooltips
+- Credit & Banking: Split loan taking in the Credit and Economy panels into separate Estate Loan and one-click Bank Loan buttons (automatically picking the cheapest willing bank with liquid gold), updated Diplomacy Request Loan to use the same pricing, and added Market Depth to interest tooltips
+- Stock Market: Added a button to silence future minor Bourse and Burgher shock popups (with Economy Decisions to mute or re-enable them at any time) and a minimum impact threshold for minor crash alerts, while keeping underlying economic effects and sovereign-default bear market alerts active
