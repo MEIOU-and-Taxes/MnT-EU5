@@ -1,5 +1,10 @@
 ﻿# Release
 #### Balancing
+- Organic wartime military economics and fortress cost rework (Phase 1):
+  - Raised land unit reinforcement gold from 10% to 60% of build cost and scaled Age 3–6 unit build/reinforce gold by equipment goods value (excluding auxiliaries, levies, and Age 1–2 units), while doubling recruitment goods throughput (`recruitment_per_upkeep = 2`).
+  - Steepened Age 3–6 regular goods demands (saltpeter, firearms, cannons, horses, cloth, tools) and professional soldier salaries, and added `ai_rgo_expansion_priority = 0.25` to saltpeter to support gunpowder-era demand.
+  - Raised organic campaigning and mobilization defines (`LEVY_MAINTENANCE_FACTOR = 0.4`, `MERCENARY_MONTHLY_MAINTENANCE_MULTIPLIER = 1.6`, `ATTRITION_ON_FOOD_CONSUMPTION_IMPACT = 3.0`, `MAX_FOOD_CONSUMPTION_PENALTY = 4.5`, `AI_MAINTENANCE_BUDGET_RATIO_AGE_INCREASE = 0.055`, `AI_ALLOWED_FORT_BUDGET = 0.15`).
+  - Split fort maintenance PMs by era: leaner medieval stockades/castles alongside heavier gunpowder bastions, star forts, and fortresses.
 - Remove location building limit
 - Changes to industry-specialization urban rights
   - Urban Rights for industry specialization now completely uncap their associated industry levels rather than giving inherent production bonuses/maluses
