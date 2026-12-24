@@ -146,12 +146,16 @@ mnt_bank_opportunity_cost_rate = {
 			exists = scope:actor
 			scope:actor = { has_reform = government_reform:banking_country }
 		}
-		# 1) Home-market cost of capital
+		# 1) Home-market cost of capital (uses O(1) cached mnt_credit_rate_adj when available)
 		save_temporary_value_as = {
 			name = mnt_opp_home
 			value = {
 				value = 0.09
 				if = {
+					limit = { scope:actor = { has_variable = mnt_credit_rate_adj } }
+					add = scope:actor.var:mnt_credit_rate_adj
+				}
+				else_if = {
 					limit = {
 						scope:actor = {
 							exists = capital
@@ -223,15 +227,15 @@ mnt_bank_loan_risk_spread = {
 				if = {
 					limit = {
 						OR = {
+							scope:actor = {
+								is_subject_type = state_bank
+								overlord ?= scope:recipient
+							}
 							scope:recipient = {
 								giving_scripted_relation = {
 									type = relation_type:mnt_bank_patronage
 									target = scope:actor
 								}
-							}
-							scope:actor = {
-								is_subject_type = state_bank
-								overlord ?= scope:recipient
 							}
 						}
 					}
@@ -251,11 +255,22 @@ mnt_bank_loan_risk_spread = {
 				else_if = {
 					limit = {
 						scope:actor = {
-							any_owned_foreign_building = {
-								building_level > 0
-								building_type = { has_tag = mnt_foreign_bank_building }
-								exists = location
-								location = { owner ?= scope:recipient }
+							OR = {
+								AND = {
+									has_variable = mnt_bank_stake_total_branches
+									var:mnt_bank_stake_total_branches > 0
+									has_variable_map = mnt_bank_branch_hosts_map
+									is_key_in_variable_map = { name = mnt_bank_branch_hosts_map target = scope:recipient }
+								}
+								AND = {
+									NOT = { has_variable = mnt_bank_stake_total_branches }
+									any_owned_foreign_building = {
+										building_level > 0
+										exists = location
+										location = { owner ?= scope:recipient }
+										building_type = { has_tag = mnt_foreign_bank_building }
+									}
+								}
 							}
 						}
 					}
@@ -276,16 +291,33 @@ mnt_bank_loan_risk_spread = {
 				limit = {
 					scope:recipient = {
 						exists = capital
-						capital = { exists = market }
+						capital = {
+							exists = market
+							market = { exists = location }
+						}
 					}
 					scope:actor = {
-						any_owned_foreign_building = {
-							building_level > 0
-							building_type = { has_tag = mnt_foreign_bank_building }
-							exists = location
-							location = {
-								exists = market
-								market ?= scope:recipient.capital.market
+						OR = {
+							AND = {
+								has_variable = mnt_bank_stake_total_branches
+								var:mnt_bank_stake_total_branches > 0
+								has_variable_map = mnt_bank_stake_co_branches_map
+								is_key_in_variable_map = {
+									name = mnt_bank_stake_co_branches_map
+									target = scope:recipient.capital.market.location
+								}
+							}
+							AND = {
+								NOT = { has_variable = mnt_bank_stake_total_branches }
+								any_owned_foreign_building = {
+									building_level > 0
+									exists = location
+									location = {
+										exists = market
+										market ?= scope:recipient.capital.market
+									}
+									building_type = { has_tag = mnt_foreign_bank_building }
+								}
 							}
 						}
 					}
@@ -304,6 +336,7 @@ mnt_bank_loan_risk_spread = {
 			limit = {
 				scope:actor = { exists = capital }
 				scope:recipient = { exists = capital }
+				NOT = { scope:actor.capital = scope:recipient.capital }
 			}
 			add = {
 				scope:actor.capital ?= {
@@ -417,10 +450,10 @@ mnt_bank_loan_risk_spread = {
 		if = {
 			limit = { scope:recipient = { num_loans >= 6 } }
 			add = 0.005
-		}
-		if = {
-			limit = { scope:recipient = { num_loans >= 10 } }
-			add = 0.005
+			if = {
+				limit = { scope:recipient = { num_loans >= 10 } }
+				add = 0.005
+			}
 		}
 
 		# 5) Institutional Credibility & Repayment Track Record (organic reductions)
@@ -507,17 +540,16 @@ mnt_bank_loan_risk_spread = {
 			subtract = 0.0125
 		}
 		# Modest scale efficiency for well-capitalized houses (small overhead edge, never slashes below risk)
+		save_temporary_value_as = { name = mnt_bk_cap value = scope:actor.mnt_bank_total_capital }
 		if = {
-			limit = { scope:actor = { mnt_bank_total_capital < 1000 } }
+			limit = { scope:mnt_bk_cap < 1000 }
 			add = 0.004
 		}
-		else = {
+		else_if = {
+			limit = { scope:mnt_bk_cap >= 15000 }
+			subtract = 0.0025
 			if = {
-				limit = { scope:actor = { mnt_bank_total_capital >= 15000 } }
-				subtract = 0.0025
-			}
-			if = {
-				limit = { scope:actor = { mnt_bank_total_capital >= 40000 } }
+				limit = { scope:mnt_bk_cap >= 40000 }
 				subtract = 0.0025
 			}
 		}
@@ -629,7 +661,7 @@ mnt_bank_offer_floor_rate = {
 #   - When the underwriting floor meets or exceeds the borrower's estate rate, the bank refuses to
 #     undercut at a loss, allowing AI filters to naturally skip unprofitable/unsecured offers.
 mnt_bank_offer_loan_interest = {
-	value = mnt_bank_offer_floor_rate
+	value = 0.05
 	if = {
 		limit = {
 			exists = scope:actor
@@ -662,6 +694,26 @@ mnt_bank_offer_loan_interest = {
 	max = 0.35
 }
 
+# Single-evaluation interest-spread acceptance score for mnt_offer_bank_loan (avoids evaluating
+# mnt_bank_offer_loan_interest twice in accept = { if/else }).
+mnt_bank_offer_loan_interest_accept_score = {
+	value = -60
+	if = {
+		limit = {
+			exists = scope:actor
+			exists = scope:recipient
+		}
+		save_temporary_value_as = { name = mnt_acc_offer value = mnt_bank_offer_loan_interest }
+		if = {
+			limit = { scope:recipient.estate_loan_interest > scope:mnt_acc_offer }
+			value = scope:recipient.estate_loan_interest
+			subtract = scope:mnt_acc_offer
+			multiply = 600
+			max = 45
+		}
+	}
+}
+
 # War-loan equivalents reading scope:mnt_war_lender and scope:mnt_war_borrower directly
 # (avoids colliding with permanent on_war_declared scopes 'actor' and 'recipient').
 mnt_bank_war_opportunity_cost_rate = {
@@ -676,6 +728,10 @@ mnt_bank_war_opportunity_cost_rate = {
 			value = {
 				value = 0.09
 				if = {
+					limit = { scope:mnt_war_lender = { has_variable = mnt_credit_rate_adj } }
+					add = scope:mnt_war_lender.var:mnt_credit_rate_adj
+				}
+				else_if = {
 					limit = {
 						scope:mnt_war_lender = {
 							exists = capital
@@ -741,15 +797,15 @@ mnt_bank_war_loan_risk_spread = {
 				if = {
 					limit = {
 						OR = {
+							scope:mnt_war_lender = {
+								is_subject_type = state_bank
+								overlord ?= scope:mnt_war_borrower
+							}
 							scope:mnt_war_borrower = {
 								giving_scripted_relation = {
 									type = relation_type:mnt_bank_patronage
 									target = scope:mnt_war_lender
 								}
-							}
-							scope:mnt_war_lender = {
-								is_subject_type = state_bank
-								overlord ?= scope:mnt_war_borrower
 							}
 						}
 					}
@@ -769,11 +825,22 @@ mnt_bank_war_loan_risk_spread = {
 				else_if = {
 					limit = {
 						scope:mnt_war_lender = {
-							any_owned_foreign_building = {
-								building_level > 0
-								building_type = { has_tag = mnt_foreign_bank_building }
-								exists = location
-								location = { owner ?= scope:mnt_war_borrower }
+							OR = {
+								AND = {
+									has_variable = mnt_bank_stake_total_branches
+									var:mnt_bank_stake_total_branches > 0
+									has_variable_map = mnt_bank_branch_hosts_map
+									is_key_in_variable_map = { name = mnt_bank_branch_hosts_map target = scope:mnt_war_borrower }
+								}
+								AND = {
+									NOT = { has_variable = mnt_bank_stake_total_branches }
+									any_owned_foreign_building = {
+										building_level > 0
+										exists = location
+										location = { owner ?= scope:mnt_war_borrower }
+										building_type = { has_tag = mnt_foreign_bank_building }
+									}
+								}
 							}
 						}
 					}
@@ -792,16 +859,33 @@ mnt_bank_war_loan_risk_spread = {
 				limit = {
 					scope:mnt_war_borrower = {
 						exists = capital
-						capital = { exists = market }
+						capital = {
+							exists = market
+							market = { exists = location }
+						}
 					}
 					scope:mnt_war_lender = {
-						any_owned_foreign_building = {
-							building_level > 0
-							building_type = { has_tag = mnt_foreign_bank_building }
-							exists = location
-							location = {
-								exists = market
-								market ?= scope:mnt_war_borrower.capital.market
+						OR = {
+							AND = {
+								has_variable = mnt_bank_stake_total_branches
+								var:mnt_bank_stake_total_branches > 0
+								has_variable_map = mnt_bank_stake_co_branches_map
+								is_key_in_variable_map = {
+									name = mnt_bank_stake_co_branches_map
+									target = scope:mnt_war_borrower.capital.market.location
+								}
+							}
+							AND = {
+								NOT = { has_variable = mnt_bank_stake_total_branches }
+								any_owned_foreign_building = {
+									building_level > 0
+									exists = location
+									location = {
+										exists = market
+										market ?= scope:mnt_war_borrower.capital.market
+									}
+									building_type = { has_tag = mnt_foreign_bank_building }
+								}
 							}
 						}
 					}
@@ -817,6 +901,7 @@ mnt_bank_war_loan_risk_spread = {
 			limit = {
 				scope:mnt_war_lender = { exists = capital }
 				scope:mnt_war_borrower = { exists = capital }
+				NOT = { scope:mnt_war_lender.capital = scope:mnt_war_borrower.capital }
 			}
 			add = {
 				scope:mnt_war_lender.capital ?= {
@@ -925,10 +1010,10 @@ mnt_bank_war_loan_risk_spread = {
 		if = {
 			limit = { scope:mnt_war_borrower = { num_loans >= 6 } }
 			add = 0.005
-		}
-		if = {
-			limit = { scope:mnt_war_borrower = { num_loans >= 10 } }
-			add = 0.005
+			if = {
+				limit = { scope:mnt_war_borrower = { num_loans >= 10 } }
+				add = 0.005
+			}
 		}
 
 		if = {
@@ -1018,17 +1103,16 @@ mnt_bank_war_loan_risk_spread = {
 			}
 			subtract = 0.0125
 		}
+		save_temporary_value_as = { name = mnt_wbk_cap value = scope:mnt_war_lender.mnt_bank_total_capital }
 		if = {
-			limit = { scope:mnt_war_lender = { mnt_bank_total_capital < 1000 } }
+			limit = { scope:mnt_wbk_cap < 1000 }
 			add = 0.004
 		}
-		else = {
+		else_if = {
+			limit = { scope:mnt_wbk_cap >= 15000 }
+			subtract = 0.0025
 			if = {
-				limit = { scope:mnt_war_lender = { mnt_bank_total_capital >= 15000 } }
-				subtract = 0.0025
-			}
-			if = {
-				limit = { scope:mnt_war_lender = { mnt_bank_total_capital >= 40000 } }
+				limit = { scope:mnt_wbk_cap >= 40000 }
 				subtract = 0.0025
 			}
 		}
@@ -1128,7 +1212,7 @@ mnt_bank_war_offer_floor_rate = {
 }
 
 mnt_bank_war_offer_loan_interest = {
-	value = mnt_bank_war_offer_floor_rate
+	value = 0.05
 	if = {
 		limit = {
 			exists = scope:mnt_war_lender
@@ -1337,11 +1421,22 @@ mnt_bank_war_lender_score = {
 	}
 	if = {
 		limit = {
-			any_owned_foreign_building = {
-				building_level > 0
-				building_type = { has_tag = mnt_foreign_bank_building }
-				exists = location
-				location = { owner ?= scope:mnt_war_borrower }
+			OR = {
+				AND = {
+					has_variable = mnt_bank_stake_total_branches
+					var:mnt_bank_stake_total_branches > 0
+					has_variable_map = mnt_bank_branch_hosts_map
+					is_key_in_variable_map = { name = mnt_bank_branch_hosts_map target = scope:mnt_war_borrower }
+				}
+				AND = {
+					NOT = { has_variable = mnt_bank_stake_total_branches }
+					any_owned_foreign_building = {
+						building_level > 0
+						exists = location
+						location = { owner ?= scope:mnt_war_borrower }
+						building_type = { has_tag = mnt_foreign_bank_building }
+					}
+				}
 			}
 		}
 		add = 65
@@ -1350,6 +1445,7 @@ mnt_bank_war_lender_score = {
 		limit = {
 			exists = capital
 			scope:mnt_war_borrower = { exists = capital }
+			NOT = { capital = scope:mnt_war_borrower.capital }
 		}
 		subtract = {
 			capital ?= {
@@ -1556,6 +1652,12 @@ mnt_bank_takeover_min_interest = {
 			limit = {
 				exists = scope:recipient
 				NOT = {
+					scope:actor = {
+						is_subject_type = state_bank
+						overlord ?= scope:recipient
+					}
+				}
+				NOT = {
 					scope:recipient = {
 						giving_scripted_relation = {
 							type = relation_type:mnt_banking_charter
@@ -1573,17 +1675,22 @@ mnt_bank_takeover_min_interest = {
 				}
 				NOT = {
 					scope:actor = {
-						is_subject_type = state_bank
-						overlord ?= scope:recipient
-					}
-				}
-				NOT = {
-					scope:actor = {
-						any_owned_foreign_building = {
-							building_level > 0
-							building_type = { has_tag = mnt_foreign_bank_building }
-							exists = location
-							location = { owner ?= scope:recipient }
+						OR = {
+							AND = {
+								has_variable = mnt_bank_stake_total_branches
+								var:mnt_bank_stake_total_branches > 0
+								has_variable_map = mnt_bank_branch_hosts_map
+								is_key_in_variable_map = { name = mnt_bank_branch_hosts_map target = scope:recipient }
+							}
+							AND = {
+								NOT = { has_variable = mnt_bank_stake_total_branches }
+								any_owned_foreign_building = {
+									building_level > 0
+									exists = location
+									location = { owner ?= scope:recipient }
+									building_type = { has_tag = mnt_foreign_bank_building }
+								}
+							}
 						}
 					}
 				}
