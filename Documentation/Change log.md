@@ -1137,3 +1137,10 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - New map modes: Ration Wage Rate, and Local Wages for both together. The old Wage Rate map mode is now Standard Wage Rate
 - Building lists show five or six production methods three to a line, so the icons no longer spill out of the row
 - Calculations in tooltips use real multiply and divide signs
+##### Unreleased
+
+### Balance
+- Warfare: Land unit reinforcement gold cost increased from 10% to 60% of build cost, with Age 3–6 unit build and reinforcement costs scaling with equipment goods value (excluding auxiliaries, levies, and Age 1–2 units)
+- Warfare: Recruiting land units now draws twice as many monthly equipment goods while training, and Age 3–6 regular regiments require more gunpowder-era goods (saltpeter, firearms, cannons, horses, cloth, and tools) and higher soldier pay
+- Warfare: Raised levies now cost slightly more to maintain while mobilized (0.25 of full upkeep in Age 1, up from 0.2, scaling across later ages to 0.375–0.50; still free at peace), mercenary monthly maintenance multiplier increased from 1.35 to 1.6, and campaigning out of supply incurs steeper food attrition penalties
+- Warfare: Fort upkeep differentiated by era — medieval stockades and castles are leaner to maintain, while gunpowder-era bastions, star forts, and fortresses require heavier cannon, firearm, saltpeter, and stone upkeep; AI countries now budget more for late-game armies and forts and expand saltpeter RGOs to meet demand
