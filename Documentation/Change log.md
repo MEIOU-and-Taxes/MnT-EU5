@@ -1137,3 +1137,26 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - New map modes: Ration Wage Rate, and Local Wages for both together. The old Wage Rate map mode is now Standard Wage Rate
 - Building lists show five or six production methods three to a line, so the icons no longer spill out of the row
 - Calculations in tooltips use real multiply and divide signs
+
+##### Unreleased
+
+### Fixes
+- Stock Market: Quick Buy (`Buy 1` / `Buy 5`) and Quick Sell (`Sell 1` / `Sell 5`) now trade directly against open orders, Public Float, or company buybacks instead of leaving resting orders that AI bids could jump ahead of or strand in escrow
+- Stock Market: Quick buys stop sweeping above 15% over the first fill, quick sells lock their 85% bid floor for the whole click and never overwrite an existing order, and instant corporate buybacks only run at 0 Public Float, retire bought-back shares (down to 50), and pay 3% below the lower of market or fair value so round trips cannot drain company treasuries
+- Stock Market: Crossing orders now settle at the call-auction clearing price between the bid, ask, and last share price instead of the midpoint (removing the old per-trade, monthly, and `ask × 1.05` / `bid × 0.95` price clamps and the temporary 5-share Public Float buy cap), and exact multi-share cost checks stop edge-of-treasury rounding from cancelling resting bids or failing silently
+- Stock Market: AI and estate sellers check live overpaying bids (`> 1.04×` fair value and `>=` market price) before chasing them with no artificial upper cap, closing the stale mid-month lowball dump exploit
+- Stock Market: Bank bailouts, IPOs, share issuances, and ATM offerings share one dilution repricing helper (rescaling prices, anchors, fair value, NAV, and resting bids instead of ticking monthly valuation early), and share issuances no longer buy back fire-sale asks in the same click
+- Stock Market: Order books track live best buy and sell prices, match crossing AI and estate orders on arrival without premature fire-sale buybacks, rescale bids and splits in place without wiping already-escrowed bankrupt bids, clear dead, lost-estate, embargoed, and bankrupt Crown bids via one shared trigger, and unwind pre-existing crossed books from older saves
+- Stock Market: Crown and domestic estate orders can coexist on opposite sides of a book without overwriting or wash-trading, same-country transfers no longer refund bourse fees to the Crown, forced-liquidation asks stay locked in the post-peace window, and `My Active Orders` separates Crown orders from estate orders
+- Stock Market: AI hostile takeover bidders price up to a 1.25× fair-value control premium instead of looping on discount bids or an arbitrary share-price cap, aligned Ask-price ceilings with `Buy 1` / `Buy 5` checks, restored frozen forced-unwind asks to the crossed-book invariant audit, and moved Public Float buy slippage into one shared helper for Crowns and estates
+- Stock Market: Fixed custom order composer bugs including the 2% Public Float escrow check, Observer Mode guards, copy and `All` rounding bugs, the missing company scope on Ask quantity Shift-click `-`, red highlights bleeding onto disabled Ask quantity presets (and `5`/`10` staying enabled without enough shares), frozen-share pinned banners, and `Outbid` skipping your own Crown bid
+
+### Balance
+- Stock Market: Expanded player custom Buy and Sell price bounds to −50% to +200% of market price (up to 10,000 shares, capped at total shares on buys and held shares on sells) without clamping AI bids
+- Stock Market: Anchored the bid fade cutoff to 94% of the higher of share price or fair value (so a single extreme bid cannot bury competitive bids), added ~12%/mo withdrawal for unfilled non-takeover bids, withdrew AI and estate bids immediately in war or bankruptcy, and slowed new AI bids when supply is 0 and queues grow long
+- Stock Market: Share prices now drift toward Estimated Fair Value each month at a pace shaped by sentiment and direction (faster in quiet months), excess-demand pulls require 3+ live non-self bids above 105% and pause during crashes or bankruptcy, order-book matches use a 25% minimum weight (up from 15%), and AI sellers harvest live overpaying bids 70% of the time (up from 35%)
+- Stock Market: Human players win equal-price tie-breaks when sorting and matching the order book
+
+### Quality of Life
+- Stock Market: Added an `Outbid` button in the Buy header and Shift-click on rival Buy rows to jump just above them, plus pinned `Your Buy` / `Your Sell` bars and player row highlighting
+- Stock Market: Rewrote the Bourse order and tooltip text in plainer English, kept 2-decimal unit prices under 1,000 gold, reset `%` offsets when switching companies, disabled the reset pill at `0%`, highlighted `All` when all held shares are selected, and aligned order headers and quantity buttons

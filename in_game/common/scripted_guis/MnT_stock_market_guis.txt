@@ -122,6 +122,39 @@ mnt_stock_select_company = {
 			name = mnt_stock_selected_company
 			value = scope:company
 		}
+		# Reset custom limit order % offsets on company switch to prevent accidental carry-over, and clamp Ask/Bid qty to new bounds.
+		set_variable = { name = mnt_stock_ui_bid_pct value = 0 }
+		set_variable = { name = mnt_stock_ui_ask_pct value = 0 }
+		save_temporary_scope_as = mnt_sel_player
+		set_local_variable = { name = mnt_sel_held value = 0 }
+		set_local_variable = { name = mnt_sel_total value = 0 }
+		scope:company = {
+			if = {
+				limit = {
+					has_variable_map = mnt_stock_shares_map
+					is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_sel_player }
+				}
+				set_local_variable = { name = mnt_sel_held value = "variable_map(mnt_stock_shares_map|scope:mnt_sel_player)" }
+			}
+			if = {
+				limit = { has_variable = mnt_stock_total_shares var:mnt_stock_total_shares >= 1 }
+				set_local_variable = { name = mnt_sel_total value = var:mnt_stock_total_shares }
+			}
+		}
+		if = {
+			limit = {
+				local_var:mnt_sel_held >= 1
+				mnt_stock_ui_ask_qty_val > local_var:mnt_sel_held
+			}
+			set_variable = { name = mnt_stock_ui_ask_qty value = local_var:mnt_sel_held }
+		}
+		if = {
+			limit = {
+				local_var:mnt_sel_total >= 1
+				mnt_stock_ui_bid_qty_val > local_var:mnt_sel_total
+			}
+			set_variable = { name = mnt_stock_ui_bid_qty value = local_var:mnt_sel_total }
+		}
 		mnt_stock_rebuild_viewed_companies = yes
 		clear_variable_list = mnt_stock_selected_company_list
 		add_to_variable_list = {
@@ -147,6 +180,43 @@ mnt_stock_select_company = {
 					}
 				}
 				mnt_company_compute_revenue_breakdown = yes
+			}
+			# Legacy save guard: clear any pre-existing crossed order book before sorting for display (skip Case C; non-self bids on float branch).
+			save_temporary_scope_as = mnt_sel_cross_co
+			if = {
+				limit = {
+					OR = {
+						AND = {
+							has_variable = mnt_stock_best_bid
+							var:mnt_stock_best_bid > 0
+							has_variable = mnt_stock_best_ask
+							var:mnt_stock_best_ask > 0
+							var:mnt_stock_best_bid >= var:mnt_stock_best_ask
+						}
+						AND = {
+							has_variable = mnt_stock_best_bid
+							var:mnt_stock_best_bid > 0
+							has_variable = mnt_stock_public_float
+							var:mnt_stock_public_float >= 1
+							has_variable = mnt_stock_share_price
+							var:mnt_stock_best_bid >= var:mnt_stock_share_price
+							has_variable_list = mnt_stock_bidders
+							has_variable_map = mnt_stock_bid_price_map
+							any_in_list = {
+								variable = mnt_stock_bidders
+								country_exists = this
+								NOT = { this = scope:mnt_sel_cross_co }
+								scope:mnt_sel_cross_co = {
+									is_key_in_variable_map = { name = mnt_stock_bid_price_map target = prev }
+									"variable_map(mnt_stock_bid_price_map|prev)" >= var:mnt_stock_share_price
+								}
+							}
+						}
+					}
+				}
+				set_local_variable = { name = mnt_stock_skip_case_c value = 1 }
+				mnt_stock_match_order_book = yes
+				remove_local_variable = mnt_stock_skip_case_c
 			}
 			mnt_stock_sort_order_book = yes
 			mnt_stock_build_shareholder_view = yes
@@ -500,24 +570,10 @@ mnt_stock_buy_1 = {
 		}
 		custom_tooltip = {
 			text = MNT_STOCK_BUY_1_GOLD_TT
-			# The order-book path places a bid, which first gives back the escrow of the open bid it replaces.
-			# The public float path leaves any open bid untouched, so it requires unescrowed gold.
+			# Instant direct taker fill never touches resting Crown bids, so require unescrowed gold + tiny rounding buffer.
 			gold >= {
 				value = scope:company.mnt_stock_buy_1_cost
-				if = {
-					limit = {
-						scope:company = {
-							mnt_stock_best_nonself_ask > 0
-							OR = {
-								this = scope:mnt_stock_check_buyer
-								NOT = { has_variable = mnt_stock_public_float }
-								var:mnt_stock_public_float < 1
-								mnt_stock_best_nonself_ask < { value = mnt_stock_current_share_price multiply = 1.009 }
-							}
-						}
-					}
-					subtract = scope:company.mnt_stock_check_buyer_escrow
-				}
+				add = 0.01
 			}
 		}
 	}
@@ -526,29 +582,10 @@ mnt_stock_buy_1 = {
 		set_local_variable = { name = mnt_suppress_debug_log value = 1 }
 		save_temporary_scope_as = mnt_stock_buyer
 		save_temporary_scope_as = mnt_stock_check_buyer
-		save_temporary_scope_as = mnt_stock_order_actor
-		scope:company = { save_temporary_scope_as = mnt_stock_company }
-		if = {
-			limit = {
-				scope:company = {
-					mnt_stock_best_nonself_ask > 0
-					OR = {
-						this = scope:mnt_stock_buyer
-						NOT = { has_variable = mnt_stock_public_float }
-						var:mnt_stock_public_float < 1
-						mnt_stock_best_nonself_ask < { value = mnt_stock_current_share_price multiply = 1.009 }
-					}
-				}
-			}
-			scope:company = {
-				set_local_variable = { name = mnt_stock_order_qty value = 1 }
-				set_local_variable = { name = mnt_stock_order_price value = mnt_stock_best_nonself_ask }
-				mnt_stock_place_bid_and_match = yes
-			}
-		}
-		else = {
+		scope:company = {
+			save_temporary_scope_as = mnt_stock_company
 			set_local_variable = { name = mnt_stock_trade_qty value = 1 }
-			mnt_stock_execute_buy_shares = yes
+			mnt_stock_market_buy_instant = yes
 		}
 	}
 }
@@ -595,7 +632,7 @@ mnt_stock_buy_5 = {
 						has_variable = mnt_stock_public_float
 						trigger_if = {
 							limit = { has_variable = mnt_stock_public_float }
-							var:mnt_stock_public_float >= 5
+							var:mnt_stock_public_float >= 1
 						}
 					}
 					mnt_stock_best_nonself_ask > 0
@@ -604,24 +641,10 @@ mnt_stock_buy_5 = {
 		}
 		custom_tooltip = {
 			text = MNT_STOCK_BUY_5_GOLD_TT
-			# The order-book path places a bid, which first gives back the escrow of the open bid it replaces.
-			# The public float path leaves any open bid untouched, so it requires unescrowed gold.
+			# Instant direct taker (up to 5 shares) only requires enough unescrowed gold for at least 1 share + fees.
 			gold >= {
-				value = scope:company.mnt_stock_buy_5_cost
-				if = {
-					limit = {
-						scope:company = {
-							mnt_stock_best_nonself_ask > 0
-							OR = {
-								this = scope:mnt_stock_check_buyer
-								NOT = { has_variable = mnt_stock_public_float }
-								var:mnt_stock_public_float < 5
-								mnt_stock_best_nonself_ask < { value = mnt_stock_current_share_price multiply = 1.009 }
-							}
-						}
-					}
-					subtract = scope:company.mnt_stock_check_buyer_escrow
-				}
+				value = scope:company.mnt_stock_buy_1_cost
+				add = 0.01
 			}
 		}
 	}
@@ -630,29 +653,10 @@ mnt_stock_buy_5 = {
 		set_local_variable = { name = mnt_suppress_debug_log value = 1 }
 		save_temporary_scope_as = mnt_stock_buyer
 		save_temporary_scope_as = mnt_stock_check_buyer
-		save_temporary_scope_as = mnt_stock_order_actor
-		scope:company = { save_temporary_scope_as = mnt_stock_company }
-		if = {
-			limit = {
-				scope:company = {
-					mnt_stock_best_nonself_ask > 0
-					OR = {
-						this = scope:mnt_stock_buyer
-						NOT = { has_variable = mnt_stock_public_float }
-						var:mnt_stock_public_float < 5
-						mnt_stock_best_nonself_ask < { value = mnt_stock_current_share_price multiply = 1.009 }
-					}
-				}
-			}
-			scope:company = {
-				set_local_variable = { name = mnt_stock_order_qty value = 5 }
-				set_local_variable = { name = mnt_stock_order_price value = mnt_stock_best_nonself_ask }
-				mnt_stock_place_bid_and_match = yes
-			}
-		}
-		else = {
+		scope:company = {
+			save_temporary_scope_as = mnt_stock_company
 			set_local_variable = { name = mnt_stock_trade_qty value = 5 }
-			mnt_stock_execute_buy_shares = yes
+			mnt_stock_market_buy_instant = yes
 		}
 	}
 }
@@ -702,55 +706,40 @@ mnt_stock_sell_1 = {
 				}
 			}
 		}
+		custom_tooltip = {
+			text = MNT_STOCK_SELL_LIQUIDITY_TT
+			scope:company = {
+				OR = {
+					mnt_stock_best_nonself_bid >= { value = mnt_stock_current_share_price multiply = 0.85 }
+					mnt_stock_can_instant_buyback = yes
+					AND = {
+						trigger_if = {
+							limit = { has_variable_map = mnt_stock_ask_qty_map }
+							NOT = { is_key_in_variable_map = { name = mnt_stock_ask_qty_map target = scope:mnt_stock_check_seller } }
+						}
+						trigger_if = {
+							limit = {
+								has_variable_map = mnt_stock_bid_qty_map
+								is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = scope:mnt_stock_check_seller }
+							}
+							has_variable_map = mnt_stock_bid_is_burgher_map
+							is_key_in_variable_map = { name = mnt_stock_bid_is_burgher_map target = scope:mnt_stock_check_seller }
+							"variable_map(mnt_stock_bid_is_burgher_map|scope:mnt_stock_check_seller)" >= 1
+						}
+					}
+				}
+			}
+		}
 	}
 
 	effect = {
 		set_local_variable = { name = mnt_suppress_debug_log value = 1 }
 		save_temporary_scope_as = mnt_stock_seller
 		save_temporary_scope_as = mnt_stock_check_seller
-		save_temporary_scope_as = mnt_stock_order_actor
-		scope:company = { save_temporary_scope_as = mnt_stock_company }
-		if = {
-			limit = {
-				scope:company = {
-					trigger_if = {
-						limit = { has_variable_map = mnt_stock_frozen_shares_map }
-						NOT = { is_key_in_variable_map = { name = mnt_stock_frozen_shares_map target = scope:mnt_stock_seller } }
-					}
-				}
-			}
-			if = {
-				limit = {
-					scope:company = {
-						mnt_stock_best_nonself_bid > 0
-						mnt_stock_best_nonself_bid > { value = mnt_stock_current_share_price multiply = 0.99 }
-					}
-				}
-				scope:company = {
-					set_local_variable = { name = mnt_stock_order_qty value = 1 }
-					set_local_variable = { name = mnt_stock_order_price value = mnt_stock_best_nonself_bid }
-					mnt_stock_place_ask_and_match = yes
-				}
-			}
-			else_if = {
-				limit = {
-					scope:company = {
-						NOT = { this = scope:mnt_stock_seller }
-						gold >= { value = mnt_stock_current_share_price add = 150 }
-					}
-				}
-				set_local_variable = { name = mnt_stock_trade_qty value = 1 }
-				mnt_stock_execute_sell_shares = yes
-				scope:company = { mnt_stock_sort_order_book = yes }
-			}
-			else = {
-				# Company lacks spare liquid buyback cash -> post a standing Ask at market price so real buyers fill it (0 printed gold).
-				scope:company = {
-					set_local_variable = { name = mnt_stock_order_qty value = 1 }
-					set_local_variable = { name = mnt_stock_order_price value = mnt_stock_current_share_price }
-					mnt_stock_place_ask_and_match = yes
-				}
-			}
+		scope:company = {
+			save_temporary_scope_as = mnt_stock_company
+			set_local_variable = { name = mnt_stock_trade_qty value = 1 }
+			mnt_stock_market_sell_instant = yes
 		}
 	}
 }
@@ -800,55 +789,40 @@ mnt_stock_sell_5 = {
 				}
 			}
 		}
+		custom_tooltip = {
+			text = MNT_STOCK_SELL_LIQUIDITY_TT
+			scope:company = {
+				OR = {
+					mnt_stock_best_nonself_bid >= { value = mnt_stock_current_share_price multiply = 0.85 }
+					mnt_stock_can_instant_buyback = yes
+					AND = {
+						trigger_if = {
+							limit = { has_variable_map = mnt_stock_ask_qty_map }
+							NOT = { is_key_in_variable_map = { name = mnt_stock_ask_qty_map target = scope:mnt_stock_check_seller } }
+						}
+						trigger_if = {
+							limit = {
+								has_variable_map = mnt_stock_bid_qty_map
+								is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = scope:mnt_stock_check_seller }
+							}
+							has_variable_map = mnt_stock_bid_is_burgher_map
+							is_key_in_variable_map = { name = mnt_stock_bid_is_burgher_map target = scope:mnt_stock_check_seller }
+							"variable_map(mnt_stock_bid_is_burgher_map|scope:mnt_stock_check_seller)" >= 1
+						}
+					}
+				}
+			}
+		}
 	}
 
 	effect = {
 		set_local_variable = { name = mnt_suppress_debug_log value = 1 }
 		save_temporary_scope_as = mnt_stock_seller
 		save_temporary_scope_as = mnt_stock_check_seller
-		save_temporary_scope_as = mnt_stock_order_actor
-		scope:company = { save_temporary_scope_as = mnt_stock_company }
-		if = {
-			limit = {
-				scope:company = {
-					trigger_if = {
-						limit = { has_variable_map = mnt_stock_frozen_shares_map }
-						NOT = { is_key_in_variable_map = { name = mnt_stock_frozen_shares_map target = scope:mnt_stock_seller } }
-					}
-				}
-			}
-			if = {
-				limit = {
-					scope:company = {
-						mnt_stock_best_nonself_bid > 0
-						mnt_stock_best_nonself_bid > { value = mnt_stock_current_share_price multiply = 0.99 }
-					}
-				}
-				scope:company = {
-					set_local_variable = { name = mnt_stock_order_qty value = 5 }
-					set_local_variable = { name = mnt_stock_order_price value = mnt_stock_best_nonself_bid }
-					mnt_stock_place_ask_and_match = yes
-				}
-			}
-			else_if = {
-				limit = {
-					scope:company = {
-						NOT = { this = scope:mnt_stock_seller }
-						gold >= { value = mnt_stock_current_share_price multiply = 5 add = 150 }
-					}
-				}
-				set_local_variable = { name = mnt_stock_trade_qty value = 5 }
-				mnt_stock_execute_sell_shares = yes
-				scope:company = { mnt_stock_sort_order_book = yes }
-			}
-			else = {
-				# Company lacks spare liquid buyback cash -> post a standing Ask at market price so real buyers fill it (0 printed gold).
-				scope:company = {
-					set_local_variable = { name = mnt_stock_order_qty value = 5 }
-					set_local_variable = { name = mnt_stock_order_price value = mnt_stock_current_share_price }
-					mnt_stock_place_ask_and_match = yes
-				}
-			}
+		scope:company = {
+			save_temporary_scope_as = mnt_stock_company
+			set_local_variable = { name = mnt_stock_trade_qty value = 5 }
+			mnt_stock_market_sell_instant = yes
 		}
 	}
 }
@@ -1276,11 +1250,11 @@ mnt_stock_issue_25_shares = {
 mnt_stock_ui_bid_pct_dec_1 = {
 	scope = country
 	is_shown = { country_exists = this }
-	is_valid = { country_exists = this mnt_stock_ui_bid_pct_val > -25 }
+	is_valid = { country_exists = this mnt_stock_ui_bid_pct_val > -50 }
 	effect = {
 		set_variable = {
 			name = mnt_stock_ui_bid_pct
-			value = { value = mnt_stock_ui_bid_pct_val subtract = 1 min = -25 max = 50 }
+			value = { value = mnt_stock_ui_bid_pct_val subtract = 1 min = -50 max = 200 }
 		}
 	}
 }
@@ -1288,11 +1262,11 @@ mnt_stock_ui_bid_pct_dec_1 = {
 mnt_stock_ui_bid_pct_dec_5 = {
 	scope = country
 	is_shown = { country_exists = this }
-	is_valid = { country_exists = this mnt_stock_ui_bid_pct_val > -25 }
+	is_valid = { country_exists = this mnt_stock_ui_bid_pct_val > -50 }
 	effect = {
 		set_variable = {
 			name = mnt_stock_ui_bid_pct
-			value = { value = mnt_stock_ui_bid_pct_val subtract = 5 min = -25 max = 50 }
+			value = { value = mnt_stock_ui_bid_pct_val subtract = 5 min = -50 max = 200 }
 		}
 	}
 }
@@ -1300,11 +1274,11 @@ mnt_stock_ui_bid_pct_dec_5 = {
 mnt_stock_ui_bid_pct_dec_10 = {
 	scope = country
 	is_shown = { country_exists = this }
-	is_valid = { country_exists = this mnt_stock_ui_bid_pct_val > -25 }
+	is_valid = { country_exists = this mnt_stock_ui_bid_pct_val > -50 }
 	effect = {
 		set_variable = {
 			name = mnt_stock_ui_bid_pct
-			value = { value = mnt_stock_ui_bid_pct_val subtract = 10 min = -25 max = 50 }
+			value = { value = mnt_stock_ui_bid_pct_val subtract = 10 min = -50 max = 200 }
 		}
 	}
 }
@@ -1312,20 +1286,20 @@ mnt_stock_ui_bid_pct_dec_10 = {
 mnt_stock_ui_bid_pct_set_min = {
 	scope = country
 	is_shown = { country_exists = this }
-	is_valid = { country_exists = this mnt_stock_ui_bid_pct_val > -25 }
+	is_valid = { country_exists = this mnt_stock_ui_bid_pct_val > -50 }
 	effect = {
-		set_variable = { name = mnt_stock_ui_bid_pct value = -25 }
+		set_variable = { name = mnt_stock_ui_bid_pct value = -50 }
 	}
 }
 
 mnt_stock_ui_bid_pct_inc_1 = {
 	scope = country
 	is_shown = { country_exists = this }
-	is_valid = { country_exists = this mnt_stock_ui_bid_pct_val < 50 }
+	is_valid = { country_exists = this mnt_stock_ui_bid_pct_val < 200 }
 	effect = {
 		set_variable = {
 			name = mnt_stock_ui_bid_pct
-			value = { value = mnt_stock_ui_bid_pct_val add = 1 min = -25 max = 50 }
+			value = { value = mnt_stock_ui_bid_pct_val add = 1 min = -50 max = 200 }
 		}
 	}
 }
@@ -1333,11 +1307,11 @@ mnt_stock_ui_bid_pct_inc_1 = {
 mnt_stock_ui_bid_pct_inc_5 = {
 	scope = country
 	is_shown = { country_exists = this }
-	is_valid = { country_exists = this mnt_stock_ui_bid_pct_val < 50 }
+	is_valid = { country_exists = this mnt_stock_ui_bid_pct_val < 200 }
 	effect = {
 		set_variable = {
 			name = mnt_stock_ui_bid_pct
-			value = { value = mnt_stock_ui_bid_pct_val add = 5 min = -25 max = 50 }
+			value = { value = mnt_stock_ui_bid_pct_val add = 5 min = -50 max = 200 }
 		}
 	}
 }
@@ -1345,11 +1319,11 @@ mnt_stock_ui_bid_pct_inc_5 = {
 mnt_stock_ui_bid_pct_inc_10 = {
 	scope = country
 	is_shown = { country_exists = this }
-	is_valid = { country_exists = this mnt_stock_ui_bid_pct_val < 50 }
+	is_valid = { country_exists = this mnt_stock_ui_bid_pct_val < 200 }
 	effect = {
 		set_variable = {
 			name = mnt_stock_ui_bid_pct
-			value = { value = mnt_stock_ui_bid_pct_val add = 10 min = -25 max = 50 }
+			value = { value = mnt_stock_ui_bid_pct_val add = 10 min = -50 max = 200 }
 		}
 	}
 }
@@ -1357,16 +1331,16 @@ mnt_stock_ui_bid_pct_inc_10 = {
 mnt_stock_ui_bid_pct_set_max = {
 	scope = country
 	is_shown = { country_exists = this }
-	is_valid = { country_exists = this mnt_stock_ui_bid_pct_val < 50 }
+	is_valid = { country_exists = this mnt_stock_ui_bid_pct_val < 200 }
 	effect = {
-		set_variable = { name = mnt_stock_ui_bid_pct value = 50 }
+		set_variable = { name = mnt_stock_ui_bid_pct value = 200 }
 	}
 }
 
 mnt_stock_ui_bid_pct_reset = {
 	scope = country
 	is_shown = { country_exists = this }
-	is_valid = { country_exists = this }
+	is_valid = { country_exists = this mnt_stock_ui_bid_pct_val != 0 }
 	effect = {
 		set_variable = { name = mnt_stock_ui_bid_pct value = 0 }
 	}
@@ -1374,36 +1348,57 @@ mnt_stock_ui_bid_pct_reset = {
 
 mnt_stock_ui_bid_qty_dec_1 = {
 	scope = country
+	saved_scopes = { company }
 	is_shown = { country_exists = this }
-	is_valid = { country_exists = this mnt_stock_ui_bid_qty_val > 1 }
+	is_valid = {
+		country_exists = this
+		save_temporary_scope_as = actor
+		scope:company = { mnt_stock_custom_bid_eff_qty > 1 }
+	}
 	effect = {
+		save_temporary_scope_as = actor
+		set_local_variable = { name = mnt_eff_bid_q value = scope:company.mnt_stock_custom_bid_eff_qty }
 		set_variable = {
 			name = mnt_stock_ui_bid_qty
-			value = { value = mnt_stock_ui_bid_qty_val subtract = 1 min = 1 max = 1000 }
+			value = { value = local_var:mnt_eff_bid_q subtract = 1 min = 1 max = 10000 }
 		}
 	}
 }
 
 mnt_stock_ui_bid_qty_dec_5 = {
 	scope = country
+	saved_scopes = { company }
 	is_shown = { country_exists = this }
-	is_valid = { country_exists = this mnt_stock_ui_bid_qty_val > 1 }
+	is_valid = {
+		country_exists = this
+		save_temporary_scope_as = actor
+		scope:company = { mnt_stock_custom_bid_eff_qty > 1 }
+	}
 	effect = {
+		save_temporary_scope_as = actor
+		set_local_variable = { name = mnt_eff_bid_q value = scope:company.mnt_stock_custom_bid_eff_qty }
 		set_variable = {
 			name = mnt_stock_ui_bid_qty
-			value = { value = mnt_stock_ui_bid_qty_val subtract = 5 min = 1 max = 1000 }
+			value = { value = local_var:mnt_eff_bid_q subtract = 5 min = 1 max = 10000 }
 		}
 	}
 }
 
 mnt_stock_ui_bid_qty_dec_10 = {
 	scope = country
+	saved_scopes = { company }
 	is_shown = { country_exists = this }
-	is_valid = { country_exists = this mnt_stock_ui_bid_qty_val > 1 }
+	is_valid = {
+		country_exists = this
+		save_temporary_scope_as = actor
+		scope:company = { mnt_stock_custom_bid_eff_qty > 1 }
+	}
 	effect = {
+		save_temporary_scope_as = actor
+		set_local_variable = { name = mnt_eff_bid_q value = scope:company.mnt_stock_custom_bid_eff_qty }
 		set_variable = {
 			name = mnt_stock_ui_bid_qty
-			value = { value = mnt_stock_ui_bid_qty_val subtract = 10 min = 1 max = 1000 }
+			value = { value = local_var:mnt_eff_bid_q subtract = 10 min = 1 max = 10000 }
 		}
 	}
 }
@@ -1446,48 +1441,128 @@ mnt_stock_ui_bid_qty_set_25 = {
 
 mnt_stock_ui_bid_qty_inc_1 = {
 	scope = country
+	saved_scopes = { company }
 	is_shown = { country_exists = this }
-	is_valid = { country_exists = this mnt_stock_ui_bid_qty_val < 1000 }
+	is_valid = {
+		country_exists = this
+		save_temporary_scope_as = actor
+		scope:company = {
+			mnt_stock_custom_bid_eff_qty < 10000
+			trigger_if = {
+				limit = { has_variable = mnt_stock_total_shares var:mnt_stock_total_shares >= 1 }
+				mnt_stock_custom_bid_eff_qty < var:mnt_stock_total_shares
+			}
+		}
+	}
 	effect = {
+		save_temporary_scope_as = actor
+		set_local_variable = { name = mnt_eff_bid_q value = scope:company.mnt_stock_custom_bid_eff_qty }
+		set_local_variable = { name = mnt_bid_cap value = 10000 }
+		scope:company = {
+			if = {
+				limit = { has_variable = mnt_stock_total_shares var:mnt_stock_total_shares >= 1 }
+				set_local_variable = { name = mnt_bid_cap value = { value = var:mnt_stock_total_shares min = 1 max = 10000 } }
+			}
+		}
 		set_variable = {
 			name = mnt_stock_ui_bid_qty
-			value = { value = mnt_stock_ui_bid_qty_val add = 1 min = 1 max = 1000 }
+			value = { value = local_var:mnt_eff_bid_q add = 1 min = 1 max = local_var:mnt_bid_cap }
 		}
 	}
 }
 
 mnt_stock_ui_bid_qty_inc_5 = {
 	scope = country
+	saved_scopes = { company }
 	is_shown = { country_exists = this }
-	is_valid = { country_exists = this mnt_stock_ui_bid_qty_val < 1000 }
+	is_valid = {
+		country_exists = this
+		save_temporary_scope_as = actor
+		scope:company = {
+			mnt_stock_custom_bid_eff_qty < 10000
+			trigger_if = {
+				limit = { has_variable = mnt_stock_total_shares var:mnt_stock_total_shares >= 1 }
+				mnt_stock_custom_bid_eff_qty < var:mnt_stock_total_shares
+			}
+		}
+	}
 	effect = {
+		save_temporary_scope_as = actor
+		set_local_variable = { name = mnt_eff_bid_q value = scope:company.mnt_stock_custom_bid_eff_qty }
+		set_local_variable = { name = mnt_bid_cap value = 10000 }
+		scope:company = {
+			if = {
+				limit = { has_variable = mnt_stock_total_shares var:mnt_stock_total_shares >= 1 }
+				set_local_variable = { name = mnt_bid_cap value = { value = var:mnt_stock_total_shares min = 1 max = 10000 } }
+			}
+		}
 		set_variable = {
 			name = mnt_stock_ui_bid_qty
-			value = { value = mnt_stock_ui_bid_qty_val add = 5 min = 1 max = 1000 }
+			value = { value = local_var:mnt_eff_bid_q add = 5 min = 1 max = local_var:mnt_bid_cap }
 		}
 	}
 }
 
 mnt_stock_ui_bid_qty_inc_10 = {
 	scope = country
+	saved_scopes = { company }
 	is_shown = { country_exists = this }
-	is_valid = { country_exists = this mnt_stock_ui_bid_qty_val < 1000 }
+	is_valid = {
+		country_exists = this
+		save_temporary_scope_as = actor
+		scope:company = {
+			mnt_stock_custom_bid_eff_qty < 10000
+			trigger_if = {
+				limit = { has_variable = mnt_stock_total_shares var:mnt_stock_total_shares >= 1 }
+				mnt_stock_custom_bid_eff_qty < var:mnt_stock_total_shares
+			}
+		}
+	}
 	effect = {
+		save_temporary_scope_as = actor
+		set_local_variable = { name = mnt_eff_bid_q value = scope:company.mnt_stock_custom_bid_eff_qty }
+		set_local_variable = { name = mnt_bid_cap value = 10000 }
+		scope:company = {
+			if = {
+				limit = { has_variable = mnt_stock_total_shares var:mnt_stock_total_shares >= 1 }
+				set_local_variable = { name = mnt_bid_cap value = { value = var:mnt_stock_total_shares min = 1 max = 10000 } }
+			}
+		}
 		set_variable = {
 			name = mnt_stock_ui_bid_qty
-			value = { value = mnt_stock_ui_bid_qty_val add = 10 min = 1 max = 1000 }
+			value = { value = local_var:mnt_eff_bid_q add = 10 min = 1 max = local_var:mnt_bid_cap }
 		}
 	}
 }
 
 mnt_stock_ui_bid_qty_inc_25 = {
 	scope = country
+	saved_scopes = { company }
 	is_shown = { country_exists = this }
-	is_valid = { country_exists = this mnt_stock_ui_bid_qty_val < 1000 }
+	is_valid = {
+		country_exists = this
+		save_temporary_scope_as = actor
+		scope:company = {
+			mnt_stock_custom_bid_eff_qty < 10000
+			trigger_if = {
+				limit = { has_variable = mnt_stock_total_shares var:mnt_stock_total_shares >= 1 }
+				mnt_stock_custom_bid_eff_qty < var:mnt_stock_total_shares
+			}
+		}
+	}
 	effect = {
+		save_temporary_scope_as = actor
+		set_local_variable = { name = mnt_eff_bid_q value = scope:company.mnt_stock_custom_bid_eff_qty }
+		set_local_variable = { name = mnt_bid_cap value = 10000 }
+		scope:company = {
+			if = {
+				limit = { has_variable = mnt_stock_total_shares var:mnt_stock_total_shares >= 1 }
+				set_local_variable = { name = mnt_bid_cap value = { value = var:mnt_stock_total_shares min = 1 max = 10000 } }
+			}
+		}
 		set_variable = {
 			name = mnt_stock_ui_bid_qty
-			value = { value = mnt_stock_ui_bid_qty_val add = 25 min = 1 max = 1000 }
+			value = { value = local_var:mnt_eff_bid_q add = 25 min = 1 max = local_var:mnt_bid_cap }
 		}
 	}
 }
@@ -1495,11 +1570,11 @@ mnt_stock_ui_bid_qty_inc_25 = {
 mnt_stock_ui_ask_pct_dec_1 = {
 	scope = country
 	is_shown = { country_exists = this }
-	is_valid = { country_exists = this mnt_stock_ui_ask_pct_val > -25 }
+	is_valid = { country_exists = this mnt_stock_ui_ask_pct_val > -50 }
 	effect = {
 		set_variable = {
 			name = mnt_stock_ui_ask_pct
-			value = { value = mnt_stock_ui_ask_pct_val subtract = 1 min = -25 max = 75 }
+			value = { value = mnt_stock_ui_ask_pct_val subtract = 1 min = -50 max = 200 }
 		}
 	}
 }
@@ -1507,11 +1582,11 @@ mnt_stock_ui_ask_pct_dec_1 = {
 mnt_stock_ui_ask_pct_dec_5 = {
 	scope = country
 	is_shown = { country_exists = this }
-	is_valid = { country_exists = this mnt_stock_ui_ask_pct_val > -25 }
+	is_valid = { country_exists = this mnt_stock_ui_ask_pct_val > -50 }
 	effect = {
 		set_variable = {
 			name = mnt_stock_ui_ask_pct
-			value = { value = mnt_stock_ui_ask_pct_val subtract = 5 min = -25 max = 75 }
+			value = { value = mnt_stock_ui_ask_pct_val subtract = 5 min = -50 max = 200 }
 		}
 	}
 }
@@ -1519,11 +1594,11 @@ mnt_stock_ui_ask_pct_dec_5 = {
 mnt_stock_ui_ask_pct_dec_10 = {
 	scope = country
 	is_shown = { country_exists = this }
-	is_valid = { country_exists = this mnt_stock_ui_ask_pct_val > -25 }
+	is_valid = { country_exists = this mnt_stock_ui_ask_pct_val > -50 }
 	effect = {
 		set_variable = {
 			name = mnt_stock_ui_ask_pct
-			value = { value = mnt_stock_ui_ask_pct_val subtract = 10 min = -25 max = 75 }
+			value = { value = mnt_stock_ui_ask_pct_val subtract = 10 min = -50 max = 200 }
 		}
 	}
 }
@@ -1531,20 +1606,20 @@ mnt_stock_ui_ask_pct_dec_10 = {
 mnt_stock_ui_ask_pct_set_min = {
 	scope = country
 	is_shown = { country_exists = this }
-	is_valid = { country_exists = this mnt_stock_ui_ask_pct_val > -25 }
+	is_valid = { country_exists = this mnt_stock_ui_ask_pct_val > -50 }
 	effect = {
-		set_variable = { name = mnt_stock_ui_ask_pct value = -25 }
+		set_variable = { name = mnt_stock_ui_ask_pct value = -50 }
 	}
 }
 
 mnt_stock_ui_ask_pct_inc_1 = {
 	scope = country
 	is_shown = { country_exists = this }
-	is_valid = { country_exists = this mnt_stock_ui_ask_pct_val < 75 }
+	is_valid = { country_exists = this mnt_stock_ui_ask_pct_val < 200 }
 	effect = {
 		set_variable = {
 			name = mnt_stock_ui_ask_pct
-			value = { value = mnt_stock_ui_ask_pct_val add = 1 min = -25 max = 75 }
+			value = { value = mnt_stock_ui_ask_pct_val add = 1 min = -50 max = 200 }
 		}
 	}
 }
@@ -1552,11 +1627,11 @@ mnt_stock_ui_ask_pct_inc_1 = {
 mnt_stock_ui_ask_pct_inc_5 = {
 	scope = country
 	is_shown = { country_exists = this }
-	is_valid = { country_exists = this mnt_stock_ui_ask_pct_val < 75 }
+	is_valid = { country_exists = this mnt_stock_ui_ask_pct_val < 200 }
 	effect = {
 		set_variable = {
 			name = mnt_stock_ui_ask_pct
-			value = { value = mnt_stock_ui_ask_pct_val add = 5 min = -25 max = 75 }
+			value = { value = mnt_stock_ui_ask_pct_val add = 5 min = -50 max = 200 }
 		}
 	}
 }
@@ -1564,11 +1639,11 @@ mnt_stock_ui_ask_pct_inc_5 = {
 mnt_stock_ui_ask_pct_inc_10 = {
 	scope = country
 	is_shown = { country_exists = this }
-	is_valid = { country_exists = this mnt_stock_ui_ask_pct_val < 75 }
+	is_valid = { country_exists = this mnt_stock_ui_ask_pct_val < 200 }
 	effect = {
 		set_variable = {
 			name = mnt_stock_ui_ask_pct
-			value = { value = mnt_stock_ui_ask_pct_val add = 10 min = -25 max = 75 }
+			value = { value = mnt_stock_ui_ask_pct_val add = 10 min = -50 max = 200 }
 		}
 	}
 }
@@ -1576,16 +1651,16 @@ mnt_stock_ui_ask_pct_inc_10 = {
 mnt_stock_ui_ask_pct_set_max = {
 	scope = country
 	is_shown = { country_exists = this }
-	is_valid = { country_exists = this mnt_stock_ui_ask_pct_val < 75 }
+	is_valid = { country_exists = this mnt_stock_ui_ask_pct_val < 200 }
 	effect = {
-		set_variable = { name = mnt_stock_ui_ask_pct value = 75 }
+		set_variable = { name = mnt_stock_ui_ask_pct value = 200 }
 	}
 }
 
 mnt_stock_ui_ask_pct_reset = {
 	scope = country
 	is_shown = { country_exists = this }
-	is_valid = { country_exists = this }
+	is_valid = { country_exists = this mnt_stock_ui_ask_pct_val != 0 }
 	effect = {
 		set_variable = { name = mnt_stock_ui_ask_pct value = 0 }
 	}
@@ -1593,64 +1668,124 @@ mnt_stock_ui_ask_pct_reset = {
 
 mnt_stock_ui_ask_qty_dec_1 = {
 	scope = country
+	saved_scopes = { company }
 	is_shown = { country_exists = this }
-	is_valid = { country_exists = this mnt_stock_ui_ask_qty_val > 1 }
+	is_valid = {
+		country_exists = this
+		save_temporary_scope_as = actor
+		scope:company = {
+			mnt_stock_actor_crown_shares >= 1
+			mnt_stock_custom_ask_eff_qty > 1
+		}
+	}
 	effect = {
+		save_temporary_scope_as = actor
+		set_local_variable = { name = mnt_eff_ask_q value = scope:company.mnt_stock_custom_ask_eff_qty }
 		set_variable = {
 			name = mnt_stock_ui_ask_qty
-			value = { value = mnt_stock_ui_ask_qty_val subtract = 1 min = 1 max = 1000 }
+			value = { value = local_var:mnt_eff_ask_q subtract = 1 min = 1 max = 10000 }
 		}
 	}
 }
 
 mnt_stock_ui_ask_qty_dec_5 = {
 	scope = country
+	saved_scopes = { company }
 	is_shown = { country_exists = this }
-	is_valid = { country_exists = this mnt_stock_ui_ask_qty_val > 1 }
+	is_valid = {
+		country_exists = this
+		save_temporary_scope_as = actor
+		scope:company = {
+			mnt_stock_actor_crown_shares >= 1
+			mnt_stock_custom_ask_eff_qty > 1
+		}
+	}
 	effect = {
+		save_temporary_scope_as = actor
+		set_local_variable = { name = mnt_eff_ask_q value = scope:company.mnt_stock_custom_ask_eff_qty }
 		set_variable = {
 			name = mnt_stock_ui_ask_qty
-			value = { value = mnt_stock_ui_ask_qty_val subtract = 5 min = 1 max = 1000 }
+			value = { value = local_var:mnt_eff_ask_q subtract = 5 min = 1 max = 10000 }
 		}
 	}
 }
 
 mnt_stock_ui_ask_qty_dec_10 = {
 	scope = country
+	saved_scopes = { company }
 	is_shown = { country_exists = this }
-	is_valid = { country_exists = this mnt_stock_ui_ask_qty_val > 1 }
+	is_valid = {
+		country_exists = this
+		save_temporary_scope_as = actor
+		scope:company = {
+			mnt_stock_actor_crown_shares >= 1
+			mnt_stock_custom_ask_eff_qty > 1
+		}
+	}
 	effect = {
+		save_temporary_scope_as = actor
+		set_local_variable = { name = mnt_eff_ask_q value = scope:company.mnt_stock_custom_ask_eff_qty }
 		set_variable = {
 			name = mnt_stock_ui_ask_qty
-			value = { value = mnt_stock_ui_ask_qty_val subtract = 10 min = 1 max = 1000 }
+			value = { value = local_var:mnt_eff_ask_q subtract = 10 min = 1 max = 10000 }
 		}
 	}
 }
 
 mnt_stock_ui_ask_qty_set_1 = {
 	scope = country
+	saved_scopes = { company }
 	is_shown = { country_exists = this }
-	is_valid = { country_exists = this }
+	is_valid = {
+		country_exists = this
+		save_temporary_scope_as = actor
+		scope:company = { mnt_stock_actor_crown_shares >= 1 }
+	}
 	effect = {
-		set_variable = { name = mnt_stock_ui_ask_qty value = 1 }
+		save_temporary_scope_as = actor
+		set_local_variable = { name = mnt_held_cap value = { value = scope:company.mnt_stock_actor_crown_shares min = 1 max = 10000 } }
+		set_variable = {
+			name = mnt_stock_ui_ask_qty
+			value = { value = 1 max = local_var:mnt_held_cap min = 1 }
+		}
 	}
 }
 
 mnt_stock_ui_ask_qty_set_5 = {
 	scope = country
+	saved_scopes = { company }
 	is_shown = { country_exists = this }
-	is_valid = { country_exists = this }
+	is_valid = {
+		country_exists = this
+		save_temporary_scope_as = actor
+		scope:company = { mnt_stock_actor_crown_shares >= 5 }
+	}
 	effect = {
-		set_variable = { name = mnt_stock_ui_ask_qty value = 5 }
+		save_temporary_scope_as = actor
+		set_local_variable = { name = mnt_held_cap value = { value = scope:company.mnt_stock_actor_crown_shares min = 1 max = 10000 } }
+		set_variable = {
+			name = mnt_stock_ui_ask_qty
+			value = { value = 5 max = local_var:mnt_held_cap min = 1 }
+		}
 	}
 }
 
 mnt_stock_ui_ask_qty_set_10 = {
 	scope = country
+	saved_scopes = { company }
 	is_shown = { country_exists = this }
-	is_valid = { country_exists = this }
+	is_valid = {
+		country_exists = this
+		save_temporary_scope_as = actor
+		scope:company = { mnt_stock_actor_crown_shares >= 10 }
+	}
 	effect = {
-		set_variable = { name = mnt_stock_ui_ask_qty value = 10 }
+		save_temporary_scope_as = actor
+		set_local_variable = { name = mnt_held_cap value = { value = scope:company.mnt_stock_actor_crown_shares min = 1 max = 10000 } }
+		set_variable = {
+			name = mnt_stock_ui_ask_qty
+			value = { value = 10 max = local_var:mnt_held_cap min = 1 }
+		}
 	}
 }
 
@@ -1676,22 +1811,23 @@ mnt_stock_ui_ask_qty_set_all = {
 	}
 	effect = {
 		save_temporary_scope_as = mnt_stock_chk_asker
-		set_local_variable = { name = mnt_held_all value = 1 }
+		set_local_variable = { name = mnt_held_raw value = 1 }
 		scope:company = {
 			if = {
 				limit = {
 					has_variable_map = mnt_stock_shares_map
 					is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_stock_chk_asker }
 				}
-				set_local_variable = {
-					name = mnt_held_all
-					value = {
-						value = "variable_map(mnt_stock_shares_map|scope:mnt_stock_chk_asker)"
-						round = yes
-						min = 1
-						max = 1000
-					}
-				}
+				set_local_variable = { name = mnt_held_raw value = "variable_map(mnt_stock_shares_map|scope:mnt_stock_chk_asker)" }
+			}
+		}
+		set_local_variable = {
+			name = mnt_held_all
+			value = {
+				value = local_var:mnt_held_raw
+				round = yes
+				min = 1
+				max = 10000
 			}
 		}
 		set_variable = { name = mnt_stock_ui_ask_qty value = local_var:mnt_held_all }
@@ -1700,41 +1836,78 @@ mnt_stock_ui_ask_qty_set_all = {
 
 mnt_stock_ui_ask_qty_inc_1 = {
 	scope = country
+	saved_scopes = { company }
 	is_shown = { country_exists = this }
-	is_valid = { country_exists = this mnt_stock_ui_ask_qty_val < 1000 }
+	is_valid = {
+		country_exists = this
+		save_temporary_scope_as = actor
+		scope:company = {
+			mnt_stock_actor_crown_shares >= 1
+			mnt_stock_custom_ask_eff_qty < 10000
+			mnt_stock_custom_ask_eff_qty < mnt_stock_actor_crown_shares
+		}
+	}
 	effect = {
+		save_temporary_scope_as = actor
+		set_local_variable = { name = mnt_eff_ask_q value = scope:company.mnt_stock_custom_ask_eff_qty }
+		set_local_variable = { name = mnt_held_cap value = { value = scope:company.mnt_stock_actor_crown_shares min = 1 max = 10000 } }
 		set_variable = {
 			name = mnt_stock_ui_ask_qty
-			value = { value = mnt_stock_ui_ask_qty_val add = 1 min = 1 max = 1000 }
+			value = { value = local_var:mnt_eff_ask_q add = 1 min = 1 max = local_var:mnt_held_cap }
 		}
 	}
 }
 
 mnt_stock_ui_ask_qty_inc_5 = {
 	scope = country
+	saved_scopes = { company }
 	is_shown = { country_exists = this }
-	is_valid = { country_exists = this mnt_stock_ui_ask_qty_val < 1000 }
+	is_valid = {
+		country_exists = this
+		save_temporary_scope_as = actor
+		scope:company = {
+			mnt_stock_actor_crown_shares >= 1
+			mnt_stock_custom_ask_eff_qty < 10000
+			mnt_stock_custom_ask_eff_qty < mnt_stock_actor_crown_shares
+		}
+	}
 	effect = {
+		save_temporary_scope_as = actor
+		set_local_variable = { name = mnt_eff_ask_q value = scope:company.mnt_stock_custom_ask_eff_qty }
+		set_local_variable = { name = mnt_held_cap value = { value = scope:company.mnt_stock_actor_crown_shares min = 1 max = 10000 } }
 		set_variable = {
 			name = mnt_stock_ui_ask_qty
-			value = { value = mnt_stock_ui_ask_qty_val add = 5 min = 1 max = 1000 }
+			value = { value = local_var:mnt_eff_ask_q add = 5 min = 1 max = local_var:mnt_held_cap }
 		}
 	}
 }
 
 mnt_stock_ui_ask_qty_inc_10 = {
 	scope = country
+	saved_scopes = { company }
 	is_shown = { country_exists = this }
-	is_valid = { country_exists = this mnt_stock_ui_ask_qty_val < 1000 }
+	is_valid = {
+		country_exists = this
+		save_temporary_scope_as = actor
+		scope:company = {
+			mnt_stock_actor_crown_shares >= 1
+			mnt_stock_custom_ask_eff_qty < 10000
+			mnt_stock_custom_ask_eff_qty < mnt_stock_actor_crown_shares
+		}
+	}
 	effect = {
+		save_temporary_scope_as = actor
+		set_local_variable = { name = mnt_eff_ask_q value = scope:company.mnt_stock_custom_ask_eff_qty }
+		set_local_variable = { name = mnt_held_cap value = { value = scope:company.mnt_stock_actor_crown_shares min = 1 max = 10000 } }
 		set_variable = {
 			name = mnt_stock_ui_ask_qty
-			value = { value = mnt_stock_ui_ask_qty_val add = 10 min = 1 max = 1000 }
+			value = { value = local_var:mnt_eff_ask_q add = 10 min = 1 max = local_var:mnt_held_cap }
 		}
 	}
 }
 
-# Click an Order Book Ask row -> adopt its price into the player's Buy Limit Price (ceiling so Bid crosses Ask).
+# Click an Order Book Ask row -> adopt its price into the player's Buy Limit Price (ceiling + verify so Bid crosses Ask).
+# Blocks clicking own Crown order while allowing own domestic Estate order.
 mnt_stock_ui_copy_ask_to_bid = {
 	scope = country
 	saved_scopes = { company order_actor }
@@ -1748,36 +1921,68 @@ mnt_stock_ui_copy_ask_to_bid = {
 				limit = { has_variable_map = mnt_stock_ask_price_map }
 				is_key_in_variable_map = { name = mnt_stock_ask_price_map target = scope:order_actor }
 			}
+			OR = {
+				NOT = { scope:order_actor = root }
+				AND = {
+					has_variable_map = mnt_stock_ask_is_burgher_map
+					is_key_in_variable_map = { name = mnt_stock_ask_is_burgher_map target = scope:order_actor }
+					"variable_map(mnt_stock_ask_is_burgher_map|scope:order_actor)" >= 1
+				}
+			}
 		}
 	}
 	effect = {
-		set_local_variable = { name = mnt_copy_pct value = 0 }
 		scope:company = {
 			if = {
 				limit = {
 					has_variable_map = mnt_stock_ask_price_map
 					is_key_in_variable_map = { name = mnt_stock_ask_price_map target = scope:order_actor }
+					OR = {
+						NOT = { scope:order_actor = root }
+						AND = {
+							has_variable_map = mnt_stock_ask_is_burgher_map
+							is_key_in_variable_map = { name = mnt_stock_ask_is_burgher_map target = scope:order_actor }
+							"variable_map(mnt_stock_ask_is_burgher_map|scope:order_actor)" >= 1
+						}
+					}
 				}
+				set_local_variable = { name = mnt_copy_px value = "variable_map(mnt_stock_ask_price_map|scope:order_actor)" }
+				set_local_variable = { name = mnt_cur_px value = mnt_stock_current_share_price }
 				set_local_variable = {
 					name = mnt_copy_pct
 					value = {
-						value = "variable_map(mnt_stock_ask_price_map|scope:order_actor)"
-						divide = mnt_stock_current_share_price
-						subtract = 1
+						value = local_var:mnt_copy_px
+						subtract = local_var:mnt_cur_px
 						multiply = 100
-						subtract = 0.001
+						divide = local_var:mnt_cur_px
 						ceiling = yes
-						min = -25
-						max = 50
+						min = -50
+						max = 200
 					}
 				}
+				set_local_variable = {
+					name = mnt_chk_px
+					value = {
+						value = local_var:mnt_cur_px
+						multiply = { value = 100 add = local_var:mnt_copy_pct divide = 100 }
+						min = 0.5
+					}
+				}
+				if = {
+					limit = {
+						local_var:mnt_chk_px < local_var:mnt_copy_px
+						local_var:mnt_copy_pct < 200
+					}
+					change_local_variable = { name = mnt_copy_pct add = 1 }
+				}
+				root = { set_variable = { name = mnt_stock_ui_bid_pct value = local_var:mnt_copy_pct } }
 			}
 		}
-		set_variable = { name = mnt_stock_ui_bid_pct value = local_var:mnt_copy_pct }
 	}
 }
 
-# Click an Order Book Bid row -> adopt its price into the player's Sell Limit Price (floor so Ask crosses Bid).
+# Click an Order Book Bid row -> adopt its price into the player's Sell Limit Price (floor + verify so Ask crosses Bid).
+# Blocks clicking own Crown order while allowing own domestic Estate order.
 mnt_stock_ui_copy_bid_to_ask = {
 	scope = country
 	saved_scopes = { company order_actor }
@@ -1791,32 +1996,193 @@ mnt_stock_ui_copy_bid_to_ask = {
 				limit = { has_variable_map = mnt_stock_bid_price_map }
 				is_key_in_variable_map = { name = mnt_stock_bid_price_map target = scope:order_actor }
 			}
+			OR = {
+				NOT = { scope:order_actor = root }
+				AND = {
+					has_variable_map = mnt_stock_bid_is_burgher_map
+					is_key_in_variable_map = { name = mnt_stock_bid_is_burgher_map target = scope:order_actor }
+					"variable_map(mnt_stock_bid_is_burgher_map|scope:order_actor)" >= 1
+				}
+			}
 		}
 	}
 	effect = {
-		set_local_variable = { name = mnt_copy_pct value = 0 }
 		scope:company = {
 			if = {
 				limit = {
 					has_variable_map = mnt_stock_bid_price_map
 					is_key_in_variable_map = { name = mnt_stock_bid_price_map target = scope:order_actor }
+					OR = {
+						NOT = { scope:order_actor = root }
+						AND = {
+							has_variable_map = mnt_stock_bid_is_burgher_map
+							is_key_in_variable_map = { name = mnt_stock_bid_is_burgher_map target = scope:order_actor }
+							"variable_map(mnt_stock_bid_is_burgher_map|scope:order_actor)" >= 1
+						}
+					}
 				}
+				set_local_variable = { name = mnt_copy_px value = "variable_map(mnt_stock_bid_price_map|scope:order_actor)" }
+				set_local_variable = { name = mnt_cur_px value = mnt_stock_current_share_price }
 				set_local_variable = {
 					name = mnt_copy_pct
 					value = {
-						value = "variable_map(mnt_stock_bid_price_map|scope:order_actor)"
-						divide = mnt_stock_current_share_price
-						subtract = 1
+						value = local_var:mnt_copy_px
+						subtract = local_var:mnt_cur_px
 						multiply = 100
-						add = 0.001
+						divide = local_var:mnt_cur_px
 						floor = yes
-						min = -25
-						max = 75
+						min = -50
+						max = 200
 					}
+				}
+				set_local_variable = {
+					name = mnt_chk_px
+					value = {
+						value = local_var:mnt_cur_px
+						multiply = { value = 100 add = local_var:mnt_copy_pct divide = 100 }
+						min = 0.5
+					}
+				}
+				if = {
+					limit = {
+						local_var:mnt_chk_px > local_var:mnt_copy_px
+						local_var:mnt_copy_pct > -50
+					}
+					change_local_variable = { name = mnt_copy_pct subtract = 1 }
+				}
+				root = { set_variable = { name = mnt_stock_ui_ask_pct value = local_var:mnt_copy_pct } }
+			}
+		}
+	}
+}
+
+# Shift-click any non-own-Crown Order Book Bid row -> set Buy Limit Price strictly above that Bid.
+mnt_stock_ui_beat_bid = {
+	scope = country
+	saved_scopes = { company order_actor }
+	is_shown = { country_exists = this }
+	is_valid = {
+		country_exists = this
+		scope:company = {
+			country_exists = this
+			has_variable_map = mnt_stock_bid_price_map
+			trigger_if = {
+				limit = { has_variable_map = mnt_stock_bid_price_map }
+				is_key_in_variable_map = { name = mnt_stock_bid_price_map target = scope:order_actor }
+			}
+			OR = {
+				NOT = { scope:order_actor = root }
+				AND = {
+					has_variable_map = mnt_stock_bid_is_burgher_map
+					is_key_in_variable_map = { name = mnt_stock_bid_is_burgher_map target = scope:order_actor }
+					"variable_map(mnt_stock_bid_is_burgher_map|scope:order_actor)" >= 1
 				}
 			}
 		}
-		set_variable = { name = mnt_stock_ui_ask_pct value = local_var:mnt_copy_pct }
+	}
+	effect = {
+		scope:company = {
+			if = {
+				limit = {
+					has_variable_map = mnt_stock_bid_price_map
+					is_key_in_variable_map = { name = mnt_stock_bid_price_map target = scope:order_actor }
+					OR = {
+						NOT = { scope:order_actor = root }
+						AND = {
+							has_variable_map = mnt_stock_bid_is_burgher_map
+							is_key_in_variable_map = { name = mnt_stock_bid_is_burgher_map target = scope:order_actor }
+							"variable_map(mnt_stock_bid_is_burgher_map|scope:order_actor)" >= 1
+						}
+					}
+				}
+				set_local_variable = { name = mnt_beat_px value = "variable_map(mnt_stock_bid_price_map|scope:order_actor)" }
+				set_local_variable = { name = mnt_cur_px value = mnt_stock_current_share_price }
+				set_local_variable = {
+					name = mnt_beat_pct
+					value = {
+						value = local_var:mnt_beat_px
+						subtract = local_var:mnt_cur_px
+						multiply = 100
+						divide = local_var:mnt_cur_px
+						floor = yes
+						add = 1
+						min = -50
+						max = 200
+					}
+				}
+				set_local_variable = {
+					name = mnt_chk_px
+					value = {
+						value = local_var:mnt_cur_px
+						multiply = { value = 100 add = local_var:mnt_beat_pct divide = 100 }
+						min = 0.5
+					}
+				}
+				if = {
+					limit = {
+						local_var:mnt_chk_px <= local_var:mnt_beat_px
+						local_var:mnt_beat_pct < 200
+					}
+					change_local_variable = { name = mnt_beat_pct add = 1 }
+				}
+				root = { set_variable = { name = mnt_stock_ui_bid_pct value = local_var:mnt_beat_pct } }
+			}
+		}
+	}
+}
+
+# Bid header "Outbid" shortcut -> set Buy Limit Price strictly above the highest competing Buy Order (never outbids own Crown Bid).
+mnt_stock_ui_beat_best_bid = {
+	scope = country
+	saved_scopes = { company }
+	is_shown = { country_exists = this }
+	is_valid = {
+		country_exists = this
+		save_temporary_scope_as = mnt_stock_check_seller
+		scope:company = {
+			country_exists = this
+			has_variable = mnt_stock_share_price
+			mnt_stock_best_nonself_bid > 0
+		}
+	}
+	effect = {
+		save_temporary_scope_as = mnt_stock_check_seller
+		scope:company = {
+			set_local_variable = { name = mnt_beat_px value = mnt_stock_best_nonself_bid }
+			if = {
+				limit = { local_var:mnt_beat_px > 0 }
+				set_local_variable = { name = mnt_cur_px value = mnt_stock_current_share_price }
+				set_local_variable = {
+					name = mnt_beat_pct
+					value = {
+						value = local_var:mnt_beat_px
+						subtract = local_var:mnt_cur_px
+						multiply = 100
+						divide = local_var:mnt_cur_px
+						floor = yes
+						add = 1
+						min = -50
+						max = 200
+					}
+				}
+				set_local_variable = {
+					name = mnt_chk_px
+					value = {
+						value = local_var:mnt_cur_px
+						multiply = { value = 100 add = local_var:mnt_beat_pct divide = 100 }
+						min = 0.5
+					}
+				}
+				if = {
+					limit = {
+						local_var:mnt_chk_px <= local_var:mnt_beat_px
+						local_var:mnt_beat_pct < 200
+					}
+					change_local_variable = { name = mnt_beat_pct add = 1 }
+				}
+				root = { set_variable = { name = mnt_stock_ui_bid_pct value = local_var:mnt_beat_pct } }
+			}
+		}
 	}
 }
 
@@ -1846,6 +2212,15 @@ mnt_stock_place_custom_bid = {
 		custom_tooltip = {
 			text = MNT_BANK_WAR_EMBARGO_BLOCK_TT
 			NOT = { scope:company = { mnt_stock_is_embargoed_pair = yes } }
+		}
+		custom_tooltip = {
+			text = MNT_BANK_WAR_FROZEN_ASK_LOCK_TT
+			scope:company = {
+				trigger_if = {
+					limit = { has_variable_map = mnt_stock_frozen_shares_map }
+					NOT = { is_key_in_variable_map = { name = mnt_stock_frozen_shares_map target = scope:actor } }
+				}
+			}
 		}
 		custom_tooltip = {
 			text = MNT_STOCK_REQ_LISTED_TT
@@ -1879,11 +2254,19 @@ mnt_stock_place_custom_bid = {
 				is_during_bankruptcy = no
 				mnt_stock_has_investing_institution = yes
 				NOT = { scope:company = { mnt_stock_is_embargoed_pair = yes } }
+				scope:company = {
+					trigger_if = {
+						limit = { has_variable_map = mnt_stock_frozen_shares_map }
+						NOT = { is_key_in_variable_map = { name = mnt_stock_frozen_shares_map target = scope:actor } }
+					}
+				}
 			}
-			set_local_variable = { name = mnt_stock_order_qty value = mnt_stock_ui_bid_qty_val }
 			scope:company = {
+				set_local_variable = { name = mnt_stock_order_qty value = mnt_stock_custom_bid_eff_qty }
 				set_local_variable = { name = mnt_stock_order_price value = mnt_stock_custom_bid_price }
+				set_local_variable = { name = mnt_stock_skip_case_c value = 1 }
 				mnt_stock_place_bid_and_match = yes
+				remove_local_variable = mnt_stock_skip_case_c
 			}
 		}
 	}
@@ -1950,185 +2333,10 @@ mnt_stock_place_custom_ask = {
 				}
 				set_local_variable = { name = mnt_stock_order_qty value = mnt_stock_custom_ask_eff_qty }
 				set_local_variable = { name = mnt_stock_order_price value = mnt_stock_custom_ask_price }
+				set_local_variable = { name = mnt_stock_skip_case_c value = 1 }
 				mnt_stock_place_ask_and_match = yes
+				remove_local_variable = mnt_stock_skip_case_c
 			}
-		}
-	}
-}
-
-mnt_stock_bid_minus_5 = {
-	scope = country
-	saved_scopes = { company }
-	is_shown = {
-		country_exists = this
-		scope:company = {
-			country_exists = this
-			has_variable = mnt_stock_is_listed
-			var:mnt_stock_is_listed = 1
-		}
-	}
-	is_valid = {
-		country_exists = this
-		save_temporary_scope_as = mnt_stock_check_buyer
-		custom_tooltip = {
-			text = MNT_STOCK_SPONSOR_REQ_BANKRUPT
-			is_during_bankruptcy = no
-		}
-		custom_tooltip = {
-			text = MNT_STOCK_INVEST_REQ_INST_TT
-			mnt_stock_has_investing_institution = yes
-		}
-		custom_tooltip = {
-			text = MNT_BANK_WAR_EMBARGO_BLOCK_TT
-			NOT = { scope:company = { mnt_stock_is_embargoed_pair = yes } }
-		}
-		custom_tooltip = {
-			text = MNT_STOCK_REQ_LISTED_TT
-			scope:company = {
-				country_exists = this
-				has_variable = mnt_stock_is_listed
-				trigger_if = {
-					limit = { has_variable = mnt_stock_is_listed }
-					var:mnt_stock_is_listed = 1
-				}
-				has_variable = mnt_stock_share_price
-			}
-		}
-		custom_tooltip = {
-			text = MNT_STOCK_BID_GOLD_TT
-			gold >= {
-				value = scope:company.mnt_stock_price_minus_5
-				multiply = 5.05
-				subtract = scope:company.mnt_stock_check_buyer_escrow
-			}
-		}
-	}
-
-	effect = {
-		set_local_variable = { name = mnt_suppress_debug_log value = 1 }
-		save_temporary_scope_as = mnt_stock_order_actor
-		scope:company = {
-			set_local_variable = { name = mnt_stock_order_qty value = 5 }
-			set_local_variable = { name = mnt_stock_order_price value = mnt_stock_price_minus_5 }
-			mnt_stock_place_bid_and_match = yes
-		}
-	}
-}
-
-mnt_stock_bid_market = {
-	scope = country
-	saved_scopes = { company }
-	is_shown = {
-		country_exists = this
-		scope:company = {
-			country_exists = this
-			has_variable = mnt_stock_is_listed
-			var:mnt_stock_is_listed = 1
-		}
-	}
-	is_valid = {
-		country_exists = this
-		save_temporary_scope_as = mnt_stock_check_buyer
-		custom_tooltip = {
-			text = MNT_STOCK_SPONSOR_REQ_BANKRUPT
-			is_during_bankruptcy = no
-		}
-		custom_tooltip = {
-			text = MNT_STOCK_INVEST_REQ_INST_TT
-			mnt_stock_has_investing_institution = yes
-		}
-		custom_tooltip = {
-			text = MNT_BANK_WAR_EMBARGO_BLOCK_TT
-			NOT = { scope:company = { mnt_stock_is_embargoed_pair = yes } }
-		}
-		custom_tooltip = {
-			text = MNT_STOCK_REQ_LISTED_TT
-			scope:company = {
-				country_exists = this
-				has_variable = mnt_stock_is_listed
-				trigger_if = {
-					limit = { has_variable = mnt_stock_is_listed }
-					var:mnt_stock_is_listed = 1
-				}
-				has_variable = mnt_stock_share_price
-			}
-		}
-		custom_tooltip = {
-			text = MNT_STOCK_BID_GOLD_TT
-			gold >= {
-				value = scope:company.mnt_stock_current_share_price
-				multiply = 5.10
-				subtract = scope:company.mnt_stock_check_buyer_escrow
-			}
-		}
-	}
-
-	effect = {
-		set_local_variable = { name = mnt_suppress_debug_log value = 1 }
-		save_temporary_scope_as = mnt_stock_order_actor
-		scope:company = {
-			set_local_variable = { name = mnt_stock_order_qty value = 5 }
-			set_local_variable = { name = mnt_stock_order_price value = mnt_stock_current_share_price }
-			mnt_stock_place_bid_and_match = yes
-		}
-	}
-}
-
-mnt_stock_bid_plus_5 = {
-	scope = country
-	saved_scopes = { company }
-	is_shown = {
-		country_exists = this
-		scope:company = {
-			country_exists = this
-			has_variable = mnt_stock_is_listed
-			var:mnt_stock_is_listed = 1
-		}
-	}
-	is_valid = {
-		country_exists = this
-		save_temporary_scope_as = mnt_stock_check_buyer
-		custom_tooltip = {
-			text = MNT_STOCK_SPONSOR_REQ_BANKRUPT
-			is_during_bankruptcy = no
-		}
-		custom_tooltip = {
-			text = MNT_STOCK_INVEST_REQ_INST_TT
-			mnt_stock_has_investing_institution = yes
-		}
-		custom_tooltip = {
-			text = MNT_BANK_WAR_EMBARGO_BLOCK_TT
-			NOT = { scope:company = { mnt_stock_is_embargoed_pair = yes } }
-		}
-		custom_tooltip = {
-			text = MNT_STOCK_REQ_LISTED_TT
-			scope:company = {
-				country_exists = this
-				has_variable = mnt_stock_is_listed
-				trigger_if = {
-					limit = { has_variable = mnt_stock_is_listed }
-					var:mnt_stock_is_listed = 1
-				}
-				has_variable = mnt_stock_share_price
-			}
-		}
-		custom_tooltip = {
-			text = MNT_STOCK_BID_GOLD_TT
-			gold >= {
-				value = scope:company.mnt_stock_current_share_price
-				multiply = 5.35
-				subtract = scope:company.mnt_stock_check_buyer_escrow
-			}
-		}
-	}
-
-	effect = {
-		set_local_variable = { name = mnt_suppress_debug_log value = 1 }
-		save_temporary_scope_as = mnt_stock_order_actor
-		scope:company = {
-			set_local_variable = { name = mnt_stock_order_qty value = 5 }
-			set_local_variable = { name = mnt_stock_order_price value = mnt_stock_price_plus_5 }
-			mnt_stock_place_bid_and_match = yes
 		}
 	}
 }
@@ -2178,204 +2386,6 @@ mnt_stock_cancel_bid = {
 			set_local_variable = { name = mnt_stock_order_is_burgher value = 0 }
 			mnt_stock_set_bid = yes
 			mnt_stock_sort_order_book = yes
-		}
-	}
-}
-
-mnt_stock_ask_minus_5 = {
-	scope = country
-	saved_scopes = { company }
-	is_shown = {
-		country_exists = this
-		scope:company = {
-			country_exists = this
-			has_variable = mnt_stock_is_listed
-			var:mnt_stock_is_listed = 1
-		}
-	}
-	is_valid = {
-		country_exists = this
-		save_temporary_scope_as = mnt_stock_chk_asker
-		custom_tooltip = {
-			text = MNT_STOCK_SELL_1_HOLD_TT
-			scope:company = {
-				country_exists = this
-				has_variable = mnt_stock_is_listed
-				trigger_if = {
-					limit = { has_variable = mnt_stock_is_listed }
-					var:mnt_stock_is_listed = 1
-				}
-				has_variable_map = mnt_stock_shares_map
-				trigger_if = {
-					limit = { has_variable_map = mnt_stock_shares_map }
-					is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_stock_chk_asker }
-					trigger_if = {
-						limit = {
-							is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_stock_chk_asker }
-						}
-						"variable_map(mnt_stock_shares_map|scope:mnt_stock_chk_asker)" >= 1
-					}
-				}
-			}
-		}
-		custom_tooltip = {
-			text = MNT_BANK_WAR_FROZEN_ASK_LOCK_TT
-			scope:company = {
-				trigger_if = {
-					limit = { has_variable_map = mnt_stock_frozen_shares_map }
-					NOT = { is_key_in_variable_map = { name = mnt_stock_frozen_shares_map target = scope:mnt_stock_chk_asker } }
-				}
-			}
-		}
-	}
-
-	effect = {
-		set_local_variable = { name = mnt_suppress_debug_log value = 1 }
-		save_temporary_scope_as = mnt_stock_order_actor
-		scope:company = {
-			if = {
-				limit = {
-					trigger_if = {
-						limit = { has_variable_map = mnt_stock_frozen_shares_map }
-						NOT = { is_key_in_variable_map = { name = mnt_stock_frozen_shares_map target = scope:mnt_stock_order_actor } }
-					}
-				}
-				set_local_variable = { name = mnt_stock_order_qty value = 5 }
-				set_local_variable = { name = mnt_stock_order_price value = mnt_stock_price_minus_5 }
-				mnt_stock_place_ask_and_match = yes
-			}
-		}
-	}
-}
-
-mnt_stock_ask_market = {
-	scope = country
-	saved_scopes = { company }
-	is_shown = {
-		country_exists = this
-		scope:company = {
-			country_exists = this
-			has_variable = mnt_stock_is_listed
-			var:mnt_stock_is_listed = 1
-		}
-	}
-	is_valid = {
-		country_exists = this
-		save_temporary_scope_as = mnt_stock_chk_asker
-		custom_tooltip = {
-			text = MNT_STOCK_SELL_1_HOLD_TT
-			scope:company = {
-				country_exists = this
-				has_variable = mnt_stock_is_listed
-				trigger_if = {
-					limit = { has_variable = mnt_stock_is_listed }
-					var:mnt_stock_is_listed = 1
-				}
-				has_variable_map = mnt_stock_shares_map
-				trigger_if = {
-					limit = { has_variable_map = mnt_stock_shares_map }
-					is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_stock_chk_asker }
-					trigger_if = {
-						limit = {
-							is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_stock_chk_asker }
-						}
-						"variable_map(mnt_stock_shares_map|scope:mnt_stock_chk_asker)" >= 1
-					}
-				}
-			}
-		}
-		custom_tooltip = {
-			text = MNT_BANK_WAR_FROZEN_ASK_LOCK_TT
-			scope:company = {
-				trigger_if = {
-					limit = { has_variable_map = mnt_stock_frozen_shares_map }
-					NOT = { is_key_in_variable_map = { name = mnt_stock_frozen_shares_map target = scope:mnt_stock_chk_asker } }
-				}
-			}
-		}
-	}
-
-	effect = {
-		set_local_variable = { name = mnt_suppress_debug_log value = 1 }
-		save_temporary_scope_as = mnt_stock_order_actor
-		scope:company = {
-			if = {
-				limit = {
-					trigger_if = {
-						limit = { has_variable_map = mnt_stock_frozen_shares_map }
-						NOT = { is_key_in_variable_map = { name = mnt_stock_frozen_shares_map target = scope:mnt_stock_order_actor } }
-					}
-				}
-				set_local_variable = { name = mnt_stock_order_qty value = 5 }
-				set_local_variable = { name = mnt_stock_order_price value = mnt_stock_current_share_price }
-				mnt_stock_place_ask_and_match = yes
-			}
-		}
-	}
-}
-
-mnt_stock_ask_plus_5 = {
-	scope = country
-	saved_scopes = { company }
-	is_shown = {
-		country_exists = this
-		scope:company = {
-			country_exists = this
-			has_variable = mnt_stock_is_listed
-			var:mnt_stock_is_listed = 1
-		}
-	}
-	is_valid = {
-		country_exists = this
-		save_temporary_scope_as = mnt_stock_chk_asker
-		custom_tooltip = {
-			text = MNT_STOCK_SELL_1_HOLD_TT
-			scope:company = {
-				country_exists = this
-				has_variable = mnt_stock_is_listed
-				trigger_if = {
-					limit = { has_variable = mnt_stock_is_listed }
-					var:mnt_stock_is_listed = 1
-				}
-				has_variable_map = mnt_stock_shares_map
-				trigger_if = {
-					limit = { has_variable_map = mnt_stock_shares_map }
-					is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_stock_chk_asker }
-					trigger_if = {
-						limit = {
-							is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_stock_chk_asker }
-						}
-						"variable_map(mnt_stock_shares_map|scope:mnt_stock_chk_asker)" >= 1
-					}
-				}
-			}
-		}
-		custom_tooltip = {
-			text = MNT_BANK_WAR_FROZEN_ASK_LOCK_TT
-			scope:company = {
-				trigger_if = {
-					limit = { has_variable_map = mnt_stock_frozen_shares_map }
-					NOT = { is_key_in_variable_map = { name = mnt_stock_frozen_shares_map target = scope:mnt_stock_chk_asker } }
-				}
-			}
-		}
-	}
-
-	effect = {
-		set_local_variable = { name = mnt_suppress_debug_log value = 1 }
-		save_temporary_scope_as = mnt_stock_order_actor
-		scope:company = {
-			if = {
-				limit = {
-					trigger_if = {
-						limit = { has_variable_map = mnt_stock_frozen_shares_map }
-						NOT = { is_key_in_variable_map = { name = mnt_stock_frozen_shares_map target = scope:mnt_stock_order_actor } }
-					}
-				}
-				set_local_variable = { name = mnt_stock_order_qty value = 5 }
-				set_local_variable = { name = mnt_stock_order_price value = mnt_stock_price_plus_5 }
-				mnt_stock_place_ask_and_match = yes
-			}
 		}
 	}
 }
