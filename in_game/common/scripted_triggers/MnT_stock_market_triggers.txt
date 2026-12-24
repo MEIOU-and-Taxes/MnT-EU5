@@ -60,7 +60,7 @@ mnt_stock_can_hostile_takeover = {
 	}
 }
 
-# Opt-in telemetry/invariant logging (matches mnt_credit_debug). Enable via `set_global_variable = mnt_stock_debug`.
+# Opt-in telemetry/invariant logging (matches mnt_credit_debug). Enable via `set_global_variable = mnt_stock_debug`; disable via `set_global_variable = mnt_stock_debug_off`.
 # True unless the global mnt_debug_logging_off is set. Benchmark runs set it to turn off every debug log
 # at once; a player never sets it.
 mnt_debug_logging_allowed = {
@@ -70,7 +70,16 @@ mnt_debug_logging_allowed = {
 mnt_stock_market_debug_logging = {
 	mnt_debug_logging_allowed = yes
 	has_global_variable = mnt_stock_debug
+	NOT = { has_global_variable = mnt_stock_debug_off }
 	NOT = { has_local_variable = mnt_suppress_debug_log }
+}
+
+# Same opt-in global gate as mnt_stock_market_debug_logging without mnt_suppress_debug_log,
+# so player Scripted GUI order edits still flag mnt_stock_audit_dirty for the monthly invariant audit.
+mnt_stock_audit_debug_enabled = {
+	mnt_debug_logging_allowed = yes
+	has_global_variable = mnt_stock_debug
+	NOT = { has_global_variable = mnt_stock_debug_off }
 }
 
 # Commercial building-based countries, chartered monopolies, independent cross-border companies,
@@ -919,8 +928,54 @@ mnt_stock_bid_is_broken = {
 	}
 }
 
+# Company scope, optional scope:mnt_stock_check_seller.
+# Instant corporate buyback is only allowed when Public Float is 0, seller is not the company itself,
+# and treasury gold covers the buyback unit price plus the 150g reserve.
+mnt_stock_can_instant_buyback = {
+	OR = {
+		NOT = { has_variable = mnt_stock_public_float }
+		var:mnt_stock_public_float <= 0
+	}
+	trigger_if = {
+		limit = { exists = scope:mnt_stock_check_seller }
+		NOT = { this = scope:mnt_stock_check_seller }
+	}
+	gold >= { value = mnt_stock_instant_buyback_unit_price add = 150 }
+}
+
+# Company scope, expects scope:mnt_stock_check_buyer and local_var:mnt_stock_chk_bid_flag (0=Crown, 1=Burgher, 2=Noble, 3=Commoner).
+# True when a resting bidder is dead, bankrupt (Crown), embargoed (Crown, non-self), or lost its estate.
+mnt_stock_bidder_is_blocked = {
+	OR = {
+		scope:mnt_stock_check_buyer = { NOT = { country_exists = this } }
+		AND = {
+			local_var:mnt_stock_chk_bid_flag = 0
+			OR = {
+				scope:mnt_stock_check_buyer = { is_during_bankruptcy = yes }
+				AND = {
+					NOT = { this = scope:mnt_stock_check_buyer }
+					mnt_stock_is_embargoed_pair_fast = yes
+				}
+			}
+		}
+		AND = {
+			local_var:mnt_stock_chk_bid_flag = 1
+			scope:mnt_stock_check_buyer = { NOT = { country_has_estate = estate_type:burghers_estate } }
+		}
+		AND = {
+			local_var:mnt_stock_chk_bid_flag = 2
+			scope:mnt_stock_check_buyer = { NOT = { country_has_estate = estate_type:nobles_estate } }
+		}
+		AND = {
+			local_var:mnt_stock_chk_bid_flag = 3
+			scope:mnt_stock_check_buyer = { NOT = { country_has_estate = estate_type:peasants_estate } }
+		}
+	}
+}
+
 # Company scope, with scope:mnt_stock_take_down_bidder as the bidder.
-# The bid must leave: its price fell below 76% of the share price, or a treasury bid is now embargoed.
+# The bid must leave: its price fell below 76% of the share price, a treasury bid is now embargoed,
+# or an AI/estate bidder entered war or bankruptcy.
 mnt_stock_bid_must_leave = {
 	has_variable = mnt_stock_share_price
 	has_variable_map = mnt_stock_bid_price_map
@@ -928,10 +983,45 @@ mnt_stock_bid_must_leave = {
 	OR = {
 		"variable_map(mnt_stock_bid_price_map|scope:mnt_stock_take_down_bidder)" < mnt_stock_bid_floor_price
 		AND = {
+			scope:mnt_stock_take_down_bidder = {
+				OR = {
+					at_war = yes
+					is_during_bankruptcy = yes
+				}
+			}
+			OR = {
+				scope:mnt_stock_take_down_bidder = { is_ai = yes }
+				AND = {
+					has_variable_map = mnt_stock_bid_is_burgher_map
+					is_key_in_variable_map = { name = mnt_stock_bid_is_burgher_map target = scope:mnt_stock_take_down_bidder }
+					"variable_map(mnt_stock_bid_is_burgher_map|scope:mnt_stock_take_down_bidder)" >= 1
+				}
+			}
+		}
+		AND = {
+			has_variable_map = mnt_stock_bid_is_burgher_map
+			is_key_in_variable_map = { name = mnt_stock_bid_is_burgher_map target = scope:mnt_stock_take_down_bidder }
+			OR = {
+				AND = {
+					"variable_map(mnt_stock_bid_is_burgher_map|scope:mnt_stock_take_down_bidder)" = 1
+					scope:mnt_stock_take_down_bidder = { NOT = { country_has_estate = estate_type:burghers_estate } }
+				}
+				AND = {
+					"variable_map(mnt_stock_bid_is_burgher_map|scope:mnt_stock_take_down_bidder)" = 2
+					scope:mnt_stock_take_down_bidder = { NOT = { country_has_estate = estate_type:nobles_estate } }
+				}
+				AND = {
+					"variable_map(mnt_stock_bid_is_burgher_map|scope:mnt_stock_take_down_bidder)" = 3
+					scope:mnt_stock_take_down_bidder = { NOT = { country_has_estate = estate_type:peasants_estate } }
+				}
+			}
+		}
+		AND = {
 			NOT = { this = scope:mnt_stock_take_down_bidder }
 			OR = {
 				NOT = { has_variable_map = mnt_stock_bid_is_burgher_map }
 				NOT = { is_key_in_variable_map = { name = mnt_stock_bid_is_burgher_map target = scope:mnt_stock_take_down_bidder } }
+				"variable_map(mnt_stock_bid_is_burgher_map|scope:mnt_stock_take_down_bidder)" = 0
 			}
 			scope:mnt_stock_take_down_bidder = { save_temporary_scope_as = mnt_stock_check_buyer }
 			mnt_stock_is_embargoed_pair_fast = yes

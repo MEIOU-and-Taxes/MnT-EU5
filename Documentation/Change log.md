@@ -1137,3 +1137,17 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - New map modes: Ration Wage Rate, and Local Wages for both together. The old Wage Rate map mode is now Standard Wage Rate
 - Building lists show five or six production methods three to a line, so the icons no longer spill out of the row
 - Calculations in tooltips use real multiply and divide signs
+##### Unreleased
+
+### Balance
+- Stock Market: Replaced the fixed −5% / Market / +5% buttons with a custom Buy & Sell composer (−50% to +200% of market price, up to 10,000 shares)
+- Stock Market: Share prices now drift toward Estimated Fair Value each month based on sentiment and direction, and excess-demand pulls require 3+ non-self bids above 105%
+- Stock Market: Unfilled non-takeover AI bids now fade and turn over more naturally (anchored to 94% of market/fair value, ~12%/mo withdrawal, immediate withdrawal in war or bankruptcy), AI sellers harvest live overpaying bids more often, and players win equal-price tie-breaks
+
+### Fixes
+- Stock Market: Quick Buy (`Buy 1` / `Buy 5`) and Quick Sell (`Sell 1` / `Sell 5`) now fill directly against open orders, Public Float, or buybacks instead of leaving resting orders behind
+- Stock Market: Crossing orders now settle at the call-auction clearing price, and instant corporate buybacks only trigger at 0 Public Float, retire bought-back shares, and pay 3% below the lower of market or fair value to close treasury-drain exploits
+- Stock Market: Fixed stale mid-month lowball AI dumps, inconsistent dilution repricing on bank bailouts and share issuances, Crown vs. estate order conflicts, and custom order UI edge cases
+
+### Quality of Life
+- Stock Market: Added an `Outbid` button, Shift-click on rival Buy rows to outbid them, pinned `Your Buy` / `Your Sell` bars, and plainer Bourse order tooltips
