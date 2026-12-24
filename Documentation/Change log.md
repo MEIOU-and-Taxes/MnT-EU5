@@ -1154,6 +1154,7 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Credit & Banking: Added Estate Credit Friction on domestic estate loans (0% at full Capital Economy and Free Subjects, up to +4% at Traditional Economy and Serfdom)
 
 ### Fixes
+- Credit & Banking: Stopped AI banks from spamming proactive loan offers to cash-flush human players (and added a 3-year decline cooldown plus a 1.0pp minimum discount below estate rates for unsolicited offers)
 - Stock Market: Quick Buy (`Buy 1` / `Buy 5`) and Quick Sell (`Sell 1` / `Sell 5`) now fill directly against open orders, Public Float, or buybacks instead of leaving resting orders behind
 - Stock Market: Crossing orders now settle at the call-auction clearing price, and instant corporate buybacks only trigger at 0 Public Float, retire bought-back shares, and pay 3% below the lower of market or fair value to close treasury-drain exploits
 - Stock Market: Fixed stale mid-month lowball AI dumps, inconsistent dilution repricing on bank bailouts and share issuances, Crown vs. estate order conflicts, and custom order UI edge cases
