@@ -1,0 +1,222 @@
+﻿# Overrides vanilla `request_loan` (Diplomacy -> Economy Actions -> Request Loan):
+# - Replaces vanilla's hardcoded `interest = scope:actor.modifier:bank_interest` (identical to estate rate)
+#   and tiny 1-month-bank-income sizing with MnT's condition-driven bank underwriting pricing,
+#   free-liquidity check, real bank willingness, and estate-loan-matched sizing.
+# - Keeps `ai_tick = never` and `ai_will_do = -10` so AI continues using its dedicated war-chest /
+#   proactive bank offer systems with zero extra daily diplomacy overhead.
+
+REPLACE:request_loan = {
+	type = diplomacy
+	category = CATEGORY_ECONOMY_ACTIONS
+
+	ai_tick = never
+
+	potential = {
+		scope:actor = {
+			is_real_country = yes
+			NOT = { country_type = building }
+		}
+	}
+
+	allow = {
+		scope:actor = {
+			is_during_bankruptcy = no
+			NOT = { has_country_modifier = mnt_bank_credit_blacklist }
+			num_loans < 16
+			country_estate_loan_size >= 1
+			country_loan_capacity >= { value = total_debt add = 1 }
+		}
+	}
+
+	select_trigger = {
+		looking_for_a = country
+		target_flag = recipient
+		name = "choose_country"
+		default_sort = will
+		column = {
+			data = country_diplomacy_info_loan
+		}
+		visible = {
+			exists = capital
+			capital = { is_discovered_by = scope:actor }
+			within_diplomatic_range = scope:actor
+			has_reform = government_reform:banking_country
+			NOT = { this = scope:actor }
+		}
+		enabled = {
+			is_during_bankruptcy = no
+			NOT = { has_country_modifier = mnt_bank_run_crisis }
+			NOT = { is_at_war_with = scope:actor }
+			NOT = { is_rival_of = scope:actor }
+			NOT = { is_embargoing = scope:actor }
+			custom_tooltip = {
+				text = MNT_REQUEST_LOAN_REQUIRES_LIQUIDITY
+				gold >= scope:actor.mnt_bank_direct_min_free_gold
+			}
+			custom_tooltip = {
+				text = MNT_REQUEST_LOAN_NOT_BURNED
+				NOT = {
+					is_target_in_variable_list = {
+						name = mnt_bank_burned_by
+						target = scope:actor
+					}
+				}
+			}
+		}
+	}
+
+	accept = {
+		add = {
+			desc = "DIPLOREASON_BASE_RELUCTANCE"
+			value = -15
+		}
+		add = {
+			desc = "THEIR_OPINION_TOOLTIP"
+			value = "scope:recipient.opinion(scope:actor)"
+			divide = 4
+		}
+		if = {
+			limit = {
+				OR = {
+					scope:recipient = {
+						is_subject_type = state_bank
+						overlord ?= scope:actor
+					}
+					scope:actor = {
+						giving_scripted_relation = {
+							type = relation_type:mnt_bank_patronage
+							target = scope:recipient
+						}
+					}
+				}
+			}
+			add = {
+				desc = "mnt_bank_patronage_relation"
+				value = 40
+			}
+		}
+		if = {
+			limit = {
+				scope:actor = {
+					giving_scripted_relation = {
+						type = relation_type:mnt_banking_charter
+						target = scope:recipient
+					}
+				}
+			}
+			add = {
+				desc = "mnt_banking_charter_relation"
+				value = 25
+			}
+		}
+		if = {
+			limit = {
+				scope:recipient = {
+					OR = {
+						AND = {
+							has_variable = mnt_bank_stake_total_branches
+							var:mnt_bank_stake_total_branches > 0
+							has_variable_map = mnt_bank_branch_hosts_map
+							is_key_in_variable_map = { name = mnt_bank_branch_hosts_map target = scope:actor }
+						}
+						AND = {
+							NOT = { has_variable = mnt_bank_stake_total_branches }
+							any_owned_foreign_building = {
+								building_level > 0
+								exists = location
+								location = { owner ?= scope:actor }
+								building_type = { has_tag = mnt_foreign_bank_building }
+							}
+						}
+					}
+				}
+			}
+			add = {
+				desc = "MNT_LOAN_REASON_LOCAL_BRANCHES"
+				value = 15
+			}
+		}
+		if = {
+			limit = {
+				scope:recipient = {
+					has_variable_list = mnt_bank_burned_by
+					any_in_list = {
+						variable = mnt_bank_burned_by
+						country_exists = this
+						is_at_war_with = scope:actor
+					}
+				}
+			}
+			add = {
+				desc = "game_concept_war"
+				value = 35
+			}
+		}
+		if = {
+			limit = { scope:actor = { has_country_modifier = recently_defaulted } }
+			subtract = {
+				desc = "recently_defaulted"
+				value = 60
+			}
+		}
+		if = {
+			limit = { scope:actor = { num_loans >= 12 } }
+			subtract = {
+				desc = "game_concept_loan"
+				value = 50
+			}
+		}
+		else_if = {
+			limit = { scope:actor = { num_loans >= 8 } }
+			subtract = {
+				desc = "game_concept_loan"
+				value = 25
+			}
+		}
+		if = {
+			limit = {
+				scope:recipient = {
+					is_subject_type = state_bank
+					NOT = { overlord ?= scope:actor }
+				}
+			}
+			subtract = {
+				desc = "DIPLOREASON_BASE_RELUCTANCE"
+				value = 200
+			}
+		}
+	}
+
+	effect = {
+		custom_tooltip = mnt_request_loan_effect_tt
+		hidden_effect = {
+			scope:actor = { save_temporary_scope_as = mnt_war_borrower }
+			scope:recipient ?= {
+				save_temporary_scope_as = mnt_war_lender
+				set_local_variable = { name = mnt_req_amt value = mnt_bank_direct_loan_amount }
+				set_local_variable = { name = mnt_req_rate value = mnt_bank_war_offer_loan_interest }
+				if = {
+					limit = {
+						local_var:mnt_req_amt >= 1
+						gold >= local_var:mnt_req_amt
+					}
+					give_loan = {
+						target = scope:mnt_war_borrower
+						amount = local_var:mnt_req_amt
+						interest = local_var:mnt_req_rate
+						months = 60
+					}
+					mnt_bank_ai_init_telemetry = yes
+					change_variable = { name = mnt_bank_ytd_loans add = 1 }
+					save_temporary_scope_as = mnt_creditor_bank
+					scope:mnt_war_borrower = {
+						mnt_bank_register_active_creditor = yes
+						mnt_apply_yearly_credit_interest = yes
+					}
+				}
+			}
+		}
+	}
+
+	ai_will_do = -10
+}
