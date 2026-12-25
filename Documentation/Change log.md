@@ -1,4 +1,14 @@
 ﻿# Release
+#### Features
+- Chartered Monopoly Creation & Mandate Management GUI:
+  - Added a **Charter Monopoly** planner inside Stock Market → *My Companies* to pick an eligible colonial subject, vassal, or friendly foreign host market (with live acceptance indicators) and choose the monopoly's primary and optional secondary trade goods (sorted by local market price premium)
+  - Added **Rename** (with custom-name protection and right-click restore to automatic naming) and **Change Mandate** controls on Chartered Monopoly detail headers so overlords can rename or respec their monopolies
+  - Added a trade good selector to the Diplomacy → Economy Action **Charter Monopoly in Realm** for parity with the Stock Market planner
+  - Relaxed the Chartered Monopoly market cap from 1 per market to up to 3 per market (1 per primary trade good in each market)
+
+#### Bugfixes
+- Fixed overseas/colonial plantation opportunity checks and foreign plantation building eligibility so Chartered Monopolies also inherit their overlord's or host's Plantation Buildings advance
+
 #### Balancing
 - Remove location building limit
 - Changes to industry-specialization urban rights
