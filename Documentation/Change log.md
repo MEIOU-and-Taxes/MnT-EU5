@@ -1152,9 +1152,14 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Credit & Banking: Replaced flat bank loan undercutting with risk-adjusted pricing anchored to each bank's home funding cost and staking yield, plus enforcement spreads for unchartered or branchless lending, distance and religious friction, wartime and solvency risk, and institutional credibility discounts
 - Credit & Banking: Replaced the flat +2% debt-sustainability cap with a progressive debt-to-revenue surcharge (0% inside a 0.75×–2.0× safe debt cushion widened by banking, bond/stock exchange, accounting, and constitutional institutions, scaling up to +10% under severe leverage)
 - Credit & Banking: Added Estate Credit Friction on domestic estate loans (0% at full Capital Economy and Free Subjects, up to +4% at Traditional Economy and Serfdom)
+- Credit & Banking: State Banks no longer count against the global Private Bank spawn pool, keeping independent banking houses active alongside chartered national banks
+- Credit & Banking: Diplomatic State Bank conversion now requires 150 opinion and a controlling Bourse stake (40% of total shares, or 25% of total and 40% of external shares), with stronger resistance from independent houses offset by Crown equity leverage
+- Credit & Banking: Added a Charter a State Bank Economy Decision (2,500 gold pure Crown capitalization) for financial Great Powers, capital-economy metropolises, and historical civic and national banking hubs with deterministic historical bank titles
+- Credit & Banking: Restricted bank-run State Bank bailouts to the bank's domestic HQ host (1,500 gold, 20% bailout vs. 80% rival private-bank merger split) and raised charter-event State Bank capitalization to 1,500 gold pure Crown funding
 
 ### Fixes
 - Credit & Banking: Stopped AI banks from spamming proactive loan offers to cash-flush human players (and added a 3-year decline cooldown plus a 1.0pp minimum discount below estate rates for unsolicited offers)
+- Credit & Banking: Fixed bank-run merger buyouts silently skipping distressed banks above 250 capital, added a 3-year AI IPO lockup on newly chartered State Banks, and fixed State Bank Bourse and bailout tooltips
 - Stock Market: Quick Buy (`Buy 1` / `Buy 5`) and Quick Sell (`Sell 1` / `Sell 5`) now fill directly against open orders, Public Float, or buybacks instead of leaving resting orders behind
 - Stock Market: Crossing orders now settle at the call-auction clearing price, and instant corporate buybacks only trigger at 0 Public Float, retire bought-back shares, and pay 3% below the lower of market or fair value to close treasury-drain exploits
 - Stock Market: Fixed stale mid-month lowball AI dumps, inconsistent dilution repricing on bank bailouts and share issuances, Crown vs. estate order conflicts, and custom order UI edge cases

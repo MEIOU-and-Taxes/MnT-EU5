@@ -3102,7 +3102,15 @@ mnt_bank_incorporate_in_scope_loc = {
 			set_local_variable = { name = mnt_spawn_c_top value = local_var:mnt_spawn_crown_cofund }
 		}
 		if = {
-			limit = { country_has_estate = estate_type:burghers_estate }
+			limit = {
+				country_has_estate = estate_type:burghers_estate
+				NOT = {
+					AND = {
+						has_local_variable = mnt_spawn_pure_crown
+						local_var:mnt_spawn_pure_crown = 1
+					}
+				}
+			}
 			set_local_variable = {
 				name = mnt_spawn_b_avail
 				value = {
@@ -3115,6 +3123,12 @@ mnt_bank_incorporate_in_scope_loc = {
 		}
 		if = {
 			limit = {
+				NOT = {
+					AND = {
+						has_local_variable = mnt_spawn_pure_crown
+						local_var:mnt_spawn_pure_crown = 1
+					}
+				}
 				local_var:mnt_spawn_c_top <= 0
 				local_var:mnt_spawn_b_avail < 350
 				gold >= 300
@@ -3273,6 +3287,19 @@ mnt_bank_incorporate_in_scope_loc = {
 						NOT = { any_subject = { is_subject_type = state_bank } }
 					}
 				}
+				# Mirror decision-charter flag onto a country variable BEFORE make_subject_of because
+				# EU5 fires on_subject_created synchronously in a fresh local-variable frame, running
+				# mnt_stock_init_company -> mnt_assign_historical_bank_name before this block resumes.
+				if = {
+					limit = {
+						has_local_variable = mnt_spawn_decision_charter
+						local_var:mnt_spawn_decision_charter = 1
+					}
+					set_variable = { name = mnt_spawn_decision_charter_flag value = 1 }
+				}
+				# Set 3-year AI IPO lockup unconditionally for newly chartered State Banks (before
+				# on_subject_created can mark mnt_stock_initialized and bypass the fallback block below).
+				set_variable = { name = mnt_stock_ipo_lockup value = 1 days = 1095 }
 				make_subject_of = {
 					target = scope:mnt_spawn_host
 					type = subject_type:state_bank
@@ -3282,6 +3309,15 @@ mnt_bank_incorporate_in_scope_loc = {
 			# Save spawn location BEFORE mnt_stock_init_company so historical bank naming resolves regional pools cleanly.
 			scope:mnt_spawn_loc = { save_temporary_scope_as = mnt_name_loc }
 			set_local_variable = { name = mnt_name_loc_explicit value = 1 }
+			# Fallback equity initialization if on_subject_created did not already run mnt_stock_init_company.
+			if = {
+				limit = {
+					is_subject_type = state_bank
+					NOT = { has_variable = mnt_stock_initialized }
+				}
+				mnt_stock_init_company = yes
+				mnt_stock_rebuild_global_lists = yes
+			}
 			# Initialize equity & grant proportional founding shares to Burghers AND Crown (if Crown co-funded a private bank).
 			if = {
 				limit = {
@@ -3352,6 +3388,10 @@ mnt_bank_incorporate_in_scope_loc = {
 			set_local_variable = { name = mnt_name_loc_explicit value = 1 }
 			mnt_assign_historical_bank_name = yes
 			remove_local_variable = mnt_name_loc_explicit
+			if = {
+				limit = { has_variable = mnt_spawn_decision_charter_flag }
+				remove_variable = mnt_spawn_decision_charter_flag
+			}
 			add_to_global_variable_list = { name = mnt_all_banks target = this }
 			if = {
 				limit = { mnt_bank_ai_debug_enabled = yes }
@@ -3983,8 +4023,8 @@ mnt_bank_incorporate_continental_subsidiary = {
 #   - Equilibrium (price <= 10.5g & deficit <= 5%): 0% scarcity pressure -> 0% spawn probability (auto-off).
 #   - Shortage: smooth continuous pressure curve scaled by Credit price, deficit, commercial tax base,
 #     and host country AI personality (Syndicate/Speculator eager; Vault/Guild conservative).
-#   - Minimum floor (always >= 3 active banks worldwide) bypasses scarcity/cooldown throttling when banks collapse.
-#   - Dynamic cap (50..65) and state-bank-weighted dampening so State Banks never choke independent spawns.
+#   - Minimum floor (always >= 3 independent banks worldwide) bypasses scarcity/cooldown throttling when banks collapse.
+#   - Fixed 50-bank independent Private Bank pool; State Banks are excluded so they never choke private spawns.
 mnt_bank_global_dynamic_spawn_check = {
 	if = {
 		limit = {
@@ -3992,8 +4032,6 @@ mnt_bank_global_dynamic_spawn_check = {
 		}
 		set_global_variable = { name = mnt_bank_spawn_check_cooldown value = 1 days = 330 }
 
-		set_local_variable = { name = mnt_active_bank_count value = 0 }
-		set_local_variable = { name = mnt_state_bank_count value = 0 }
 		set_local_variable = { name = mnt_indep_bank_count value = 0 }
 		clear_global_variable_list = mnt_all_banks
 		every_country = {
@@ -4002,44 +4040,27 @@ mnt_bank_global_dynamic_spawn_check = {
 				has_reform = government_reform:banking_country
 			}
 			add_to_global_variable_list = { name = mnt_all_banks target = this }
-			change_local_variable = { name = mnt_active_bank_count add = 1 }
 			if = {
-				limit = { is_subject_type = state_bank }
-				change_local_variable = { name = mnt_state_bank_count add = 1 }
-			}
-			else = {
+				limit = { NOT = { is_subject_type = state_bank } }
 				change_local_variable = { name = mnt_indep_bank_count add = 1 }
 			}
 		}
+		# State Banks are excluded from the dynamic Private Bank pool so chartered/bailed-out State Banks
+		# never choke independent banking house entry or continental subsidiary splits.
 		set_local_variable = { name = mnt_bank_dynamic_cap value = 50 }
-		if = {
-			limit = { local_var:mnt_state_bank_count > local_var:mnt_indep_bank_count }
-			set_local_variable = { name = mnt_bank_dynamic_cap value = 65 }
-		}
-		else_if = {
-			limit = { local_var:mnt_indep_bank_count < 20 }
-			set_local_variable = {
-				name = mnt_bank_dynamic_cap
-				value = {
-					value = 50
-					add = { value = 20 subtract = local_var:mnt_indep_bank_count min = 0 max = 15 }
-					max = 65
-				}
-			}
-		}
 
 		if = {
 			limit = {
-				local_var:mnt_active_bank_count >= 3
+				local_var:mnt_indep_bank_count >= 3
 				has_global_variable = mnt_bank_floor_retry_needed
 			}
 			remove_global_variable = mnt_bank_floor_retry_needed
 		}
 
-		# Guaranteed Minimum-3-Banks Floor: if total active banks drop below 3, replenish immediately in the top
+		# Guaranteed Minimum-3-Banks Floor: if independent private banks drop below 3, replenish immediately in the top
 		# eligible banking-institution commercial hubs without waiting for credit shortage or spawn cooldown.
 		if = {
-			limit = { local_var:mnt_active_bank_count < 3 }
+			limit = { local_var:mnt_indep_bank_count < 3 }
 			set_local_variable = { name = mnt_spawn_tier_code value = 1 }
 			ordered_market_in_world = {
 				limit = { mnt_market_eligible_for_bank_spawn_base = yes }
@@ -4064,7 +4085,7 @@ mnt_bank_global_dynamic_spawn_check = {
 				max = 6
 				check_range_bounds = no
 				if = {
-					limit = { local_var:mnt_active_bank_count < 3 }
+					limit = { local_var:mnt_indep_bank_count < 3 }
 					location = {
 						if = {
 							limit = {
@@ -4080,11 +4101,10 @@ mnt_bank_global_dynamic_spawn_check = {
 								set_variable = { name = mnt_pending_bank_spawn_tier value = 1 }
 								trigger_event_non_silently = { id = mnt_bank_ai.30 }
 							}
-							change_local_variable = { name = mnt_active_bank_count add = 1 }
 							change_local_variable = { name = mnt_indep_bank_count add = 1 }
 							if = {
 								limit = { mnt_bank_ai_debug_enabled = yes }
-								debug_log = "MNT-BankAI [GetCurrentYear] BANK-FLOOR-SPAWN-EVENT hq=[THIS.GetLocation.GetNameWithNoTooltip] host=[THIS.GetLocation.GetOwner.GetTag] active=[SCOPE.GetLocalVariable('mnt_active_bank_count').GetValue|0]"
+								debug_log = "MNT-BankAI [GetCurrentYear] BANK-FLOOR-SPAWN-EVENT hq=[THIS.GetLocation.GetNameWithNoTooltip] host=[THIS.GetLocation.GetOwner.GetTag] indep=[SCOPE.GetLocalVariable('mnt_indep_bank_count').GetValue|0]"
 							}
 						}
 						else_if = {
@@ -4094,11 +4114,10 @@ mnt_bank_global_dynamic_spawn_check = {
 							if = {
 								limit = { local_var:mnt_spawn_succeeded = 1 }
 								add_to_temporary_list = mnt_floor_spawned_locs
-								change_local_variable = { name = mnt_active_bank_count add = 1 }
 								change_local_variable = { name = mnt_indep_bank_count add = 1 }
 								if = {
 									limit = { mnt_bank_ai_debug_enabled = yes }
-									debug_log = "MNT-BankAI [GetCurrentYear] BANK-FLOOR-SPAWN hq=[THIS.GetLocation.GetNameWithNoTooltip] host=[THIS.GetLocation.GetOwner.GetTag] active=[SCOPE.GetLocalVariable('mnt_active_bank_count').GetValue|0]"
+									debug_log = "MNT-BankAI [GetCurrentYear] BANK-FLOOR-SPAWN hq=[THIS.GetLocation.GetNameWithNoTooltip] host=[THIS.GetLocation.GetOwner.GetTag] indep=[SCOPE.GetLocalVariable('mnt_indep_bank_count').GetValue|0]"
 								}
 							}
 						}
@@ -4108,7 +4127,7 @@ mnt_bank_global_dynamic_spawn_check = {
 			# Early-game fallback: if <3 distinct banking-institution markets are free, allow a competing house
 			# in a major banking city so the world still maintains at least 3 active banking houses.
 			if = {
-				limit = { local_var:mnt_active_bank_count < 3 }
+				limit = { local_var:mnt_indep_bank_count < 3 }
 				ordered_market_in_world = {
 					limit = {
 						exists = location
@@ -4154,7 +4173,7 @@ mnt_bank_global_dynamic_spawn_check = {
 					max = 6
 					check_range_bounds = no
 					if = {
-						limit = { local_var:mnt_active_bank_count < 3 }
+						limit = { local_var:mnt_indep_bank_count < 3 }
 						location = {
 							if = {
 								limit = {
@@ -4170,11 +4189,10 @@ mnt_bank_global_dynamic_spawn_check = {
 									set_variable = { name = mnt_pending_bank_spawn_tier value = 1 }
 									trigger_event_non_silently = { id = mnt_bank_ai.30 }
 								}
-								change_local_variable = { name = mnt_active_bank_count add = 1 }
 								change_local_variable = { name = mnt_indep_bank_count add = 1 }
 								if = {
 									limit = { mnt_bank_ai_debug_enabled = yes }
-									debug_log = "MNT-BankAI [GetCurrentYear] BANK-FLOOR-SPAWN-FALLBACK-EVENT hq=[THIS.GetLocation.GetNameWithNoTooltip] host=[THIS.GetLocation.GetOwner.GetTag] active=[SCOPE.GetLocalVariable('mnt_active_bank_count').GetValue|0]"
+									debug_log = "MNT-BankAI [GetCurrentYear] BANK-FLOOR-SPAWN-FALLBACK-EVENT hq=[THIS.GetLocation.GetNameWithNoTooltip] host=[THIS.GetLocation.GetOwner.GetTag] indep=[SCOPE.GetLocalVariable('mnt_indep_bank_count').GetValue|0]"
 								}
 							}
 							else_if = {
@@ -4184,11 +4202,10 @@ mnt_bank_global_dynamic_spawn_check = {
 								if = {
 									limit = { local_var:mnt_spawn_succeeded = 1 }
 									add_to_temporary_list = mnt_floor_spawned_locs
-									change_local_variable = { name = mnt_active_bank_count add = 1 }
 									change_local_variable = { name = mnt_indep_bank_count add = 1 }
 									if = {
 										limit = { mnt_bank_ai_debug_enabled = yes }
-										debug_log = "MNT-BankAI [GetCurrentYear] BANK-FLOOR-SPAWN-FALLBACK hq=[THIS.GetLocation.GetNameWithNoTooltip] host=[THIS.GetLocation.GetOwner.GetTag] active=[SCOPE.GetLocalVariable('mnt_active_bank_count').GetValue|0]"
+										debug_log = "MNT-BankAI [GetCurrentYear] BANK-FLOOR-SPAWN-FALLBACK hq=[THIS.GetLocation.GetNameWithNoTooltip] host=[THIS.GetLocation.GetOwner.GetTag] indep=[SCOPE.GetLocalVariable('mnt_indep_bank_count').GetValue|0]"
 									}
 								}
 							}
@@ -4198,7 +4215,7 @@ mnt_bank_global_dynamic_spawn_check = {
 			}
 			# If still below 3 (e.g. candidate hosts currently at war), arm monthly-pulse 60-day retry.
 			if = {
-				limit = { local_var:mnt_active_bank_count < 3 }
+				limit = { local_var:mnt_indep_bank_count < 3 }
 				set_global_variable = { name = mnt_bank_spawn_check_cooldown value = 1 days = 60 }
 				set_global_variable = { name = mnt_bank_floor_retry_needed value = 1 }
 			}
@@ -4210,7 +4227,7 @@ mnt_bank_global_dynamic_spawn_check = {
 		else_if = {
 			limit = {
 				NOT = { has_global_variable = mnt_bank_dynamic_spawn_cooldown }
-				local_var:mnt_active_bank_count < local_var:mnt_bank_dynamic_cap
+				local_var:mnt_indep_bank_count < local_var:mnt_bank_dynamic_cap
 			}
 			set_local_variable = { name = mnt_best_spawn_score value = -99999 }
 			set_local_variable = { name = mnt_best_spawn_prob value = 0 }
@@ -4305,10 +4322,7 @@ mnt_bank_global_dynamic_spawn_check = {
 				}
 				set_local_variable = {
 					name = mnt_spawn_eff_bank_count
-					value = {
-						value = local_var:mnt_indep_bank_count
-						add = { value = local_var:mnt_state_bank_count multiply = 0.5 }
-					}
+					value = local_var:mnt_indep_bank_count
 				}
 				set_local_variable = {
 					name = mnt_final_spawn_prob
@@ -4330,7 +4344,6 @@ mnt_bank_global_dynamic_spawn_check = {
 				if = {
 					limit = { local_var:mnt_spawn_rolled = 1 }
 					set_global_variable = { name = mnt_bank_dynamic_spawn_cooldown value = 1 days = 330 }
-					change_local_variable = { name = mnt_active_bank_count add = 1 }
 					scope:mnt_best_spawn_loc = {
 						if = {
 							limit = { owner = { is_human = yes } }
@@ -4339,31 +4352,36 @@ mnt_bank_global_dynamic_spawn_check = {
 								set_variable = { name = mnt_pending_bank_spawn_tier value = local_var:mnt_spawn_tier_code }
 								trigger_event_non_silently = { id = mnt_bank_ai.30 }
 							}
+							change_local_variable = { name = mnt_indep_bank_count add = 1 }
 							if = {
 								limit = { mnt_bank_ai_debug_enabled = yes }
-								debug_log = "MNT-BankAI [GetCurrentYear] BANK-SPAWN-EVENT-SENT hq=[THIS.GetLocation.GetNameWithNoTooltip] host=[THIS.GetLocation.GetOwner.GetTag] prob=[SCOPE.GetLocalVariable('mnt_final_spawn_prob').GetValue|1] active=[SCOPE.GetLocalVariable('mnt_active_bank_count').GetValue|0]"
+								debug_log = "MNT-BankAI [GetCurrentYear] BANK-SPAWN-EVENT-SENT hq=[THIS.GetLocation.GetNameWithNoTooltip] host=[THIS.GetLocation.GetOwner.GetTag] prob=[SCOPE.GetLocalVariable('mnt_final_spawn_prob').GetValue|1] indep=[SCOPE.GetLocalVariable('mnt_indep_bank_count').GetValue|0]"
 							}
 						}
 						else = {
 							set_local_variable = { name = mnt_spawn_as_state_bank value = 0 }
 							mnt_bank_incorporate_in_scope_loc = yes
+							if = {
+								limit = { local_var:mnt_spawn_succeeded = 1 }
+								change_local_variable = { name = mnt_indep_bank_count add = 1 }
+							}
 						}
 					}
 				}
 				else_if = {
 					limit = { mnt_bank_ai_debug_enabled = yes }
-					debug_log = "MNT-BankAI [GetCurrentYear] BANK-SPAWN-NOOP active=[SCOPE.GetLocalVariable('mnt_active_bank_count').GetValue|0] prob=[SCOPE.GetLocalVariable('mnt_final_spawn_prob').GetValue|1] reason=prob_roll_missed"
+					debug_log = "MNT-BankAI [GetCurrentYear] BANK-SPAWN-NOOP indep=[SCOPE.GetLocalVariable('mnt_indep_bank_count').GetValue|0] prob=[SCOPE.GetLocalVariable('mnt_final_spawn_prob').GetValue|1] reason=prob_roll_missed"
 				}
 			}
 			else_if = {
 				limit = { mnt_bank_ai_debug_enabled = yes }
-				debug_log = "MNT-BankAI [GetCurrentYear] BANK-SPAWN-NOOP active=[SCOPE.GetLocalVariable('mnt_active_bank_count').GetValue|0] reason=no_shortage_or_eligible_market"
+				debug_log = "MNT-BankAI [GetCurrentYear] BANK-SPAWN-NOOP indep=[SCOPE.GetLocalVariable('mnt_indep_bank_count').GetValue|0] reason=no_shortage_or_eligible_market"
 			}
 		}
 
-		# Yearly Mega-Bank Continental Subsidiary Split (max 1/yr globally when active banks < 65).
+		# Yearly Mega-Bank Continental Subsidiary Split (max 1/yr globally when independent banks < cap).
 		if = {
-			limit = { local_var:mnt_active_bank_count < 65 }
+			limit = { local_var:mnt_indep_bank_count < local_var:mnt_bank_dynamic_cap }
 			set_local_variable = { name = mnt_sub_spawned_this_year value = 0 }
 			clear_local_variable_list = mnt_sub_split_cands
 			ordered_in_global_list = {
@@ -4419,7 +4437,17 @@ mnt_bank_try_merger_buyout = {
 				is_during_bankruptcy = yes
 				AND = {
 					has_country_modifier = mnt_bank_run_crisis
-					mnt_bank_total_capital < 250
+					OR = {
+						mnt_bank_total_capital < 250
+						AND = {
+							has_local_variable = mnt_bm_from_crisis_event
+							local_var:mnt_bm_from_crisis_event = 1
+							OR = {
+								gold < 300
+								mnt_bank_total_capital < 500
+							}
+						}
+					}
 				}
 			}
 		}
