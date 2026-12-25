@@ -855,6 +855,7 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Great Pestilence tweaked (aka made more deadly)
 - Each Location's size in KM^2 is now taken into account for their proximity cost over land (divided into 10 tiers)
 - Local governors now give only 35 proximity, but there is no limit on their amount
+  - The Itinerant Court Seat now gives 70 proximity, up from 40
   - The state directly pays full buildings maintenance for the governors though
 
 ### Quality of Life
@@ -1035,6 +1036,104 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Production method slots with many methods wrap to a new row
 - The location population tooltip lists its population capacity modifiers in a compressed format with details on hover.
 
-
 ##### 0.3.2
-- Increase distance divisor for institution trade spread to allow institutions to spread from trade again. 
+
+### Balance
+
+#### Proximity and Governors
+- Proximity reworked to be more forgiving in similar terrains and harsher at transitions.
+  - Moving between different topographies now changes proximity cost scaled by the difficulty in making the transition. Flatland to Mountains applies more of a penalty than Mountains to Mountains. This is in addition to the baseline effect of the topography on proximity efficiency.
+  - Final proximity costs of traversing via roads and rivers generally reduced. No Infrastructure 30 → 30, Gravel road 26 → 22, paved road 23 → 18, modern road 16 → 14, railroad 8 → 10. River 23 → 18 upstream, the same as a paved road, and 19 → 14 downstream, the same as a modern road
+  - Gravel roads cost 20 gold per distance, up from 8, and paved roads 40, up from 25
+- The Itinerant Court Seat gives 70 proximity, up from 40, to improve Castile's performance.
+- The Bailiff is disabled, and existing ones are removed as it had no clear role with new buildings introduced.
+
+#### Warfare
+- Antagonism from looting decays by 5 a year, up from 2
+
+#### Food and Wages
+- New Local Wealth feature: Ration Wages. Instead of driving the entire world into permanent Neglect, wages will now rise to cover provisions expenses. These Ration Wages do not provide the same pop demand and migration attraction benefits as the Wage Rate, which has been renamed to Standard Wages.
+- Neglect no longer lowers the Standard Wage
+- Subsistence agriculture output reduced from 1.2 → 1.1
+- The four villages now make 1.1 provisions directly instead of making a food good then turning it into provisions.
+- All soldier-worked maintenance buildings now pay for their workers' provisions as building upkeep.
+
+#### Slavery
+- Slave rework. One Slaves good is now a month of work by 1,000 slaves and is consistently sized across all production methods.
+  - RGOs now have a slave labor production method slot. These methods take the Slaves good as an input, scaled to 1/4 the size of the employees working the building, and produce the same amount of output as the best basic extraction method currently unlocked. 
+  - New Slave Quarters buildings employ 1,000 slaves per level and produce 1.0 Slaves good with provisions as an input. They are the only source of the Slaves good
+  - Towns with slaves in 1337 start with 1 to 5 levels of Slave Quarters. All other slaves still become peasants at game start
+  - Slave Markets and Slave Centers now only enslave people and no longer make the Slaves good
+  - A new Rural Slave Market building has been added for rural settlements which produces a quarter of the enslavement for half the upkeep. It employs 25 Burghers.
+  - Slave Markets, Slave Quarters and slave labor in RGOs need the modifier "Slaves working with Raw Materials" (Muslim, folk and tonal religions, and colonial nations). Other countries can build the markets and quarters overseas only
+  - Slave Centers are no longer blocked from locations whose dominant religion is the builder's
+  - Slave Centers are now removed when there is no one left to enslave and no slaves are left
+  - Burghers reclaim Slave Markets in locations with no one left to enslave
+  - The Slaves good has a base price of 0.5, down from 1.5, and a transport cost of 0.25, down from 1. Both are intended to maintain its viability as a trade good and input good.
+  - Plantations use 0.083 Slaves per level, down from 0.25, and also require enough provisions as input to feed them.
+  - Slave barracks use 0.083 Slaves for every 1,000 slaves they employ and also require enough provisions as input to feed them. Mamluk and Saqaliba Barracks employ 1,000 slaves, down from 2,000. Ghilman Barracks give 64 monthly manpower, up from 52, and Saqaliba Barracks 22, up from 10
+  - Trading 1 unit of Slaves moves 83 slaves a month, down from 200. It's intended that it takes 1 year of trading 1 Slaves good to move 1,000 Slave pops.
+
+#### Buildings and Trade
+- The Windmill is back, its vanilla function is restored with +20% wheat output instead of +10% and can be built wherever wheat can be grown.
+- Fiber crops, chili and silk farms get a second tier for their RGO: Retting Ponds (New World Crops), Chili Seedbeds (the same Age of Reformation tech as coffee, cocoa and tea) and Mulberry Groves (Silk Guild tech, which also gives 25% more silk farm levels). Like the other second tiers they make 1.5 per level instead of 1 with fewer workers
+- Settlements give +1% yearly population growth again, and their upkeep can now use stone, masonry, or lumber instead of stone and lumber
+- Estate buildings now cost about 1 gold a month per level in upkeep goods, up from 0.06 to 0.53. The few that already cost more are unchanged
+- Estates can no longer build Village Granaries, maybe they'll find a new obsession
+- Trade weight of packaged provisions lowered from 1 to 0.25, and of wheat and legumes from 1 to 0.75
+- Ternate, Tidore and Amassing get +10 cloves RGO size
+- (Royal) Staple Rights (Trade harbor town rights) buffed: gives harbor_suitability again instead of trade embark/disembark speed and now also gives a bit of Local Trade Capacity
+
+#### Centers of Importance
+- With all the new features our Centers of Importance needed a face lift as something to strive towards. Formatted as Local | Regional | Continental | World
+  - Trade: +5 | +10 | +25 | +50 trade capacity and trade advantage, instead of burgher trade capacity
+  - Production: +2.5% | +5% | +10% | +20% production efficiency, up from 1% | 2.5% | 5% | 10%
+  - Culture: now also give
+    - +1 | +2.5 | +5 | +10 pop assimilation speed
+    - +1 | +2.5 | +5 | +10 pop conversion speed
+    - +0.1 | +0.25 | +0.5 | +1 migration attraction
+  - Education: now also give
+    - +10% | +25% | +50% | +100% institution growth
+    - +10% | +25% | +50% | +100% monthly development growth
+
+#### Government
+- The Agricultural Cultivation reform now also moves the country towards Traditionalist by 0.2 a month
+- The Milan event "A United Realm" needs 10% less average control: 50% at 0 stability and 40% at 100, down from 60% and 50%
+  - Milan can revoke the Visconti City States privilege at 40% average control, down from 50%
+- Buff Innovativeness and Capital Economy Societal Values
+  - Capital Economy max Production Effiency bonus from 10% to 25%
+  - Innovativeness now grants up to 0.15 monthly base Research Speed
+
+#### Institutions
+- Increase distance divisor for institution trade spread to allow institutions to spread from trade again.
+
+### Diplomacy
+- AI great powers and regional powers now seek out smaller countries that border their rivals, improve relations with them and guarantee them. Opinion matters more when deciding who to offer guarantees to, up to +25
+  - The AI will not guarantee a country whose land it wants
+- Each guarantee offered raises the diplomatic capacity cost by 0.2 for all existing guarantees. AI are less likely to offer guarantees the more they have.
+- Regional powers can no longer be guaranteed, like great powers. Rising to great power status will turn an existing guarantee into an alliance.
+
+### AI (With some influence from Xorme for warfare behavior changes)
+- AI countries can now start wars against their neighbors while they are already at war if they don't have levies raised, and wait less between wars. Aggressive countries fight up to 3 wars at once, defensive ones fight 1, and isolationists never start multi-front wars. They take into account potential coalitions but will use no-CB wars if their antagonism is low and stability is high.
+- AI armies and fleets attack with a smaller advantage, chase enemies for longer, and rely more on regulars than on levies
+- AI countries hold out for bigger peace deals in the first 3 years of a war and tire of war later
+- AI countries in debt or saving money pay more to try to get out of stability deficits
+- AI countries now also choose production buildings by the total profit they would make rather than only considering government profit
+- AI countries running larger deficits value gold more
+- AI countries place governors better: they now predict how far a new governor would reach with the game's own proximity calculation
+
+### Fixes
+- AI countries build rural buildings again in provinces with a town (All I want for Christmas is this bug to be fixed)
+- AI countries are no longer blocked from converting provisions buildings to export or import markets if they have less than 250 gold
+- The economy window shows Farming and Extraction output again
+- Estates can no longer plan more buildings than their local construction limit allows
+- Fix the same Locations being able to spawn Fishing Boat Levies and other Naval Transport Levies at the same time
+  - When 2 levy types were available the engine would have a seizure and get rid of one of the two. 
+  - This fix should increase the amount of total naval levies whilst raising a mixed levied navy
+  - Credits to user Rafnir for finding this issue
+
+### Quality of Life
+- Buildings that the Crown pays a salary for now show it as a Crown Salary modifier
+- New map modes: Ration Wage Rate, and Local Wages for both together. The old Wage Rate map mode is now Standard Wage Rate
+- Building lists show five or six production methods three to a line, so the icons no longer spill out of the row
+- Calculations in tooltips use real multiply and divide signs

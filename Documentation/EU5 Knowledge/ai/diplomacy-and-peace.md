@@ -13,7 +13,7 @@ How an AI country builds the peace deal it demands. Static decode only; no in-ga
 - 40% to 60%: (current warscore + 16.5 + 33 × war enthusiasm) / 2.
 - Below 40%: 0, or the current warscore when that is negative.
 - The budget is never below the current warscore. Then × (1 + `expected_warscore_modifier`).
-- In the first `EARLY_PEACE_TIME_MONTHS` (4) the AI asks for (budget + `EARLY_PEACE_TIME_BASE`) × `EARLY_PEACE_TIME_FACTOR`, unless warscore is below `MINIMUM_WAR_SCORE_TO_CONSIDER_DEFEAT` or win chance below `MINIMUM_WIN_CHANCE_TO_CONSIDER_DEFEAT`.
+- In the first `EARLY_PEACE_TIME_MONTHS` (4) the AI asks for (budget + `EARLY_PEACE_TIME_BASE`) × `EARLY_PEACE_TIME_FACTOR`, clamped to 0..100. After those months the budget is 0 when warscore is below `MINIMUM_WAR_SCORE_TO_CONSIDER_DEFEAT` or win chance below `MINIMUM_WIN_CHANCE_TO_CONSIDER_DEFEAT`; the early months skip this check, so a losing AI also demands land then (`0x14805c400`, 1.4.10).
 - Below `MIN_WARSCORE_TO_DEMAND` (10) the AI demands nothing.
 
 **2. Score of each possible item** (builder `0x14804c4d0`, score `0x1481ab400`). Every treaty the AI could demand gets a cost and a score. Score = desire × reach × integration × geography × loser share. All factors multiply, so any factor of 0 removes the item. Scripted treaties use only their `ai_desire`; the other four factors are 1.
@@ -123,6 +123,19 @@ Function `0x147fc8320`. Each month the AI rolls once to look for conquest target
 - The wait of `ai_months_between_wars` applies only when `aggressiveness_modifier` is 0 or below.
 - MEASURED in a 500-year MnT run, 1737 to 1837: an average aggressive country declared 0.68 wars in those 100 years, about one war every 150 years. The others: expansionist 0.57, opportunistic 0.52, balanced 0.38, friendly 0.13, cautious 0.10 (one war in 1,000 years), defensive 0.09, isolationist 0.09.
 
+## When the AI may start a second war (exe 1.4.10, static, with save checks, 2026-12-22)
+
+Keywords: AI war, multiple wars, second war, at war, expansion plan, ExpandAgainstObjective, saving mode, SAFE_AMOUNT_OF_WAR_EXHAUSTION, exe trace
+Related: When the AI looks for a war of conquest, How the AI scores a conquest target
+
+- The AI does not start a war of conquest while it is in a normal war, whether it attacks or defends. No define changes this. DECODED: the check of a war plan (`0x147fda2f0`) reads the war list of the country (+0x3f7c, the same field as the `at_war` trigger) and ends the plan with status 0.
+- A country whose wars all have one of two war flags (+0x70, +0x71) gets status 3 instead. INFERRED: the flags are civil war and revolt, and status 3 means that the plan waits.
+- War exhaustion above `SAFE_AMOUNT_OF_WAR_EXHAUSTION` (5) also gives status 3.
+- A country in high saving mode finds no new conquest targets. DECODED: `0x147fc8320` leaves at once when the budget mode is 2.
+- MEASURED in five saves of two 500-year MnT runs (1587 to 1837): 41 running wars that are not revolts had 41 different attack leaders.
+- `can_declare_war_on` is false while the declaring country has raised levies (vanilla rule, text `NO_WAR_WITH_LEVIES`). Script can test this with `has_raised_levies`. It also refuses for close rebels, a truce, an opinion that is too high, low stability, a shared side in another war, and rules of international organizations. DECODED: function `0x142bc0fd0` in 1.4.10; one country kind, value 3 at offset `0x33e8`, is exempt from the levies rule and was not identified. MEASURED in MnT, 1837 to 1842: 115 of 2,190 neighbors of countries at war passed the target checks, against 2,168 of 8,543 for countries at peace.
+- So a second war needs script, such as a country interaction with `ai_will_do` that calls `declare_war_with_cb`.
+
 ## How the AI scores a conquest target (exe 1.4.10, static, 2026-12-20)
 
 Keywords: AI war, conquest target, carefulness_modifier, win_war_chance_threshold, win_war_chance_lower_limit, aggressiveness_modifier, DEFAULT_AGGRESSIVENESS, POWER_BALANCE_AGGRESSIVENESS_FACTOR, exe trace
@@ -154,6 +167,7 @@ Win chance, function `0x147ff8b00`:
 - The AI builds a test war against the target with the same code that a real declaration uses (`0x142bfc480`). Each ally on either side is added if it would accept the call to arms (`0x142c00280`). Members that join without a call are always added. Each one counts at full strength. No code reads `WAR_PLANNER_CAN_CALL_DEFENDER_FACTOR` or `WAR_PLANNER_CAN_CALL_ATTACKER_FACTOR` except the define loader.
 - Strength of one country (`0x1427b8610`) = (manpower × `WAR_BALANCE_MANPOWER_IMPORTANCE` 0.5 + tax base × `WAR_BALANCE_TAXBASE_IMPORTANCE` 0.05 + regulars × `WAR_BALANCE_REGULARS_IMPORTANCE` 3 + levies × `WAR_BALANCE_LEVIES_IMPORTANCE` 1) × (1 + `land_morale_modifier`) × (1 + `discipline`). Subjects add their own strength. The army part alone (regulars and levies) is a second figure.
 - Win chance = 1 / (1 + e^(−`WAR_WIN_CHANCE_SENSITIVITY` (8) × (us − them) / (us + them))). The AI computes this for the total figure and for the army figure, and keeps the lower one.
+- Script can rebuild the total figure of this formula: the triggers `offensive_alliance_strength` (`0x141b2c370`), `defensive_alliance_strength` and `country_strength` (`0x141b2c870`) call the same strength function (`0x1427b7830`) and return the total, not the army part. They count every ally that can be called in, without the check that the ally accepts.
 - So a 60% win chance needs about 11% more strength than the other side, 65% needs 17% more and 75% needs 32% more.
 - A third ratio, from naval strength, is also returned. If the AI has under half of the naval strength, a target must border the AI or one of its subjects, or the score is 0. A bordering target gets × `AI_BORDERING_CONQUEST_FACTOR` (5).
 - Other score factors: × `AI_USE_CONQUER_CB_FACTOR` (25) with a casus belli; × `ALLIANCE_CONQUEST_FACTOR` (0) for an ally; × `GUARANTEEING_CONQUEST_FACTOR` (0) for a country it guarantees; × `ROYAL_MARRIAGE_CONQUEST_FACTOR` (0.1); × `RIVAL_CONQUEST_FACTOR` (1.25); × (1 − opinion × `EXPANSION_SCORE_OPINION_FACTOR`); × `AI_VERY_SMALL_TARGET_MULTIPLIER` (0.33) for a target under 5% of the AI's tax base.
@@ -201,3 +215,13 @@ Related: When the AI annexes a subject; When the AI releases its own land as a s
 - MEASURED, 10 years from 1437, every AI country has it: 117 peaceful annexations and 3 releases, against 21 and 19 without it. Conquest did not change (166 and 164).
 - MEASURED, 100 years from 1637, great and regional powers have it: 949 countries, against 1056 without it. Vassals and fiefdoms: 278, against 396. Detached pieces of land: 362, against 327.
 - MEASURED in the same run: 2 of 162 annexed subjects had land given out again within 10 years, so it causes no cycle of annexation and release.
+
+## Which country evaluates a relation's wants_to_keep (test runs, 2026-12-21)
+
+Keywords: scripted relation, wants_to_keep, wants_to_give, scope:actor, scope:recipient, alliance, break alliance, conquer_desire, RECIPIENTS_DESIRES_ACTORS_LOCATIONS, ACTOR_DESIRES_RECIPIENTS_LOCATIONS
+Related: How the AI picks conquest targets and judges its win chance
+
+- In `wants_to_keep`, `scope:actor` is the AI country that decides whether to keep the relation. `scope:recipient` is its partner. This is the reverse of `wants_to_give`, where `scope:recipient` decides.
+- MEASURED: 12 AI countries with one ally each got a variable. A test line added -100000 to `wants_to_keep` when `scope:actor` had the variable, and +100000 when `scope:recipient` had it. In 6 months, 9 of the 12 alliances ended, and the country with the variable broke each one.
+- In `cancel_effect`, `scope:actor` is the country that breaks the relation.
+- So a line such as `"scope:actor.conquer_desire(scope:recipient)"` in `wants_to_keep` is the deciding country's own wish for its partner's land. Its matching label is `ACTOR_DESIRES_RECIPIENTS_LOCATIONS`. Vanilla defines that key but uses it nowhere.

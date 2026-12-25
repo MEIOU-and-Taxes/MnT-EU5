@@ -155,7 +155,7 @@ Related: [Estate spending (engine, 1.4.9)](#estate-spending-engine-149), [Estate
 ## Unrest (exe trace, 1.4.9, 2026-11-28)
 
 Keywords: unrest, satisfaction, rebellion, exe trace
-Related: [Estate spending (engine, 1.4.9)](#estate-spending-engine-149), [Estate buildings](#estate-buildings), [Estate shares in a location](#estate-shares-in-a-location), [Estates](#estates), [More Estate Facts](#more-estate-facts), [pop_types power_per_pop Takes Only a Number](pops.md#pop_types-power_per_pop-takes-only-a-number)
+Related: [Estate spending (engine, 1.4.9)](#estate-spending-engine-149), [Estate buildings](#estate-buildings), [Estate shares in a location](#estate-shares-in-a-location), [Estates](#estates), [More Estate Facts](#more-estate-facts), [Separatism (exe trace, 1.4.9, 2026-12-21)](#separatism-exe-trace-149-2026-12-21), [pop_types power_per_pop Takes Only a Number](pops.md#pop_types-power_per_pop-takes-only-a-number)
 
 - Unrest is not a stored value. `local_unrest` and `local_<estate>_estate_unrest` are plain modifiers with no cap, floor or decay.
 - The engine subtracts unrest one for one from pop target satisfaction. 0.05 unrest gives -5 points. Negative unrest raises satisfaction.
@@ -166,6 +166,22 @@ Related: [Estate spending (engine, 1.4.9)](#estate-spending-engine-149), [Estate
 - Low average location satisfaction lowers prosperity and max control through the vanilla static modifier `average_satisfaction_inverted`.
 - No engine code reads unrest for control, tax, production, migration or estate power. Its only effects go through satisfaction, fort loyalty on rebel spawn, and the AI.
 - An unrest of u equals a goods access loss of 2u in the lack-of-goods penalty (-0.5 x (1 - access)).
+
+## Separatism (exe trace, 1.4.9, 2026-12-21)
+
+Keywords: separatism, local_separatism, global_separatism, satisfaction, integration, cores, location rank
+Related: [Unrest (exe trace, 1.4.9, 2026-11-28)](#unrest-exe-trace-149-2026-11-28)
+
+- Separatism is not a stored value. The engine adds `local_separatism` and `global_separatism` into one total.
+- The engine subtracts the total one for one from pop target satisfaction, like unrest. 0.25 separatism gives -25 points.
+- The engine floors the total at 0. Negative separatism cancels positive separatism but never raises satisfaction.
+- Separatism hits only pops whose culture is not the owner's primary culture. Accepted and tolerated culture pops still take it.
+- Separatism applies only when at least one country holds a core on the location. With no cores there, the modifier does nothing.
+- Separatism does not apply when the owner's integration level for the location is core.
+- The magnitude comes only from modifiers. In vanilla the main sources are `integration_conquered` (0.5) and `integration_integrated` (0.1).
+- A town or city cannot be downgraded in rank while the separatism total is above 0, unless the owner's integration level there is core. This check ignores pop culture and cores.
+- No engine code reads separatism for control, rebels, fort loyalty or the AI. The rebel tooltip lists it only as a satisfaction cause.
+- Compared with unrest: unrest hits every pop, needs no cores, can go negative to raise satisfaction, and also feeds fort loyalty and the AI.
 
 ## Estates
 

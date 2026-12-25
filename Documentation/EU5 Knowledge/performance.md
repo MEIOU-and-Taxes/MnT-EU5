@@ -51,6 +51,16 @@ Wall cost per evaluation: 0.39 ms in the trigger, 4.0 ms in the effect. Game spe
 2. **Use triggers as parallel filters.** Put the expensive check for sparse work in the trigger of an event listed on the engine hook. A trigger that fails for most scopes costs almost nothing in wall time. An event that usually passes pays its trigger twice, once serially, so keep that trigger small.
 3. **Move pure computation into engine-evaluated contexts where the design allows it:** script values read by modifiers, auto_modifiers, building definitions.
 4. **Prefer constants where a value does not need to vary.** A constant script value is much cheaper than one that reads state.
+5. **Worker threads can store results themselves, but only under strict rules. Multiplayer safety is not proven yet.** An effect in `ai_interaction_source_list` runs on a worker thread, and `set_variable` and `add_to_variable_map` work there (tested 2026-12-21, 1.4.10, headless single-player: about 19,000 locations, 4 rounds, 0 wrong values). The source list may stay empty, so no command follows. No lock protects the write (decoded: variables 0x140f33b40, maps 0x140f34d40 and 0x14101d580).
+   - Write only to variables that already exist. A new variable or a new map key can move the storage and free the old one, and any thread that reads the same scope then reads freed memory. Create them on the main thread first. Do not clear or remove them on a worker thread.
+   - The interface can read at the same moment. The first step of `999_AIGenericActionDaily` releases the game state, so the screen keeps drawing tooltips and map modes while the workers run (decoded: 0x1435e1b20 creates a `CScopedGameStateRelease` for a step with flag 2). Headless tests cannot show a crash from this.
+   - No other AI action may read what a worker writes on that day. The reader gets the old or the new number, and the timing of the threads decides which one. Two machines can then decide differently, and a multiplayer game goes out of sync. Write to variables that only the main thread reads later.
+   - Only one worker thread may write to one scope. When several countries added to one global variable, 20 of 3,072 additions were lost.
+   - Do not set modifiers on a worker thread. The engine appends to the location's modifier array without a lock, and other countries' workers see the new value in the middle of the phase (decoded: 0x1423f1200).
+   - Keep the value type. A number that replaces a number is one 8-byte store. If the type changes, a reader can combine the new type with the old value.
+   - Let the worker skip a scope that already holds this period's result, so a second evaluation of the list changes nothing.
+   - The engine uses `ai_interaction_source_list` only when the acting country is AI-controlled; otherwise it uses `interaction_source_list` (decoded: 0x142e5d9d0).
+   - The multiplayer sync check does not see script variables, so a mistake here stays hidden until it changes a random draw. See testing-and-debugging.md, Out of Sync Check.
 
 ### Measuring script performance
 

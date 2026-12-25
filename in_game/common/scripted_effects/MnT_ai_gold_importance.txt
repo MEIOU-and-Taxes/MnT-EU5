@@ -37,11 +37,12 @@ MnT_ai_gold_importance_update = {
 	# The ai handles gold poorly, these effects help it behave more intelligently based on its current finances.
 	# Two factors: monthly balance, measured against a global average scaled by location count, and treasury size,
 	# measured against the country's own tax base, determine how much the ai values gold. If it values gold less it
-	# will spend more freely and expect lower returns on investment, if it values gold more it will save more and
-	# prioritize higher ROI investments. The two factors compound, because a treasury is worth little in a deficit
+	# will spend more freely, and if it values gold more it will save more. The two factors compound, because a treasury is worth little in a deficit
 	# and debt matters little with a large surplus.
 	#
-	# The goal of this is to help the ai build more infrastructure rather than wasting money on buildings with pathetic margins.
+	# Gold importance changes the cost and the profit of a building by the same factor. So it moves the ai between things
+	# that earn gold and things that do not, such as bridges, libraries and universities. It does not make the ai choose
+	# buildings with better returns. The building weights do that, see MnT_ai_monthly_gold_value_update.
 
 	# Expected tax base: world average tax base per location times the country's number of locations.
 	set_local_variable = {
@@ -57,8 +58,8 @@ MnT_ai_gold_importance_update = {
 	}
 
 	# Income: a country should earn 40% of its expected tax base every month.
-	# Earning half of that or less doubles how much it values gold. This helps ai focus on prioritizing
-	# high value investments when its income is low, and investments that have less monetary return
+	# Earning half of that or less doubles how much it values gold, and a deficit raises that further. This helps the ai
+	# focus on investments that earn gold when its income is low, and on investments that have less monetary return
 	# like bridges, libraries, and universities, when its income is high.
 	set_local_variable = {
 		name = expected_profit
@@ -82,6 +83,20 @@ MnT_ai_gold_importance_update = {
 			value = {
 				value = local_var:expected_profit
 				divide = monthly_balance
+			}
+		}
+	}
+
+	# In a deficit the treasury runs out, so the value of gold rises with the size of the loss.
+	if = {
+		limit = { monthly_balance < 0 }
+		set_local_variable = {
+			name = profit_multiplier # 2 at a balance of zero, 4 at a loss of half the expected profit
+			value = {
+				value = monthly_balance
+				divide = local_var:expected_profit
+				multiply = -4
+				add = 2
 			}
 		}
 	}
@@ -164,5 +179,132 @@ MnT_ai_gold_importance_update = {
 			subtract = 1 # Gold importance ends at other_gold_importance + scalar = other_gold_importance x target_multiplier
 			multiply = local_var:other_gold_importance
 		}
+	}
+}
+
+# How much AI building score one gold of monthly profit is worth to this country. The building weights in
+# MnT_ai_building_weights.txt multiply a building's profit by it, so the weights keep the same scale as the
+# score that the ai gives by itself. The steps below follow the ai's own calculation.
+MnT_ai_monthly_gold_value_update = {
+	set_local_variable = {
+		name = treasury_after_debt
+		value = { value = gold subtract = total_debt }
+	}
+	set_local_variable = {
+		name = gold_scale # The amount of gold that the ai compares its treasury with
+		value = { value = country_tax_base multiply = 120 max = country_loan_capacity min = 100 }
+	}
+
+	# The ai counts the profit of a number of future months. A richer country looks further ahead.
+	set_local_variable = { name = months_counted value = 70 } # At war
+	if = {
+		limit = { at_war = no local_var:treasury_after_debt >= 0 }
+		set_local_variable = {
+			name = treasury_share # 1 when the treasury holds 50 months of tax base
+			value = { value = gold divide = { value = country_tax_base multiply = 50 min = 100 } max = 1 }
+		}
+		set_local_variable = {
+			name = months_counted # 240 with an empty treasury, 2400 with a full one
+			value = { value = 10 pow = local_var:treasury_share multiply = 240 }
+		}
+	}
+	# In debt it counts fewer months, because interest makes gold now worth more than gold later.
+	if = {
+		limit = { local_var:treasury_after_debt < 0 country_estate_loan_size > 0 }
+		set_local_variable = {
+			name = monthly_interest_rate
+			value = { value = estate_loan_interest divide = 12 }
+		}
+		set_local_variable = {
+			name = affordable_loans # The loans whose interest the income can pay, and one more
+			value = {
+				value = monthly_income_total
+				divide = { value = country_estate_loan_size multiply = local_var:monthly_interest_rate min = 0.001 }
+				floor = yes
+				min = 2
+				add = 1
+			}
+		}
+		set_local_variable = {
+			name = debt_share # 1 when the debt is as large as all affordable loans
+			value = {
+				value = local_var:treasury_after_debt
+				multiply = -1
+				divide = local_var:affordable_loans
+				divide = country_estate_loan_size
+				max = 1
+			}
+		}
+		set_local_variable = { name = next_loan_interest value = 0 } # Past the last affordable loan, more debt adds no interest
+		if = {
+			limit = { local_var:debt_share < 1 }
+			set_local_variable = {
+				name = next_loan_interest
+				value = {
+					value = local_var:monthly_interest_rate
+					multiply = local_var:affordable_loans
+					divide = { value = local_var:affordable_loans add = 1.5 }
+				}
+			}
+		}
+		set_local_variable = {
+			name = months_before_interest # 240 without debt, 24 at all affordable loans
+			value = { value = 240 divide = { value = 10 pow = local_var:debt_share } }
+		}
+		set_local_variable = {
+			name = months_counted
+			value = {
+				value = local_var:next_loan_interest
+				add = 1
+				multiply = local_var:months_before_interest
+				divide = { value = local_var:next_loan_interest multiply = local_var:months_before_interest add = 1 }
+				min = 24
+			}
+		}
+	}
+
+	# Gold is worth up to four times more to a country that keeps less than 25% of its income.
+	set_local_variable = { name = kept_income_share value = 0 }
+	if = {
+		limit = { monthly_income_total > 0 }
+		set_local_variable = {
+			name = kept_income_share
+			value = { value = monthly_balance divide = monthly_income_total divide = 0.25 min = 0 max = 1 }
+		}
+	}
+	set_local_variable = {
+		name = relative_wealth # 1 with an empty treasury, below 1 in debt
+		value = { value = local_var:treasury_after_debt divide = local_var:gold_scale add = 1 min = 0.5 }
+	}
+	set_local_variable = {
+		name = gold_value # Before gold importance
+		value = {
+			value = local_var:months_counted
+			multiply = local_var:months_counted
+			divide = local_var:gold_scale
+			multiply = 1.2
+			multiply = { value = 1 subtract = local_var:kept_income_share multiply = 3 add = 1 }
+			# The ai divides by the fifth power of its wealth
+			divide = local_var:relative_wealth
+			divide = local_var:relative_wealth
+			divide = local_var:relative_wealth
+			divide = local_var:relative_wealth
+			divide = local_var:relative_wealth
+		}
+	}
+
+	# Buildings that make goods
+	set_variable = {
+		name = mnt_ai_monthly_gold_value
+		value = {
+			value = local_var:gold_value
+			multiply = { value = modifier:gold_importance_modifier add = 1 min = 0.05 }
+		}
+	}
+	# Buildings that make no goods use a fixed gold importance of 1.5. The country's own gold importance raises only their
+	# cost, so rich countries want them more than poor ones.
+	set_variable = {
+		name = mnt_ai_typical_gold_value
+		value = { value = local_var:gold_value multiply = 1.5 }
 	}
 }
