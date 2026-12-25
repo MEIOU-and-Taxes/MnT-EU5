@@ -1137,3 +1137,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - New map modes: Ration Wage Rate, and Local Wages for both together. The old Wage Rate map mode is now Standard Wage Rate
 - Building lists show five or six production methods three to a line, so the icons no longer spill out of the row
 - Calculations in tooltips use real multiply and divide signs
+
+##### Unreleased
+
+### Fixes
+- Credit & Banking: Required an explicit Commercial Charter, Banking Charter, Trade Access, or overlord/patron tie for foreign company and bank buildings (removing the unchartered opinion backdoors and adding embargo blocks on Trade Offices, Trade Companies, and Overseas Trading Posts), made AI realms welcome charters unless relations or patron/HQ ties are hostile, and added accept/decline cooldowns and caps to stop late-game player charter popup spam
