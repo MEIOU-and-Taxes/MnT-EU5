@@ -2,9 +2,8 @@
 CREDIT FINANCING GENERATOR
 
 Writes the Financed copies of the production methods of the building types you name.
-A Financed copy makes 25% of its source method's output from 25% of its inputs, and adds a
-credit input. The credit input of a tier 1 building is the largest amount that leaves the copy a
-0.2% markup over its cost at base prices. A higher building tier multiplies that credit input.
+A Financed copy makes 21.25% (0.85x of 25%) of its source method's output from 25% of its inputs, and adds a
+credit input sized from the unpenalized 25% scale to leave a 0.2% markup over cost at base prices. A higher building tier multiplies that credit input.
 
     python3 credit_financing.py                          buildings from credit_financing_settings.txt
     python3 credit_financing.py RGO_building_iron mason  these buildings only
@@ -49,13 +48,18 @@ GOODS_FOLDER = "in_game/common/goods"
 ADVANCES_FOLDER = "in_game/common/advances"
 
 SCALE = 0.25
+# Output efficiency penalty on Financed copies (0.85 -> 0.2125x output for 0.25x raw inputs),
+# applied after sizing the credit input so narrow-margin recipes stay positive and staying factories
+# do not consume extra Credit while marginal high-PE factories drop out at lower Credit prices.
+OUTPUT_EFFICIENCY = 0.85
 # The game logs "too small a profit" at load for a method that sells below its cost at base prices.
 # The credit input leaves the copy this markup over its cost, so the copy breaks even at a credit
-# price just above the base price.
+# price just above the base price (before OUTPUT_EFFICIENCY and tier scaling).
 BASE_PRICE_MARKUP = 0.002
 # Production efficiency rises late in the game, and it rises most in the higher building tiers.
 # A copy in a higher tier takes more credit, so its break-even credit price stays close to tier 1.
 # The building's employment size names its tier. Any other employment size is tier 1.
+TIER_1_CREDIT_SCALE = 1.0
 CREDIT_SCALE_OF_EMPLOYMENT = {
     "employment_size_RGO_tier_2": 1.2, "workshop_employment": 1.2, "plantation_employment": 1.2,
     "mnt_rural_industry_t2_employment": 1.2,
@@ -65,7 +69,7 @@ CREDIT_SCALE_OF_EMPLOYMENT = {
     "mills_employment": 1.6,
 }
 # The hand cannon guild has the employment size of a manufactory, but it is a guild
-CREDIT_SCALE_OF_BUILDING = {"hand_cannon_guild": 1.0}
+CREDIT_SCALE_OF_BUILDING = {"hand_cannon_guild": TIER_1_CREDIT_SCALE}
 DECIMALS = 5
 NO_FINANCING = "mnt_no_credit_financing"
 PREFIX = "mnt_fin_"
@@ -81,9 +85,9 @@ OPERATORS = ("=", "<", ">", "<=", ">=", "!=", "?=", "==")
 
 FILE_HEADER = """\
 # Credit financing production methods.
-# Every Financing Slot pairs mnt_no_credit_financing (zero Credit dependency) with 25%-scale
-# Financed copies of the building's base Production Slot recipes, sized at Tier 1 for a ~10.02d nominal
-# Credit break-even at 100% efficiency (base-price margin >= +0.15%; Credit base price = 10d).
+# Every Financing Slot pairs mnt_no_credit_financing (zero Credit dependency) with 25%-input / 21.25%-output
+# (0.85x output efficiency) Financed copies of the building's base Production Slot recipes, sized before the
+# output trim for a ~10.02d nominal Credit break-even at 100% efficiency (Credit base price = 10d).
 # Tiered credit-input PE-counterbalance scaling (keeps live break-even ~11-14d as late-game production_efficiency rises to 135-180%):
 #   Tier 1 (Age 1-2 RGOs/guilds): 1.00x | Tier 2 (workshops/works/plantations): 1.20x (+20%) | Tier 3 (manufactories/deep works/retort): 1.40x (+40%) | Tier 4 (mills/factories): 1.60x (+60%).
 # TODO(icons): Create dedicated icons for Financed PMs (currently inheriting base PM icons; https://github.com/Genny4Real1/MnT-EU5/issues/2).
@@ -351,7 +355,7 @@ def credit_scale(game, building):
     if building in CREDIT_SCALE_OF_BUILDING:
         return CREDIT_SCALE_OF_BUILDING[building]
     employment = value_of(game.buildings[building].statements(), "employment_size")
-    return CREDIT_SCALE_OF_EMPLOYMENT.get(employment, 1.0)
+    return CREDIT_SCALE_OF_EMPLOYMENT.get(employment, TIER_1_CREDIT_SCALE)
 
 
 def make_copy(game, building, name, statements):
@@ -362,7 +366,7 @@ def make_copy(game, building, name, statements):
     output = float(value_of(statements, "output") or 0)
     inputs = [(good, scaled(amount)) for good, amount in goods]
     scaled_output = scaled(output)
-    # The game checks the amounts the file holds, so the credit comes from the scaled amounts
+    # The game checks the amounts the file holds, so the credit comes from the unpenalized 0.25x amounts
     revenue = scaled_output * game.prices.get(produced, 0)
     input_cost = sum(game.prices[good] * amount for good, amount in inputs)
     credit_cost = revenue / (1 + BASE_PRICE_MARKUP) - input_cost
@@ -370,6 +374,9 @@ def make_copy(game, building, name, statements):
     credit = math.floor(credit_cost / game.prices[CREDIT] * 10 ** DECIMALS + 1e-7) / 10 ** DECIMALS
     scale = Decimal(repr(credit)) * Decimal(repr(credit_scale(game, building)))
     credit = float(scale.quantize(Decimal(1).scaleb(-DECIMALS), rounding=ROUND_HALF_UP))
+    financed_output = float((Decimal(repr(scaled_output)) * Decimal(repr(OUTPUT_EFFICIENCY))).quantize(
+        Decimal(1).scaleb(-DECIMALS), rounding=ROUND_HALF_UP
+    ))
     lines = [f"\ticon_type = {value_of(statements, 'icon_type') or 'goods'}",
              f"\ticon = {value_of(statements, 'icon') or produced}",
              "\tpotential = {",
@@ -386,11 +393,11 @@ def make_copy(game, building, name, statements):
     lines += [f"\t{good} = {number(amount)}" for good, amount in inputs if amount != 0]
     lines += [f"\t{CREDIT} = {number(credit)}",
               f"\tproduced = {produced}",
-              f"\toutput = {number(scaled_output)}",
+              f"\toutput = {number(financed_output)}",
               "\tdebug_max_profit = -1",
               f"\tcategory = {value_of(statements, 'category') or RGO_CATEGORY}"]
     values = {"inputs": {good: amount for good, amount in inputs if amount != 0},
-              "credit": credit, "output": scaled_output, "produced": produced}
+              "credit": credit, "output": financed_output, "produced": produced}
     return lines, values
 
 

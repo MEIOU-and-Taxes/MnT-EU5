@@ -1137,3 +1137,25 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - New map modes: Ration Wage Rate, and Local Wages for both together. The old Wage Rate map mode is now Standard Wage Rate
 - Building lists show five or six production methods three to a line, so the icons no longer spill out of the row
 - Calculations in tooltips use real multiply and divide signs
+##### Unreleased
+
+### Balance
+- Credit & Banking: Capital-market Credit surplus and low-loan-saturation interest discounts now scale smoothly with local market Credit depth, so shallow frontier markets stay near base rates while capital-deep banking hubs unlock deeper discounts
+- Credit & Banking: Replaced flat bank loan undercutting with risk-adjusted pricing anchored to each bank's home funding cost and staking yield, plus enforcement spreads for unchartered or branchless lending, distance and religious friction, wartime and solvency risk, and institutional credibility discounts
+- Credit & Banking: Replaced the flat +2% debt-sustainability cap with a progressive debt-to-revenue surcharge (0% inside a 0.75×–2.0× safe debt cushion widened by banking, bond/stock exchange, accounting, and constitutional institutions, scaling up to +10% under severe leverage)
+- Credit & Banking: Added Estate Credit Friction on domestic estate loans (0% at full Capital Economy and Free Subjects, up to +4% at Traditional Economy and Serfdom)
+- Credit & Banking: State Banks no longer count against the global Private Bank spawn pool, keeping independent banking houses active alongside chartered national banks
+- Credit & Banking: Diplomatic State Bank conversion now requires 150 opinion and a controlling Bourse stake (40% of total shares, or 25% of total and 40% of external shares), with stronger resistance from independent houses offset by Crown equity leverage
+- Credit & Banking: Added a Charter a State Bank Economy Decision (2,500 gold pure Crown capitalization) for financial Great Powers, capital-economy metropolises, and historical civic and national banking hubs with deterministic historical bank titles
+- Credit & Banking: Restricted bank-run State Bank bailouts to the bank's domestic HQ host (1,500 gold, 20% bailout vs. 80% rival private-bank merger split) and raised charter-event State Bank capitalization to 1,500 gold pure Crown funding
+- Credit & Banking: AI banking houses now prioritize lending, branch expansion, and Credit staking over Trade Offices and Bourse share buying whenever Credit is tight (leaving a 1,000 gold operating reserve before entering Trade Offices or equities), and automatically draw from Lent Vaults to fund direct sovereign loans
+- Credit & Banking: Replaced coarse AI staking buckets with a continuous liquidity- and utilization-driven curve (up to 99% staked in calm, tight hubs), raised advance-driven fractional-reserve leverage up to 6.8×–7.5× for late-game Clearing Houses, and added pro-cyclical local Credit-rate reserve elasticity (0.65×–1.80×) matched by proportional crisis and bank-run risk
+- Credit & Banking: Trimmed Credit Financing production method output to 0.85× of the 25% scale (21.25% output for 25% inputs) to curb chronic late-game Credit shortages
+
+### Fixes
+- Credit & Banking: Stopped AI banks from spamming proactive loan offers to cash-flush human players (and added a 3-year decline cooldown plus a 1.0pp minimum discount below estate rates for unsolicited offers)
+- Credit & Banking: Fixed bank-run merger buyouts silently skipping distressed banks above 250 capital, added a 3-year AI IPO lockup on newly chartered State Banks, and fixed State Bank Bourse and bailout tooltips
+
+### Quality of Life
+- Credit & Banking: Split loan taking in the Credit and Economy panels into separate Estate Loan and one-click Bank Loan buttons (automatically picking the cheapest willing bank with liquid gold), updated Diplomacy Request Loan to use the same pricing, and added Market Depth to interest tooltips
+- Stock Market: Added a button to silence future minor Bourse and Burgher shock popups (with Economy Decisions to mute or re-enable them at any time) and a minimum impact threshold for minor crash alerts, while keeping underlying economic effects and sovereign-default bear market alerts active
