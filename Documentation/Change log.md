@@ -1158,3 +1158,7 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 #### Economy
 - Buffed Sand RGOs and reduced the Sand input needed by Glass workshops
 - Changed Fiscal Hawk (and the burgher privileges that lowered interest) so they no longer reduce interest rates directly, and instead increase Credit production and loan capacity
+
+#### Government
+- Restore global_monthly_control modifier in Legacy of Osman Gov Reform as Vanilla made the values now sensible
+- Nerf global_monthly_control and global_integration_speed_modifier modifiers in Leader of the Turks Reform to mirror Legacy of Osman (was stupidly OP)
