@@ -1137,8 +1137,10 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - New map modes: Ration Wage Rate, and Local Wages for both together. The old Wage Rate map mode is now Standard Wage Rate
 - Building lists show five or six production methods three to a line, so the icons no longer spill out of the row
 - Calculations in tooltips use real multiply and divide signs
-##### Unreleased
+
+## 0.3.3
 
 ### Balance
-- Economy: Increased Sand RGO extraction (including slave-labor methods) to match Clay and Stone parity and increased Glass workshop, glassworks, and glass mill output with slightly leaner Sand inputs to resolve structural Sand and Glass shortages
-- Credit & Banking: Replaced remaining flat vanilla `bank_interest` reductions on Fiscal Hawk and five burgher privileges with Credit output and loan capacity bonuses
+#### Economy
+- Buffed Sand RGOs and reduced the Sand input needed by Glass workshops
+- Changed Fiscal Hawk (and the burgher privileges that lowered interest) so they no longer reduce interest rates directly, and instead increase Credit production and loan capacity
