@@ -1138,7 +1138,9 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Building lists show five or six production methods three to a line, so the icons no longer spill out of the row
 - Calculations in tooltips use real multiply and divide signs
 
-##### Unreleased
+## 0.3.3
 
 ### Fixes
-- Credit & Banking: Required an explicit Commercial Charter, Banking Charter, Trade Access, or overlord/patron tie for foreign company and bank buildings (removing the unchartered opinion backdoors and adding embargo blocks on Trade Offices, Trade Companies, and Overseas Trading Posts), made AI realms welcome charters unless relations or patron/HQ ties are hostile, and added accept/decline cooldowns and caps to stop late-game player charter popup spam
+- Foreign companies and banks now need a charter (or an overlord/subject relationship) to construct buildings in another country
+  - State banks can now also request charters to build abroad
+- Added cooldowns and limits on charter requests from AI companies and banks to avoid spamming the player
