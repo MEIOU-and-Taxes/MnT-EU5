@@ -1137,3 +1137,15 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - New map modes: Ration Wage Rate, and Local Wages for both together. The old Wage Rate map mode is now Standard Wage Rate
 - Building lists show five or six production methods three to a line, so the icons no longer spill out of the row
 - Calculations in tooltips use real multiply and divide signs
+
+## 0.3.3
+
+### Balance
+#### Stock Market
+- Share prices now drift toward Estimated Fair Value over time and move when actual trades happen at different prices
+
+### Fixes
+- Quick Buy and Quick Sell now fill right away instead of leaving resting orders behind
+
+### Quality of Life
+- Replaced the basic buy/sell buttons with a UI to set custom bid and ask prices and quantities
