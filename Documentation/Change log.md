@@ -1137,3 +1137,17 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - New map modes: Ration Wage Rate, and Local Wages for both together. The old Wage Rate map mode is now Standard Wage Rate
 - Building lists show five or six production methods three to a line, so the icons no longer spill out of the row
 - Calculations in tooltips use real multiply and divide signs
+
+## 0.3.3
+
+### Balance
+#### Credit & Banking
+- Market interest discounts now depend on how much Credit is actually in the market, making it harder to get low interest rates in small markets
+- Bank loan rates now depend on the bank's own costs, presence, charters, distance, and borrower risk
+- The debt interest penalty now scales up with how much debt you have
+- State banks now require owning a large share of a bank to convert one diplomatically, or can be formed by decision once you meet the conditions
+- AI banks can now stake up to 99% of their capital on a continuous scale, fixing the issue where they lacked fine control over how much liquidity to keep on hand
+  - Also added cooldowns to stop AI banks from spamming loan offers to the player
+
+### Quality of Life
+- Added two separate loan buttons in the UI (one to borrow directly from the estates and one from a bank), so you can choose right away where to take a loan
