@@ -1137,3 +1137,13 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - New map modes: Ration Wage Rate, and Local Wages for both together. The old Wage Rate map mode is now Standard Wage Rate
 - Building lists show five or six production methods three to a line, so the icons no longer spill out of the row
 - Calculations in tooltips use real multiply and divide signs
+
+## 0.3.3
+
+### Balance
+#### Warfare
+- Increased reinforcement costs and made unit costs scale up through the ages
+- Training units now uses 2x as many goods
+- Increased mobilized levy upkeep costs
+- Rebalanced fort costs: cheaper in the early ages and more costly in the later ages, to match higher late-game incomes
+- Removed supply and auxiliary unit types from mercenary pools so the AI stops hiring auxiliary-only mercenary stacks
