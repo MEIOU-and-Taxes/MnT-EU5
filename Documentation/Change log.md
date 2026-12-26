@@ -1141,6 +1141,12 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 ## 0.3.3
 
 ### Fixes
+#### Economy
 - Foreign companies and banks now need a charter (or an overlord/subject relationship) to construct buildings in another country
   - State banks can now also request charters to build abroad
 - Added cooldowns and limits on charter requests from AI companies and banks to avoid spamming the player
+
+### Balance
+#### Economy
+- Buffed Sand RGOs and reduced the Sand input needed by Glass workshops
+- Changed Fiscal Hawk (and the burgher privileges that lowered interest) so they no longer reduce interest rates directly, and instead increase Credit production and loan capacity
