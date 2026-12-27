@@ -1152,6 +1152,9 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
   - Legacy of Osman is not longer invalidated and requires both: 
   - Either be the Ottomans or the Strongest Beylik
   - Either time is before or during the Rise of the Ottomans Situation
+- Kephalai BYZ bureaucracy: Replace useless +1 num_local_governors modifier with road_cost_on_distance_from_capital
+  - M&T has no governor cap so this did nothing
+  - Now scales at max maintenance up to -2 proximity cost for each road travelled between Locations
 
 ### Balance
 
