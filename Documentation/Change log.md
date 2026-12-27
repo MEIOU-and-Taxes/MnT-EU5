@@ -1166,3 +1166,7 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 #### Government
 - Restore global_monthly_control modifier in Legacy of Osman Gov Reform as Vanilla made the values now sensible
 - Nerf global_monthly_control and global_integration_speed_modifier modifiers in Leader of the Turks Reform to mirror Legacy of Osman (was stupidly OP)
+
+#### Situations
+- Fixed a vanilla bug preventing the Red Turban Rebellions from releasing historic tags if an earlier tag in the release order has invalid release conditions.
+- Changed the situation action "Declare War of Regional Supremacy" to only target neighboring tags, preventing rebels from stagnating. The CB can still be fabricated on any valid tag using spies. 
