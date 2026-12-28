@@ -1140,7 +1140,37 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 
 ## 0.3.3
 
+### Fixes
+
+#### Economy
+- Foreign companies and banks now need a charter (or an overlord/subject relationship) to construct buildings in another country
+  - State banks can now also request charters to build abroad
+- Added cooldowns and limits on charter requests from AI companies and banks to avoid spamming the player
+
+#### Government
+- Restore Legacy of Osman Government Reform fix that somehow got lost in a git merge
+  - Legacy of Osman is not longer invalidated and requires both: 
+  - Be the Ottomans
+  - Either time is before or during the Rise of the Ottomans Situation
+  - To help the AI and prevent confusion this Reform is now automatically activated upon gamestart
+- Kephalai BYZ bureaucracy: Replace useless +1 num_local_governors modifier with road_cost_on_distance_from_capital
+  - M&T has no governor cap so this did nothing
+  - Now scales at max maintenance up to -2 proximity cost for each road travelled between Locations
+
 ### Balance
+
+#### Economy
+- Buffed Sand RGOs and reduced the Sand input needed by Glass workshops
+- Changed Fiscal Hawk (and the burgher privileges that lowered interest) so they no longer reduce interest rates directly, and instead increase Credit production and loan capacity
+
+#### Government
+- Restore global_monthly_control modifier in Legacy of Osman Gov Reform as Vanilla made the values now sensible
+- Nerf global_monthly_control and global_integration_speed_modifier modifiers in Leader of the Turks Reform to mirror Legacy of Osman (was stupidly OP)
+
+#### Situations
+- Fixed a vanilla bug preventing the Red Turban Rebellions from releasing historic tags if an earlier tag in the release order has invalid release conditions.
+- Changed the situation action "Declare War of Regional Supremacy" to only target neighboring tags, preventing rebels from stagnating. The CB can still be fabricated on any valid tag using spies. 
+
 #### Warfare
 - Increased reinforcement costs and made unit costs scale up through the ages
 - Training units now uses 2x as many goods
