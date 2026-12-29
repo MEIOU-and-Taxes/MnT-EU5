@@ -1159,6 +1159,11 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 
 ### Balance
 
+#### Buildings
+- Nerf Settlement building:
+  - Migration attraction back to Vanilla level (+1)
+  - Pop growth halved (1% to 0.5%)
+
 #### Economy
 - Buffed Sand RGOs and reduced the Sand input needed by Glass workshops
 - Changed Fiscal Hawk (and the burgher privileges that lowered interest) so they no longer reduce interest rates directly, and instead increase Credit production and loan capacity
