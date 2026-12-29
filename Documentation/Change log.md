@@ -1,15 +1,22 @@
 ﻿# Release
 #### Features
-- Chartered Monopoly Creation & Mandate Management GUI:
-  - Added a **Charter Monopoly** planner inside Stock Market → *My Companies* to pick an eligible colonial subject, vassal, or friendly foreign host market (with live acceptance indicators) and choose the monopoly's primary and optional secondary trade goods (sorted by local market price premium)
-  - Added **Rename** (with custom-name protection and right-click restore to automatic naming) and **Change Mandate** controls on Chartered Monopoly detail headers so overlords can rename or respec their monopolies
-  - Added a trade good selector to the Diplomacy → Economy Action **Charter Monopoly in Realm** for parity with the Stock Market planner
-  - Relaxed the Chartered Monopoly market cap from 1 per market to up to 3 per market (1 per primary trade good in each market)
+- Chartered Monopoly GUI:
+  - Added a Charter Monopoly panel in Bourse -> My Companies to pick a subject or friendly foreign host market (with acceptance scores) and choose primary and optional secondary trade goods
+  - Added Rename (with custom-name protection and right-click reset) and Change Mandate buttons on Chartered Monopoly detail headers
+  - Added a trade good selector to the Charter Monopoly in Realm diplomatic action
+  - Raised the Chartered Monopoly limit from 1 to 3 per market (1 per primary trade good)
+- Construction map-marker and Outliner filters:
+  - Added filters for Crown, Foreign, External Locations, Buildings, RGOs, and individual estates in Map Marker Settings and from a toggle button on the Outliner construction headers
+  - Added inline per-estate construction counts and a breakdown tooltip on the Estates Outliner header
+- Bourse AI objective badges:
+  - Added a badge in the Bourse detail header showing what each AI company or bank is currently focused on, with clickable hostile takeover targets
 
 #### Bugfixes
-- Fixed overseas/colonial plantation opportunity checks and foreign plantation building eligibility so Chartered Monopolies also inherit their overlord's or host's Plantation Buildings advance
+- Fixed Chartered Monopolies not inheriting their overlord's or host's Plantation Buildings advance for colonial/foreign plantation buildings
+- Fixed missing title and description localization on the Charter a State Bank and minor Bourse alert toggle decisions
 
 #### Balancing
+- Capped AI hostile takeover targets at 1.5x the acquirer's market cap, and made AI drop bids if the target grows past 2.5x while below 40% stake
 - Remove location building limit
 - Changes to industry-specialization urban rights
   - Urban Rights for industry specialization now completely uncap their associated industry levels rather than giving inherent production bonuses/maluses
