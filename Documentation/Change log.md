@@ -1174,6 +1174,13 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Fixed a vanilla bug preventing the Red Turban Rebellions from releasing historic tags if an earlier tag in the release order has invalid release conditions.
 - Changed the situation action "Declare War of Regional Supremacy" to only target neighboring tags, preventing rebels from stagnating. The CB can still be fabricated on any valid tag using spies. 
 
+#### Warfare
+- Increased reinforcement costs and made unit costs scale up through the ages
+- Recruiting units now uses 2x as many goods
+- Increased mobilized levy upkeep costs
+- Rebalanced fort costs: cheaper in the early ages and more costly in the later ages, to match higher late-game incomes
+- Removed supply and auxiliary unit types from mercenary pools so the AI stops hiring auxiliary-only mercenary stacks
+
 #### Stock Market
 - Share prices now drift toward Estimated Fair Value over time and move when actual trades happen at different prices
 
