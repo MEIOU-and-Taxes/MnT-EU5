@@ -1170,3 +1170,6 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 #### Situations
 - Fixed a vanilla bug preventing the Red Turban Rebellions from releasing historic tags if an earlier tag in the release order has invalid release conditions.
 - Changed the situation action "Declare War of Regional Supremacy" to only target neighboring tags, preventing rebels from stagnating. The CB can still be fabricated on any valid tag using spies. 
+
+#### Locations
+- Buffed Grand Canal proximity efficiency bonus to +80% to provide an early boost to Chinese proximity.
