@@ -1172,6 +1172,10 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 #### Government
 - Restore global_monthly_control modifier in Legacy of Osman Gov Reform as Vanilla made the values now sensible
 - Nerf global_monthly_control and global_integration_speed_modifier modifiers in Leader of the Turks Reform to mirror Legacy of Osman (was stupidly OP)
+- Make Feudal Administartion Law give some actual and seemingly fitting Modifiers:
+  - Decreased Peasant Enfranchisement
+  - Buff to levy recovery
+  - Levy maintenance cheaper
 
 #### Situations
 - Fixed a vanilla bug preventing the Red Turban Rebellions from releasing historic tags if an earlier tag in the release order has invalid release conditions.
