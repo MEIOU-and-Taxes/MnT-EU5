@@ -1174,7 +1174,7 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
   - Migration attraction back to Vanilla level (+1)
   - Pop growth halved (1% to 0.5%)
 - Buff Montly Enslavement of (Rural) Slave Market and Slave Center
-- Removed vanilla's percentage Supported Building Levels age multipliers (+25%/+50%/+100% in Ages 4–6) that caused cap-neutral buildings (Provisions Markets, RGOs, rural buildings) to generate extra free urban building slots
+- Removed vanilla's percentage Supported Building Levels age bonuses (+25%/+50%/+100% in Ages 4–6), which caused buildings that are not meant to use urban slots (Provisions Markets, RGOs, rural buildings) to grant extra free building slots
   - Compensated by raising the Urban Amenities max level in Ages 4–6 (+3 / +8 / +15) and increasing its population scaling (+1 max level per 200k pop, up from 500k)
 
 #### Economy
