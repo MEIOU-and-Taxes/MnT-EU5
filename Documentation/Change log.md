@@ -1161,6 +1161,9 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
   - M&T has no governor cap so this did nothing
   - Now scales at max maintenance up to -2 proximity cost for each road travelled between Locations
 
+#### Stock Market
+- Quick Buy and Quick Sell now fill right away instead of leaving resting orders behind
+
 ### Balance
 
 #### Buildings
@@ -1186,13 +1189,33 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Fixed a vanilla bug preventing the Red Turban Rebellions from releasing historic tags if an earlier tag in the release order has invalid release conditions.
 - Changed the situation action "Declare War of Regional Supremacy" to only target neighboring tags, preventing rebels from stagnating. The CB can still be fabricated on any valid tag using spies. 
 
-#### Locations
-- Migration attraction malus from overpopulation, approaching pop capacity and population above capacity increased
-- Buffed Grand Canal proximity efficiency bonus to +80% to provide an early boost to Chinese proximity.
-
 #### Warfare
+- Increased reinforcement costs and made unit costs scale up through the ages
+- Recruiting units now uses 2x as many goods
+- Increased mobilized levy upkeep costs
+- Rebalanced fort costs: cheaper in the early ages and more costly in the later ages, to match higher late-game incomes
+- Removed supply and auxiliary unit types from mercenary pools so the AI stops hiring auxiliary-only mercenary stacks
 - Nerf assaulting, still way stronger than in Vanilla but tone it down a bit:
   - ASSAULT_ATTACKER_MORALE_LOSS 2 -> 2.5
   - ASSAULT_DEFENDER_LOSS 0.25 -> 0.2
   - ASSAULT_DEFENDER_MORALE_LOSS 0.5 -> 0.4
   - ASSAULT_DICE_MODIFIER 3 -> 4
+
+#### Stock Market
+- Share prices now drift toward Estimated Fair Value over time and move when actual trades happen at different prices
+
+#### Credit & Banking
+- Market interest discounts now depend on how much Credit is actually in the market, making it harder to get low interest rates in small markets
+- Bank loan rates now depend on the bank's own costs, presence, charters, distance, and borrower risk
+- The debt interest penalty now scales up with how much debt you have
+- State banks now require owning a large share of a bank to convert one diplomatically, or can be formed by decision once you meet the conditions
+- AI banks can now stake up to 99% of their capital on a continuous scale, fixing the issue where they lacked fine control over how much liquidity to keep on hand
+  - Also added cooldowns to stop AI banks from spamming loan offers to the player
+
+#### Locations
+- Migration attraction malus from overpopulation, approaching pop capacity and population above capacity increased
+- Buffed Grand Canal proximity efficiency bonus to +80% to provide an early boost to Chinese proximity.
+
+### Quality of Life
+- Added two separate loan buttons in the UI (one to borrow directly from the estates and one from a bank), so you can choose right away where to take a loan
+- Replaced the basic buy/sell buttons with a UI to set custom bid and ask prices and quantities

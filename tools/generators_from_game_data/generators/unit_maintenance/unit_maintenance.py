@@ -81,6 +81,8 @@ HEADER = "# Written by MnT Unit Maintenance.bat in tools. Change the settings th
 PROVISIONS = "provisions"
 DAYS_PER_MONTH = 30
 RECRUITMENT_PER_UPKEEP = 1.5  # Used when [all_land_units] has no recruitment_per_upkeep
+REINFORCE_OF_BUILD = 0.60  # Land unit reinforcement gold as a fraction of unit-tier build gold
+GAME_DIR_OVERRIDE = None  # Optional CLI override for headless/Linux runs
 GOLD_DECIMALS = 4
 AMOUNT_DECIMALS = 5
 
@@ -94,11 +96,23 @@ PRICE_FIELD = {"manpower_maintenance": "manpower", "sailor_maintenance": "sailor
 MEN_PER_STRENGTH = 1000  # max_strength and crew_size count in thousands
 # What the sections [all_land_units] and [all_ships] set: {section: {setting: define namespace, or None when it is not a define}}
 GLOBAL_SECTIONS = {
-    "all_land_units": {"recruitment_per_upkeep": None, "base_regiment_price_scale": "NUnit", "levy_maintenance_factor": "NUnit", "max_food_consumption_penalty": "NUnit",
+    "all_land_units": {"recruitment_per_upkeep": None, "reinforce_of_build": None, "base_regiment_price_scale": "NUnit", "levy_maintenance_factor": "NUnit",
+                       "attrition_on_food_consumption_impact": "NUnit", "max_food_consumption_penalty": "NUnit",
                        "mercenary_monthly_maintenance_multiplier": "NMercenary",
                        "mercenary_prisoner_monthly_maintenance_multiplier": "NMercenary"},
     "all_ships": {"base_scale_ship_double_per_age": "NUnit", "mothball_maintenance_factor": "NEconomy", "mothball_percent": "NUnit"},
 }
+# Explicit Age 1 goods demand baselines per army category (independent of modal maintenance compression)
+AGE1_GOODS_BASELINE_DEMAND = {
+    "army_light_infantry": "early_infantry_maintenance",
+    "army_heavy_infantry": "early_heavy_infantry_maintenance",
+    "army_light_cavalry": "cavalry_maintenance",
+    "army_heavy_cavalry": "heavy_cavalry_maintenance",
+    "army_artillery": "artillery_maintenance",
+    "army_auxiliary": "auxuliary_maintenance",
+}
+TIER_SCALED_AGES = {"age_3_discovery", "age_4_reformation", "age_5_absolutism", "age_6_revolutions"}
+MAX_TIER_RATIO = 4.0
 GLOBAL_DEFINES = {key: namespace for settings in GLOBAL_SECTIONS.values() for key, namespace in settings.items() if namespace}
 
 
@@ -184,7 +198,7 @@ def read_define(game, name, default, mod=True):
 def read_game(written=True):
     """The game data this script needs. written=False leaves out the files this script writes, which shows what
     the game would be without them."""
-    game = setup.find_game_folder()
+    game = GAME_DIR_OVERRIDE if GAME_DIR_OVERRIDE else setup.find_game_folder()
     skip = () if written else WRITTEN_FILES
     data = {folder: database(f"in_game/common/{folder}", game, skip)
             for folder in ("unit_types", "unit_categories", "goods_demand", "prices", "goods")}
@@ -238,7 +252,8 @@ def unit_types(data):
             continue
         block = categories[category][0]
         units[name] = {
-            "category": category, "army": get(block, "is_army") == "yes", "copy_from": get(types[name][0], "copy_from"),
+            "category": category, "army": get(block, "is_army") == "yes", "levy": values.get("levy") == "yes",
+            "copy_from": get(types[name][0], "copy_from"),
             "own_keys": {key for key, _, _ in types[name][0]},
             "demand": values.get("maintenance_demand") or get(block, "maintenance_demand"),
             "recruitment": values.get("construction_demand") or get(block, "construction_demand"),
@@ -291,6 +306,12 @@ def recruitment_per_upkeep(unit_sections):
     """How many times its monthly maintenance goods a land unit takes each month while it is recruited."""
     text = setting(unit_sections, "all_land_units", "recruitment_per_upkeep")
     return setup.read_number("all_land_units", "recruitment_per_upkeep", text, above_zero=True) if text else RECRUITMENT_PER_UPKEEP
+
+
+def reinforce_of_build(unit_sections):
+    """Land unit reinforcement gold as a fraction of unit-tier build gold."""
+    text = setting(unit_sections, "all_land_units", "reinforce_of_build")
+    return setup.read_number("all_land_units", "reinforce_of_build", text, above_zero=True) if text else REINFORCE_OF_BUILD
 
 
 def recruitment_name(demand):
@@ -422,7 +443,8 @@ def plan(data, unit_sections, demand_sections):
             goods = {**demands[demand]["goods"], PROVISIONS: provisions_of(demand)}
             recruitment[item["recruitment"]] = {good: round(amount * per_upkeep, AMOUNT_DECIMALS) for good, amount in goods.items() if amount}
     return {"units": units, "categories": categories, "demands": demands, "defines": defines, "recruitment": recruitment,
-            "provisions": {name: provisions_of(name) for name in demands}}
+            "provisions": {name: provisions_of(name) for name in demands},
+            "reinforce_of_build": reinforce_of_build(unit_sections)}
 
 
 # ------------------------------------------------------------------ the files
@@ -555,9 +577,10 @@ def unit_type_text(base, the_plan):
     return "".join(parts), changes
 
 
-def category_price_text(the_plan):
-    """MnT_02_units.txt with each category's maintenance gold, manpower and sailors set."""
+def category_price_text(base, the_plan):
+    """MnT_02_units.txt with each category's maintenance gold/manpower/sailors and land reinforce gold synced to reinforce_of_build."""
     text = CATEGORY_PRICE_FILE.read_text(encoding="utf-8-sig")
+    ratio_reinf = the_plan["reinforce_of_build"]
     for category, entry in the_plan["categories"].items():
         key = f"{category}_maintenance"
         values = {PRICE_FIELD[setting_key]: number(entry[setting_key], GOLD_DECIMALS)
@@ -570,6 +593,23 @@ def category_price_text(the_plan):
             text = text[:start] + set_lines(text[start:end], values) + text[end:]
         else:
             text = text.rstrip("\n") + f"\n\nREPLACE_OR_CREATE:{key} = {{\n" + "".join(f"\t{field} = {value}\n" for field, value in values.items()) + "}\n"
+        if entry["kind"] == "army":
+            cat_build = price_value(base, f"{category}_build", "gold")
+            if cat_build is not None:
+                rkey = f"{category}_reinforce"
+                rspan = next((span for span in (block_span(text, prefix + rkey) for prefix in PREFIXES + ("",)) if span), None)
+                if rspan:
+                    start, end = rspan
+                    text = text[:start] + set_lines(text[start:end], {"gold": number(round(cat_build * ratio_reinf, 2), 2)}) + text[end:]
+    # Keep custom land unit build/reinforce offsets (e.g. a_clan_retainers*) synced to reinforce_of_build
+    for custom in ("a_clan_retainers", "a_clan_retainer_cavalry"):
+        cbuild = price_value(base, f"{custom}_build", "gold")
+        if cbuild is not None:
+            rkey = f"{custom}_reinforce"
+            rspan = next((span for span in (block_span(text, prefix + rkey) for prefix in PREFIXES + ("",)) if span), None)
+            if rspan:
+                start, end = rspan
+                text = text[:start] + set_lines(text[start:end], {"gold": number(round(cbuild * ratio_reinf, 2), 2)}) + text[end:]
     return text
 
 
@@ -622,7 +662,52 @@ def unit_prices(base, the_plan):
     return result
 
 
-def unit_price_text(base, the_plan, prices):
+def unit_tier_build_reinforce(base, the_plan):
+    """Unit-tier equipment-motivated <unit>_build and <unit>_reinforce gold deltas for buildable Age 3-6 land units.
+    Scales strictly by goods value (equipment + provisions, excluding soldier_salary) relative to each category's
+    explicit Age 1 goods baseline (capped at MAX_TIER_RATIO). Skips levy-only units, Age 1-2 units, and units with
+    custom build/reinforce overrides in base prices (e.g. clan retainers)."""
+    ratio_reinf = the_plan["reinforce_of_build"]
+    prices = base["prices_of_goods"]
+    def goods_val(demand):
+        d = the_plan["demands"].get(demand)
+        if not d:
+            return None
+        total = sum(amt * prices.get(g, 0) for g, amt in d["goods"].items())
+        prov = the_plan["provisions"].get(demand, 0)
+        return total + prov * prices.get(PROVISIONS, 0)
+
+    result = {}
+    for name, item in the_plan["units"].items():
+        if not item["army"]:
+            continue
+        unit_info = base["units"].get(name)
+        if not unit_info or unit_info["levy"] or unit_info["age"] not in TIER_SCALED_AGES:
+            continue
+        cat = item["category"]
+        base_demand = AGE1_GOODS_BASELINE_DEMAND.get(cat)
+        base_val = goods_val(base_demand) if base_demand else None
+        cat_build = price_value(base, f"{cat}_build", "gold")
+        if not base_val or not cat_build or item.get("value") is None:
+            continue
+        if f"{name}_build" in base["prices"] or f"{name}_reinforce" in base["prices"]:
+            continue
+        tier_ratio = min(MAX_TIER_RATIO, max(1.0, item["value"] / base_val))
+        if tier_ratio <= 1.005:
+            continue
+        delta_build = round(cat_build * (tier_ratio - 1.0), 2)
+        delta_reinf = round(delta_build * ratio_reinf, 2)
+        entry = {}
+        if delta_build > 0.01:
+            entry["build"] = delta_build
+        if delta_reinf > 0.01:
+            entry["reinforce"] = delta_reinf
+        if entry:
+            result[name] = entry
+    return result
+
+
+def unit_price_text(base, the_plan, prices, tier_br=None):
     parts, last = [HEADER], None
     for name in sorted(prices, key=lambda name: (the_plan["units"][name]["category"], the_plan["units"][name]["demand"], name)):
         if the_plan["units"][name]["category"] != last:
@@ -632,30 +717,48 @@ def unit_price_text(base, the_plan, prices):
         prefix = "REPLACE_OR_CREATE:" if key in base["prices"] else ""
         fields = " ".join(f"{field} = {number(value, GOLD_DECIMALS)}" for field, value in prices[name].items())
         parts.append(f"{prefix}{key} = {{ {fields} }}\n")
+    if tier_br:
+        parts.append("\n# Unit-tier equipment-scaled build and reinforce deltas (adds onto category base)\n")
+        last_cat = None
+        for name in sorted(tier_br, key=lambda n: (the_plan["units"][n]["category"], the_plan["units"][n]["demand"], n)):
+            if the_plan["units"][name]["category"] != last_cat:
+                parts.append("\n")
+                last_cat = the_plan["units"][name]["category"]
+            if "build" in tier_br[name]:
+                parts.append(f"{name}_build = {{ gold = {number(tier_br[name]['build'], 2)} }}\n")
+            if "reinforce" in tier_br[name]:
+                parts.append(f"{name}_reinforce = {{ gold = {number(tier_br[name]['reinforce'], 2)} }}\n")
     return "".join(parts)
 
 
-def modifier_texts(base, the_plan, prices):
+def modifier_texts(base, the_plan, prices, tier_br=None):
     """The modifier type, icon and English name of each unit type price the game has no modifier type for. The game
     looks for <price>_cost_modifier for every price. A price the game does not have also gets its own English name."""
     types, icons, names = [HEADER], [HEADER], ["﻿l_english:\n"]
-    for name in sorted(prices):
-        # A DLC unit type gets its name as text, because $name$ has nothing to show without the DLC
+    def add_price_meta(name, kind, title, verb):
         shown_name = base["dlc_units"].get(name, f"${name}$")
-        if f"{name}_maintenance" not in base["prices"]:
-            names.append(f' {name}_maintenance: "{shown_name} Maintenance"\n')
-        modifier = f"{name}_maintenance_cost_modifier"
+        if f"{name}_{kind}" not in base["prices"]:
+            names.append(f' {name}_{kind}: "{shown_name} {title}"\n')
+        modifier = f"{name}_{kind}_cost_modifier"
         if modifier in base["modifier_types"]:
-            continue
+            return
         category = the_plan["units"][name]["category"]
         types.append(f"\n{modifier} = {{\n\tcolor = bad\n\tpercent = yes\n\tgame_data = {{\n\t\tcategory = country\n\t}}\n}}\n")
-        icon = base["modifier_icons"].get(f"{category}_maintenance_cost_modifier")
+        icon = base["modifier_icons"].get(f"{category}_{kind}_cost_modifier") or base["modifier_icons"].get(f"{category}_maintenance_cost_modifier")
         if icon and get(icon[0], "positive"):
             path = get(icon[0], "positive").strip('"')
             icons.append(f'{modifier} = {{\n\tpositive = "{path}"\n}}\n')
-        names.append(f' MODIFIER_TYPE_NAME_{modifier}: "{shown_name} Maintenance Cost"\n')
-        names.append(f" MODIFIER_TYPE_DESC_{modifier}: \"This impacts how much it costs to [maintain|e] a "
+        names.append(f' MODIFIER_TYPE_NAME_{modifier}: "{shown_name} {title} Cost"\n')
+        names.append(f" MODIFIER_TYPE_DESC_{modifier}: \"This impacts how much it costs to [{verb}|e] a "
                      f"[ShowUnitDefinitionName('{name}')].\"\n")
+
+    for name in sorted(prices):
+        add_price_meta(name, "maintenance", "Maintenance", "maintain")
+    for name in sorted(tier_br or ()):
+        if "build" in tier_br[name]:
+            add_price_meta(name, "build", "Recruitment", "recruit")
+        if "reinforce" in tier_br[name]:
+            add_price_meta(name, "reinforce", "Reinforcement", "reinforce")
     return "".join(types), "".join(icons), "".join(names)
 
 
@@ -668,12 +771,13 @@ def file_contents(base, the_plan):
     contents = {path: script_bytes(text) for path, text in demand_files(base, the_plan).items()}
     unit_text, _ = unit_type_text(base, the_plan)
     prices = unit_prices(base, the_plan)
-    types, icons, names = modifier_texts(base, the_plan, prices)
+    tier_br = unit_tier_build_reinforce(base, the_plan)
+    types, icons, names = modifier_texts(base, the_plan, prices, tier_br)
     contents.update({
         UNIT_TYPE_FILE: script_bytes(unit_text),
-        CATEGORY_PRICE_FILE: script_bytes(category_price_text(the_plan)),
+        CATEGORY_PRICE_FILE: script_bytes(category_price_text(base, the_plan)),
         DEFINES_FILE: script_bytes(defines_text(base, the_plan)),
-        UNIT_PRICE_FILE: script_bytes(unit_price_text(base, the_plan, prices)),
+        UNIT_PRICE_FILE: script_bytes(unit_price_text(base, the_plan, prices, tier_br)),
         MODIFIER_TYPE_FILE: script_bytes(types),
         MODIFIER_ICON_FILE: script_bytes(icons),
         MODIFIER_LOC_FILE: names.encode("utf-8"),
@@ -754,6 +858,8 @@ UNIT_NOTES = [
     "[all_land_units] and [all_ships] set game defines. Apply writes them to MnT_Defines.txt.",
     "    recruitment_per_upkeep  not a define: recruiting a land unit takes this many times its monthly goods, provisions",
     "                            included, each month of training",
+    "    reinforce_of_build      not a define: land unit reinforcement gold as a fraction of build gold (synced to MnT_02_units.txt",
+    "                            and unit-tier build/reinforce deltas in MnT_unit_maintenance_prices.txt)",
     "Then a section for each unit category, then one for each of its unit types. A unit type takes what its own",
     "section leaves out from its category's section.",
     "    maintenance_demand    the demand in demand_settings.txt the unit type uses",
@@ -776,8 +882,9 @@ def import_settings():
     units = data["units"]
     kinds = category_kinds(data)
     unit_sections, used = [], collections.defaultdict(list)
-    # recruitment_per_upkeep is not in a game file, so the setting stays as it is
-    values = {**data["defines"], "recruitment_per_upkeep": recruitment_per_upkeep(read_settings(UNIT_SETTINGS_FILE) if UNIT_SETTINGS_FILE.is_file() else {})}
+    # recruitment_per_upkeep and reinforce_of_build are not defines, so keep their settings from unit_settings.txt
+    existing = read_settings(UNIT_SETTINGS_FILE) if UNIT_SETTINGS_FILE.is_file() else {}
+    values = {**data["defines"], "recruitment_per_upkeep": recruitment_per_upkeep(existing), "reinforce_of_build": reinforce_of_build(existing)}
     for section, keys in GLOBAL_SECTIONS.items():
         unit_sections.append((section, [(key, number(values[key])) for key in keys if values[key] is not None], None))
     for category in sorted(kinds, key=lambda name: (kinds[name] == "navy", name)):
@@ -838,7 +945,10 @@ if __name__ == "__main__":
     parser.add_argument("--force", action="store_true", help="with --restore: restore files that changed after the backup")
     parser.add_argument("--unit-settings", type=Path, metavar="FILE", help="read the unit settings from FILE")
     parser.add_argument("--demand-settings", type=Path, metavar="FILE", help="read the demand settings from FILE")
+    parser.add_argument("--game-dir", type=Path, metavar="DIR", help="EU5 game folder override")
     arguments = parser.parse_args()
+    if arguments.game_dir:
+        GAME_DIR_OVERRIDE = arguments.game_dir
     if arguments.unit_settings:
         SETTINGS_READ[UNIT_SETTINGS_FILE] = arguments.unit_settings
     if arguments.demand_settings:
