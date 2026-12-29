@@ -15,29 +15,17 @@ mnt_stock_set_bid = {
 		}
 		set_local_variable = { name = mnt_stock_bid_flag value = local_var:mnt_stock_order_is_burgher }
 	}
-	# Defensive guard: never let an Estate Bid (1/2/3) overwrite/cancel an active Crown (0) or DIFFERENT Estate's Bid/Ask for the same country.
+	# Defensive guard: never let an Estate Bid (1/2/3) overwrite/cancel an active Crown (0) or DIFFERENT Estate's Bid on the same side.
+	# Opposing-side orders from a different wallet are preserved separately below.
 	if = {
 		limit = {
 			local_var:mnt_stock_bid_flag >= 1
+			has_variable_map = mnt_stock_bid_qty_map
+			is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = scope:mnt_stock_order_actor }
 			OR = {
-				AND = {
-					has_variable_map = mnt_stock_bid_qty_map
-					is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = scope:mnt_stock_order_actor }
-					OR = {
-						NOT = { has_variable_map = mnt_stock_bid_is_burgher_map }
-						NOT = { is_key_in_variable_map = { name = mnt_stock_bid_is_burgher_map target = scope:mnt_stock_order_actor } }
-						"variable_map(mnt_stock_bid_is_burgher_map|scope:mnt_stock_order_actor)" != local_var:mnt_stock_bid_flag
-					}
-				}
-				AND = {
-					has_variable_map = mnt_stock_ask_qty_map
-					is_key_in_variable_map = { name = mnt_stock_ask_qty_map target = scope:mnt_stock_order_actor }
-					OR = {
-						NOT = { has_variable_map = mnt_stock_ask_is_burgher_map }
-						NOT = { is_key_in_variable_map = { name = mnt_stock_ask_is_burgher_map target = scope:mnt_stock_order_actor } }
-						"variable_map(mnt_stock_ask_is_burgher_map|scope:mnt_stock_order_actor)" != local_var:mnt_stock_bid_flag
-					}
-				}
+				NOT = { has_variable_map = mnt_stock_bid_is_burgher_map }
+				NOT = { is_key_in_variable_map = { name = mnt_stock_bid_is_burgher_map target = scope:mnt_stock_order_actor } }
+				"variable_map(mnt_stock_bid_is_burgher_map|scope:mnt_stock_order_actor)" != local_var:mnt_stock_bid_flag
 			}
 		}
 		set_local_variable = { name = mnt_stock_bid_blocked_crown value = 1 }
@@ -63,15 +51,11 @@ mnt_stock_set_bid = {
 				}
 			}
 		}
-		# Never let a Crown zero-qty/invalid-price clear wipe an existing Estate resting Bid unless force-clearing or actor is dead.
+		# Never let a Crown zero-qty/invalid-price/unaffordable call wipe an existing Estate resting Bid unless force-clearing or actor is dead.
 		set_local_variable = { name = mnt_stock_bid_skip_estate value = 0 }
 		if = {
 			limit = {
 				local_var:mnt_stock_bid_flag = 0
-				OR = {
-					local_var:mnt_stock_order_qty < 1
-					local_var:mnt_stock_order_price < 0.5
-				}
 				has_variable_map = mnt_stock_bid_is_burgher_map
 				is_key_in_variable_map = { name = mnt_stock_bid_is_burgher_map target = scope:mnt_stock_order_actor }
 				"variable_map(mnt_stock_bid_is_burgher_map|scope:mnt_stock_order_actor)" >= 1
@@ -83,12 +67,41 @@ mnt_stock_set_bid = {
 					}
 				}
 			}
-			set_local_variable = { name = mnt_stock_bid_skip_estate value = 1 }
+			if = {
+				limit = {
+					OR = {
+						local_var:mnt_stock_order_qty < 1
+						local_var:mnt_stock_order_price < 0.5
+					}
+				}
+				set_local_variable = { name = mnt_stock_bid_skip_estate value = 1 }
+			}
+			else = {
+				mnt_stock_escrow_get_wallet = yes
+				if = {
+					limit = {
+						local_var:mnt_stock_escrow_wallet < { value = local_var:mnt_stock_order_price multiply = 1.01 }
+					}
+					set_local_variable = { name = mnt_stock_bid_skip_estate value = 1 }
+				}
+			}
 		}
 		if = {
 			limit = {
 				local_var:mnt_stock_bid_embargoed = 0
 				local_var:mnt_stock_bid_skip_estate = 0
+			}
+			set_local_variable = { name = mnt_sb_old_px value = 0 }
+			if = {
+				limit = {
+					has_variable_map = mnt_stock_bid_price_map
+					is_key_in_variable_map = { name = mnt_stock_bid_price_map target = scope:mnt_stock_order_actor }
+				}
+				set_local_variable = { name = mnt_sb_old_px value = "variable_map(mnt_stock_bid_price_map|scope:mnt_stock_order_actor)" }
+			}
+			if = {
+				limit = { mnt_stock_audit_debug_enabled = yes }
+				set_variable = { name = mnt_stock_audit_dirty value = 1 }
 			}
 			# The old bid gives back its escrow before the book changes, so a replaced or cancelled bid never keeps gold.
 			mnt_stock_escrow_return_bid = yes
@@ -116,6 +129,7 @@ mnt_stock_set_bid = {
 			# A bid holds its full cost in escrow, so it can only ask for as many shares as the bidder can pay now.
 			if = {
 				limit = {
+					scope:mnt_stock_order_actor = { country_exists = this }
 					local_var:mnt_stock_order_qty >= 1
 					local_var:mnt_stock_order_price >= 0.5
 				}
@@ -131,9 +145,26 @@ mnt_stock_set_bid = {
 						min = 0
 					}
 				}
+				if = {
+					limit = {
+						local_var:mnt_stock_order_qty >= 1
+						local_var:mnt_stock_escrow_wallet < { value = local_var:mnt_stock_order_qty multiply = local_var:mnt_stock_order_price multiply = 1.01 }
+					}
+					set_local_variable = {
+						name = mnt_stock_order_qty
+						value = {
+							value = local_var:mnt_stock_escrow_wallet
+							divide = { value = local_var:mnt_stock_escrow_unit_cost add = 0.00001 }
+							floor = yes
+							max = local_var:mnt_stock_order_qty
+							min = 0
+						}
+					}
+				}
 			}
 			if = {
 				limit = {
+					scope:mnt_stock_order_actor = { country_exists = this }
 					local_var:mnt_stock_order_qty >= 1
 					local_var:mnt_stock_order_price >= 0.5
 				}
@@ -166,6 +197,28 @@ mnt_stock_set_bid = {
 					name = mnt_stock_bidders
 					target = scope:mnt_stock_order_actor
 				}
+				# Keep mnt_stock_best_bid live (O(1) when tightening; refresh only when lowering the previous top bid outside sort loops).
+				if = {
+					limit = { NOT = { has_local_variable = mnt_ob_in_sort } }
+					if = {
+						limit = {
+							OR = {
+								NOT = { has_variable = mnt_stock_best_bid }
+								var:mnt_stock_best_bid < local_var:mnt_stock_order_price
+							}
+						}
+						set_variable = { name = mnt_stock_best_bid value = local_var:mnt_stock_order_price }
+					}
+					else_if = {
+						limit = {
+							local_var:mnt_sb_old_px > 0
+							has_variable = mnt_stock_best_bid
+							local_var:mnt_sb_old_px >= var:mnt_stock_best_bid
+							local_var:mnt_stock_order_price < local_var:mnt_sb_old_px
+						}
+						mnt_stock_refresh_best_bid = yes
+					}
+				}
 				# The bidder keeps a list of the companies it bids on. Its take-down action chooses from this list.
 				scope:mnt_stock_order_actor = { add_to_variable_list = { name = mnt_stock_bid_companies target = scope:mnt_stock_ob_co } }
 				if = {
@@ -187,37 +240,76 @@ mnt_stock_set_bid = {
 						}
 					}
 				}
-				# A country cannot simultaneously sit on both sides of the Order Book (clear any opposing Ask).
-				if = {
-					limit = {
-						has_variable_map = mnt_stock_ask_qty_map
-						is_key_in_variable_map = { name = mnt_stock_ask_qty_map target = scope:mnt_stock_order_actor }
-					}
-					remove_from_variable_map = { name = mnt_stock_ask_qty_map key = scope:mnt_stock_order_actor }
-				}
-				if = {
-					limit = {
-						has_variable_map = mnt_stock_ask_price_map
-						is_key_in_variable_map = { name = mnt_stock_ask_price_map target = scope:mnt_stock_order_actor }
-					}
-					remove_from_variable_map = { name = mnt_stock_ask_price_map key = scope:mnt_stock_order_actor }
-				}
+				# A wallet cannot simultaneously sit on both sides of the Order Book (clear any same-wallet opposing Ask only).
+				# Preserve an opposing order belonging to a different wallet (e.g., Crown Bid alongside domestic Estate Ask).
+				set_local_variable = { name = mnt_ob_opp_ask_flag value = 0 }
 				if = {
 					limit = {
 						has_variable_map = mnt_stock_ask_is_burgher_map
 						is_key_in_variable_map = { name = mnt_stock_ask_is_burgher_map target = scope:mnt_stock_order_actor }
 					}
-					remove_from_variable_map = { name = mnt_stock_ask_is_burgher_map key = scope:mnt_stock_order_actor }
+					set_local_variable = { name = mnt_ob_opp_ask_flag value = "variable_map(mnt_stock_ask_is_burgher_map|scope:mnt_stock_order_actor)" }
 				}
-				remove_list_variable = {
-					name = mnt_stock_askers
-					target = scope:mnt_stock_order_actor
+				if = {
+					limit = { local_var:mnt_ob_opp_ask_flag = local_var:mnt_stock_bid_flag }
+					set_local_variable = { name = mnt_sb_clr_ask_px value = 0 }
+					if = {
+						limit = {
+							has_variable_map = mnt_stock_ask_price_map
+							is_key_in_variable_map = { name = mnt_stock_ask_price_map target = scope:mnt_stock_order_actor }
+						}
+						set_local_variable = { name = mnt_sb_clr_ask_px value = "variable_map(mnt_stock_ask_price_map|scope:mnt_stock_order_actor)" }
+					}
+					if = {
+						limit = {
+							has_variable_map = mnt_stock_ask_qty_map
+							is_key_in_variable_map = { name = mnt_stock_ask_qty_map target = scope:mnt_stock_order_actor }
+						}
+						remove_from_variable_map = { name = mnt_stock_ask_qty_map key = scope:mnt_stock_order_actor }
+					}
+					if = {
+						limit = {
+							has_variable_map = mnt_stock_ask_price_map
+							is_key_in_variable_map = { name = mnt_stock_ask_price_map target = scope:mnt_stock_order_actor }
+						}
+						remove_from_variable_map = { name = mnt_stock_ask_price_map key = scope:mnt_stock_order_actor }
+					}
+					if = {
+						limit = {
+							has_variable_map = mnt_stock_ask_is_burgher_map
+							is_key_in_variable_map = { name = mnt_stock_ask_is_burgher_map target = scope:mnt_stock_order_actor }
+						}
+						remove_from_variable_map = { name = mnt_stock_ask_is_burgher_map key = scope:mnt_stock_order_actor }
+					}
+					remove_list_variable = {
+						name = mnt_stock_askers
+						target = scope:mnt_stock_order_actor
+					}
+					if = {
+						limit = {
+							NOT = { has_local_variable = mnt_ob_in_sort }
+							local_var:mnt_sb_clr_ask_px > 0
+							has_variable = mnt_stock_best_ask
+							var:mnt_stock_best_ask > 0
+							local_var:mnt_sb_clr_ask_px <= var:mnt_stock_best_ask
+						}
+						mnt_stock_refresh_best_ask = yes
+					}
 				}
 			}
 			else = {
 				remove_list_variable = {
 					name = mnt_stock_bidders
 					target = scope:mnt_stock_order_actor
+				}
+				if = {
+					limit = {
+						NOT = { has_local_variable = mnt_ob_in_sort }
+						local_var:mnt_sb_old_px > 0
+						has_variable = mnt_stock_best_bid
+						local_var:mnt_sb_old_px >= var:mnt_stock_best_bid
+					}
+					mnt_stock_refresh_best_bid = yes
 				}
 				if = {
 					limit = {
@@ -400,20 +492,29 @@ mnt_stock_escrow_return_all = {
 }
 
 # Company scope, with scope:mnt_stock_order_actor as the bidder. Takes the bidder's bid down if it no longer fits the market.
-# A bid below 76% of the share price, or an embargoed treasury bid, leaves at once.
-# A bid buried in the book leaves on a 15% roll each month.
+# A bid below 76% of the share price, an embargoed treasury bid, or a war/bankrupt AI/estate bid leaves at once.
+# A bid buried >6% behind best_bid or below 94% share price leaves on a 25% roll; any other unfilled bid has a 12% monthly withdrawal roll.
 mnt_stock_take_down_unwanted_bid = {
 	scope:mnt_stock_order_actor = { save_temporary_scope_as = mnt_stock_take_down_bidder }
 	set_local_variable = { name = mnt_stock_take_down value = 0 }
 	if = {
 		limit = { mnt_stock_bid_must_leave = yes }
 		set_local_variable = { name = mnt_stock_take_down value = 1 }
+		set_local_variable = { name = mnt_stock_td_reason value = 1 }
 	}
 	else_if = {
 		limit = { mnt_stock_bid_may_fade = yes }
 		random = {
-			chance = 15
+			chance = 25
 			set_local_variable = { name = mnt_stock_take_down value = 1 }
+			set_local_variable = { name = mnt_stock_td_reason value = 2 }
+		}
+	}
+	else = {
+		random = {
+			chance = 12
+			set_local_variable = { name = mnt_stock_take_down value = 1 }
+			set_local_variable = { name = mnt_stock_td_reason value = 3 }
 		}
 	}
 	if = {
@@ -435,6 +536,22 @@ mnt_stock_take_down_bid = {
 		}
 		set_local_variable = { name = mnt_stock_order_is_burgher value = "variable_map(mnt_stock_bid_is_burgher_map|scope:mnt_stock_order_actor)" }
 	}
+	if = {
+		limit = {
+			mnt_stock_market_debug_logging = yes
+			has_variable_map = mnt_stock_bid_price_map
+			is_key_in_variable_map = { name = mnt_stock_bid_price_map target = scope:mnt_stock_order_actor }
+		}
+		set_local_variable = { name = mnt_td_dbg_px value = "variable_map(mnt_stock_bid_price_map|scope:mnt_stock_order_actor)" }
+		set_local_variable = { name = mnt_td_dbg_bb value = 0 }
+		if = { limit = { has_variable = mnt_stock_best_bid } set_local_variable = { name = mnt_td_dbg_bb value = var:mnt_stock_best_bid } }
+		set_local_variable = { name = mnt_td_dbg_reason value = 0 }
+		if = { limit = { has_local_variable = mnt_stock_td_reason } set_local_variable = { name = mnt_td_dbg_reason value = local_var:mnt_stock_td_reason } }
+		scope:mnt_stock_order_actor = {
+			debug_log = "MNT-Stock [GetCurrentYear] BID-WITHDRAW actor=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] wallet=[SCOPE.GetLocalVariable('mnt_stock_order_is_burgher').GetValue|0] reason=[SCOPE.GetLocalVariable('mnt_td_dbg_reason').GetValue|0] price=[SCOPE.GetLocalVariable('mnt_td_dbg_px').GetValue|2] best_bid=[SCOPE.GetLocalVariable('mnt_td_dbg_bb').GetValue|2]"
+		}
+	}
+	if = { limit = { has_local_variable = mnt_stock_td_reason } remove_local_variable = mnt_stock_td_reason }
 	# Taking down one bid keeps the other bids in order, so the book finds its best bid again without a new sort.
 	# A player's open window needs the full update.
 	mnt_stock_set_bid = yes
@@ -459,6 +576,19 @@ mnt_stock_refresh_best_bid = {
 			has_variable_map = mnt_stock_bid_price_map
 		}
 		set_variable = { name = mnt_stock_best_bid value = mnt_stock_highest_bid_price }
+	}
+}
+
+# Company scope. Finds the best ask price again after an ask left or rose on the book.
+mnt_stock_refresh_best_ask = {
+	save_temporary_scope_as = mnt_stock_ob_co
+	set_variable = { name = mnt_stock_best_ask value = 0 }
+	if = {
+		limit = {
+			has_variable_list = mnt_stock_askers
+			has_variable_map = mnt_stock_ask_price_map
+		}
+		set_variable = { name = mnt_stock_best_ask value = mnt_stock_lowest_ask_price }
 	}
 }
 
@@ -510,6 +640,9 @@ mnt_stock_cancel_all_bids = {
 			variable = mnt_stock_bidders
 			add_to_local_variable_list = { name = mnt_stock_cancel_bidders_snap target = this }
 		}
+		set_local_variable = { name = mnt_cancel_had_in_sort value = 0 }
+		if = { limit = { has_local_variable = mnt_ob_in_sort } set_local_variable = { name = mnt_cancel_had_in_sort value = 1 } }
+		else = { set_local_variable = { name = mnt_ob_in_sort value = 1 } }
 		every_in_local_list = {
 			variable = mnt_stock_cancel_bidders_snap
 			save_temporary_scope_as = mnt_stock_order_actor
@@ -527,7 +660,9 @@ mnt_stock_cancel_all_bids = {
 				mnt_stock_set_bid = yes
 			}
 		}
+		if = { limit = { local_var:mnt_cancel_had_in_sort = 0 } remove_local_variable = mnt_ob_in_sort }
 		clear_local_variable_list = mnt_stock_cancel_bidders_snap
+		set_variable = { name = mnt_stock_best_bid value = 0 }
 	}
 }
 
@@ -546,29 +681,17 @@ mnt_stock_set_ask = {
 		}
 		set_local_variable = { name = mnt_stock_ask_flag value = local_var:mnt_stock_order_is_burgher }
 	}
-	# Defensive guard: never let an Estate Ask (1/2/3) overwrite/cancel an active Crown (0) or DIFFERENT Estate's Ask/Bid for the same country.
+	# Defensive guard: never let an Estate Ask (1/2/3) overwrite/cancel an active Crown (0) or DIFFERENT Estate's Ask on the same side.
+	# Opposing-side orders from a different wallet are preserved separately below.
 	if = {
 		limit = {
 			local_var:mnt_stock_ask_flag >= 1
+			has_variable_map = mnt_stock_ask_qty_map
+			is_key_in_variable_map = { name = mnt_stock_ask_qty_map target = scope:mnt_stock_order_actor }
 			OR = {
-				AND = {
-					has_variable_map = mnt_stock_ask_qty_map
-					is_key_in_variable_map = { name = mnt_stock_ask_qty_map target = scope:mnt_stock_order_actor }
-					OR = {
-						NOT = { has_variable_map = mnt_stock_ask_is_burgher_map }
-						NOT = { is_key_in_variable_map = { name = mnt_stock_ask_is_burgher_map target = scope:mnt_stock_order_actor } }
-						"variable_map(mnt_stock_ask_is_burgher_map|scope:mnt_stock_order_actor)" != local_var:mnt_stock_ask_flag
-					}
-				}
-				AND = {
-					has_variable_map = mnt_stock_bid_qty_map
-					is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = scope:mnt_stock_order_actor }
-					OR = {
-						NOT = { has_variable_map = mnt_stock_bid_is_burgher_map }
-						NOT = { is_key_in_variable_map = { name = mnt_stock_bid_is_burgher_map target = scope:mnt_stock_order_actor } }
-						"variable_map(mnt_stock_bid_is_burgher_map|scope:mnt_stock_order_actor)" != local_var:mnt_stock_ask_flag
-					}
-				}
+				NOT = { has_variable_map = mnt_stock_ask_is_burgher_map }
+				NOT = { is_key_in_variable_map = { name = mnt_stock_ask_is_burgher_map target = scope:mnt_stock_order_actor } }
+				"variable_map(mnt_stock_ask_is_burgher_map|scope:mnt_stock_order_actor)" != local_var:mnt_stock_ask_flag
 			}
 		}
 		set_local_variable = { name = mnt_stock_ask_blocked_crown value = 1 }
@@ -654,6 +777,18 @@ mnt_stock_set_ask = {
 
 		if = {
 			limit = { local_var:mnt_stock_ask_skip_estate = 0 }
+			set_local_variable = { name = mnt_sa_old_px value = 0 }
+			if = {
+				limit = {
+					has_variable_map = mnt_stock_ask_price_map
+					is_key_in_variable_map = { name = mnt_stock_ask_price_map target = scope:mnt_stock_order_actor }
+				}
+				set_local_variable = { name = mnt_sa_old_px value = "variable_map(mnt_stock_ask_price_map|scope:mnt_stock_order_actor)" }
+			}
+			if = {
+				limit = { mnt_stock_audit_debug_enabled = yes }
+				set_variable = { name = mnt_stock_audit_dirty value = 1 }
+			}
 			if = {
 				limit = {
 					has_variable_map = mnt_stock_ask_qty_map
@@ -678,6 +813,7 @@ mnt_stock_set_ask = {
 
 			if = {
 				limit = {
+					scope:mnt_stock_order_actor = { country_exists = this }
 					local_var:mnt_stock_ask_clamped_qty >= 1
 					local_var:mnt_stock_order_price >= 0.5
 				}
@@ -704,6 +840,30 @@ mnt_stock_set_ask = {
 					name = mnt_stock_askers
 					target = scope:mnt_stock_order_actor
 				}
+				# Keep mnt_stock_best_ask live (O(1) when tightening; refresh only when raising the previous top ask outside sort loops).
+				if = {
+					limit = { NOT = { has_local_variable = mnt_ob_in_sort } }
+					if = {
+						limit = {
+							OR = {
+								NOT = { has_variable = mnt_stock_best_ask }
+								var:mnt_stock_best_ask <= 0
+								var:mnt_stock_best_ask > local_var:mnt_stock_order_price
+							}
+						}
+						set_variable = { name = mnt_stock_best_ask value = local_var:mnt_stock_order_price }
+					}
+					else_if = {
+						limit = {
+							local_var:mnt_sa_old_px > 0
+							has_variable = mnt_stock_best_ask
+							var:mnt_stock_best_ask > 0
+							local_var:mnt_sa_old_px <= var:mnt_stock_best_ask
+							local_var:mnt_stock_order_price > local_var:mnt_sa_old_px
+						}
+						mnt_stock_refresh_best_ask = yes
+					}
+				}
 				if = {
 					limit = {
 						local_var:mnt_stock_ask_flag = 0
@@ -723,38 +883,77 @@ mnt_stock_set_ask = {
 						}
 					}
 				}
-				# A country cannot simultaneously sit on both sides of the Order Book (clear any opposing Bid).
-				mnt_stock_escrow_return_bid = yes
-				if = {
-					limit = {
-						has_variable_map = mnt_stock_bid_qty_map
-						is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = scope:mnt_stock_order_actor }
-					}
-					remove_from_variable_map = { name = mnt_stock_bid_qty_map key = scope:mnt_stock_order_actor }
-				}
-				if = {
-					limit = {
-						has_variable_map = mnt_stock_bid_price_map
-						is_key_in_variable_map = { name = mnt_stock_bid_price_map target = scope:mnt_stock_order_actor }
-					}
-					remove_from_variable_map = { name = mnt_stock_bid_price_map key = scope:mnt_stock_order_actor }
-				}
+				# A wallet cannot simultaneously sit on both sides of the Order Book (clear any same-wallet opposing Bid only).
+				# Preserve an opposing order belonging to a different wallet (e.g., Crown Ask alongside domestic Estate Bid).
+				set_local_variable = { name = mnt_ob_opp_bid_flag value = 0 }
 				if = {
 					limit = {
 						has_variable_map = mnt_stock_bid_is_burgher_map
 						is_key_in_variable_map = { name = mnt_stock_bid_is_burgher_map target = scope:mnt_stock_order_actor }
 					}
-					remove_from_variable_map = { name = mnt_stock_bid_is_burgher_map key = scope:mnt_stock_order_actor }
+					set_local_variable = { name = mnt_ob_opp_bid_flag value = "variable_map(mnt_stock_bid_is_burgher_map|scope:mnt_stock_order_actor)" }
 				}
-				remove_list_variable = {
-					name = mnt_stock_bidders
-					target = scope:mnt_stock_order_actor
+				if = {
+					limit = { local_var:mnt_ob_opp_bid_flag = local_var:mnt_stock_ask_flag }
+					set_local_variable = { name = mnt_sa_clr_bid_px value = 0 }
+					if = {
+						limit = {
+							has_variable_map = mnt_stock_bid_price_map
+							is_key_in_variable_map = { name = mnt_stock_bid_price_map target = scope:mnt_stock_order_actor }
+						}
+						set_local_variable = { name = mnt_sa_clr_bid_px value = "variable_map(mnt_stock_bid_price_map|scope:mnt_stock_order_actor)" }
+					}
+					mnt_stock_escrow_return_bid = yes
+					if = {
+						limit = {
+							has_variable_map = mnt_stock_bid_qty_map
+							is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = scope:mnt_stock_order_actor }
+						}
+						remove_from_variable_map = { name = mnt_stock_bid_qty_map key = scope:mnt_stock_order_actor }
+					}
+					if = {
+						limit = {
+							has_variable_map = mnt_stock_bid_price_map
+							is_key_in_variable_map = { name = mnt_stock_bid_price_map target = scope:mnt_stock_order_actor }
+						}
+						remove_from_variable_map = { name = mnt_stock_bid_price_map key = scope:mnt_stock_order_actor }
+					}
+					if = {
+						limit = {
+							has_variable_map = mnt_stock_bid_is_burgher_map
+							is_key_in_variable_map = { name = mnt_stock_bid_is_burgher_map target = scope:mnt_stock_order_actor }
+						}
+						remove_from_variable_map = { name = mnt_stock_bid_is_burgher_map key = scope:mnt_stock_order_actor }
+					}
+					remove_list_variable = {
+						name = mnt_stock_bidders
+						target = scope:mnt_stock_order_actor
+					}
+					if = {
+						limit = {
+							NOT = { has_local_variable = mnt_ob_in_sort }
+							local_var:mnt_sa_clr_bid_px > 0
+							has_variable = mnt_stock_best_bid
+							local_var:mnt_sa_clr_bid_px >= var:mnt_stock_best_bid
+						}
+						mnt_stock_refresh_best_bid = yes
+					}
 				}
 			}
 			else = {
 				remove_list_variable = {
 					name = mnt_stock_askers
 					target = scope:mnt_stock_order_actor
+				}
+				if = {
+					limit = {
+						NOT = { has_local_variable = mnt_ob_in_sort }
+						local_var:mnt_sa_old_px > 0
+						has_variable = mnt_stock_best_ask
+						var:mnt_stock_best_ask > 0
+						local_var:mnt_sa_old_px <= var:mnt_stock_best_ask
+					}
+					mnt_stock_refresh_best_ask = yes
 				}
 				if = {
 					limit = {
@@ -849,6 +1048,7 @@ mnt_stock_sort_order_book = {
 			}
 			if = {
 				limit = { has_local_variable_list = mnt_ob_prune_bidders }
+				set_local_variable = { name = mnt_ob_in_sort value = 1 }
 				every_in_local_list = {
 					variable = mnt_ob_prune_bidders
 					save_temporary_scope_as = mnt_stock_order_actor
@@ -861,6 +1061,7 @@ mnt_stock_sort_order_book = {
 						set_local_variable = { name = mnt_stock_order_force_clear value = 0 }
 					}
 				}
+				remove_local_variable = mnt_ob_in_sort
 				clear_local_variable_list = mnt_ob_prune_bidders
 			}
 
@@ -882,7 +1083,13 @@ mnt_stock_sort_order_book = {
 					clear_local_variable_list = mnt_ob_sorted_bidders
 					ordered_in_list = {
 						variable = mnt_stock_bidders
-						order_by = mnt_stock_resting_bid_price
+						order_by = {
+							value = mnt_stock_resting_bid_price
+							if = {
+								limit = { is_ai = no }
+								add = 0.0001
+							}
+						}
 						max = 999
 						check_range_bounds = no
 						add_to_local_variable_list = { name = mnt_ob_sorted_bidders target = this }
@@ -981,8 +1188,9 @@ mnt_stock_sort_asks = {
 			if = { limit = { has_variable_map = mnt_stock_ask_is_burgher_map } clear_variable_map = mnt_stock_ask_is_burgher_map }
 		}
 		else = {
-			# Keep 1.75x anti-exploit cap for human Crown asks; prune stale AI/estate asks above 1.35x share price (crossing asks <= best_bid stay exempt).
-			set_local_variable = { name = mnt_ob_ask_ceil value = { value = local_var:mnt_ob_cur_px multiply = 1.75 } }
+			# Keep 3.05x ceiling for human Crown asks (+200% composer + 5% drift cushion); prune stale non-crossing AI/estate asks above 1.35x share price.
+			# Any crossing ask (<= best_bid) stays exempt so hitting elevated AI bids never self-cancels.
+			set_local_variable = { name = mnt_ob_ask_ceil value = { value = local_var:mnt_ob_cur_px multiply = 3.05 } }
 			set_local_variable = { name = mnt_ob_ask_ai_ceil value = { value = local_var:mnt_ob_cur_px multiply = 1.35 } }
 			set_local_variable = { name = mnt_ob_has_aib value = 0 }
 			if = { limit = { has_variable_map = mnt_stock_ask_is_burgher_map } set_local_variable = { name = mnt_ob_has_aib value = 1 } }
@@ -999,6 +1207,7 @@ mnt_stock_sort_asks = {
 				variable = mnt_stock_askers
 				add_to_local_variable_list = { name = mnt_ob_askers_snap target = this }
 			}
+			set_local_variable = { name = mnt_ob_in_sort value = 1 }
 			every_in_local_list = {
 				variable = mnt_ob_askers_snap
 				save_temporary_scope_as = mnt_ob_actor
@@ -1037,8 +1246,23 @@ mnt_stock_sort_asks = {
 								}
 								set_local_variable = { name = mnt_ob_is_b value = "variable_map(mnt_stock_ask_is_burgher_map|scope:mnt_ob_actor)" }
 							}
-							# Perf: check cheap qty, price ceiling, and no-opposing-bid BEFORE probing share-holding variable_maps.
+							# Perf: check cheap qty, price ceiling, and no-same-wallet-opposing-bid BEFORE probing share-holding variable_maps.
 							set_local_variable = { name = mnt_ob_held value = 0 }
+							set_local_variable = { name = mnt_ob_opp_bid_b value = -1 }
+							if = {
+								limit = {
+									local_var:mnt_ob_has_bq_chk = 1
+									is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = scope:mnt_ob_actor }
+								}
+								set_local_variable = { name = mnt_ob_opp_bid_b value = 0 }
+								if = {
+									limit = {
+										has_variable_map = mnt_stock_bid_is_burgher_map
+										is_key_in_variable_map = { name = mnt_stock_bid_is_burgher_map target = scope:mnt_ob_actor }
+									}
+									set_local_variable = { name = mnt_ob_opp_bid_b value = "variable_map(mnt_stock_bid_is_burgher_map|scope:mnt_ob_actor)" }
+								}
+							}
 							if = {
 								limit = {
 									local_var:mnt_ob_aq >= 1
@@ -1046,9 +1270,9 @@ mnt_stock_sort_asks = {
 									OR = {
 										local_var:mnt_ob_ap <= local_var:mnt_ob_ask_ai_ceil
 										AND = {
+											has_variable = mnt_stock_best_bid
 											var:mnt_stock_best_bid > 0
 											local_var:mnt_ob_ap <= var:mnt_stock_best_bid
-											local_var:mnt_ob_ap <= local_var:mnt_ob_ask_ceil
 										}
 										AND = {
 											local_var:mnt_ob_is_b = 0
@@ -1056,12 +1280,7 @@ mnt_stock_sort_asks = {
 											local_var:mnt_ob_ap <= local_var:mnt_ob_ask_ceil
 										}
 									}
-									NOT = {
-										AND = {
-											local_var:mnt_ob_has_bq_chk = 1
-											is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = scope:mnt_ob_actor }
-										}
-									}
+									NOT = { local_var:mnt_ob_opp_bid_b = local_var:mnt_ob_is_b }
 								}
 								if = {
 									limit = { local_var:mnt_ob_is_b = 1 }
@@ -1128,7 +1347,15 @@ mnt_stock_sort_asks = {
 										set_local_variable = { name = mnt_ob_ask_top_p value = local_var:mnt_ob_ap }
 									}
 									if = {
-										limit = { local_var:mnt_ob_ap < local_var:mnt_ob_ask_prev_p }
+										limit = {
+											OR = {
+												local_var:mnt_ob_ap < local_var:mnt_ob_ask_prev_p
+												AND = {
+													local_var:mnt_ob_ap = local_var:mnt_ob_ask_prev_p
+													scope:mnt_ob_actor = { is_ai = no }
+												}
+											}
+										}
 										set_local_variable = { name = mnt_ob_ask_sorted value = 0 }
 									}
 									set_local_variable = { name = mnt_ob_ask_prev_p value = local_var:mnt_ob_ap }
@@ -1184,6 +1411,7 @@ mnt_stock_sort_asks = {
 					}
 				}
 			}
+			remove_local_variable = mnt_ob_in_sort
 			clear_local_variable_list = mnt_ob_askers_snap
 
 			# Perf Pack 12: Skip full ordered_in_list + tmp list copy for uninspected AI companies during matching.
@@ -1205,12 +1433,17 @@ mnt_stock_sort_asks = {
 					limit = { local_var:mnt_ob_ask_first = 0 }
 					set_variable = { name = mnt_stock_best_ask value = local_var:mnt_ob_ask_top_p }
 				}
+				else = {
+					set_variable = { name = mnt_stock_best_ask value = 0 }
+				}
 				if = {
 					limit = { NOT = { has_local_variable = mnt_ob_keep_sort_maps } }
 					clear_local_variable_map = mnt_ob_sort_ask
 				}
 			}
 			else = {
+				# Always reset before ordered_in_list so pruned/re-clamped ask writes can never pin best_ask too high.
+				set_variable = { name = mnt_stock_best_ask value = 0 }
 				clear_variable_list = mnt_stock_tmp_askers
 				if = {
 					limit = { has_local_variable_map = mnt_ob_sort_ask }
@@ -1223,6 +1456,10 @@ mnt_stock_sort_asks = {
 						order_by = {
 							value = "local_variable_map(mnt_ob_sort_ask|this)"
 							multiply = -1
+							if = {
+								limit = { is_ai = no }
+								add = 0.0001
+							}
 						}
 						max = 999
 						check_range_bounds = no
@@ -1582,6 +1819,7 @@ mnt_stock_match_order_book = {
 						var:mnt_stock_best_bid >= local_var:mnt_ob_cur_px
 					}
 					AND = {
+						NOT = { has_local_variable = mnt_stock_skip_case_c }
 						NOT = { has_variable = mnt_stock_case_c_used_month }
 						var:mnt_stock_best_ask > 0
 						gold > 150
@@ -1608,7 +1846,7 @@ mnt_stock_match_order_book = {
 				set_local_variable = { name = mnt_ob_cur_px value = var:mnt_stock_share_price }
 			}
 
-			# Pick top bidder (highest bid price; Jomini remove_list_variable swap-and-pop breaks pre-sort order after first fill).
+			# Pick top bidder (highest bid price; human players win equal-price ties; Jomini swap-and-pop breaks pre-sort order after first fill).
 			if = {
 				limit = { has_variable_list = mnt_stock_bidders }
 				ordered_in_list = {
@@ -1617,7 +1855,13 @@ mnt_stock_match_order_book = {
 						country_exists = this
 						mnt_stock_bid_is_broken = no
 					}
-					order_by = mnt_stock_resting_bid_price
+					order_by = {
+						value = mnt_stock_resting_bid_price
+						if = {
+							limit = { is_ai = no }
+							add = 0.0001
+						}
+					}
 					max = 1
 					check_range_bounds = no
 					save_temporary_scope_as = mnt_match_bidder
@@ -1644,7 +1888,7 @@ mnt_stock_match_order_book = {
 				}
 			}
 
-			# Pick top asker (lowest ask price, excluding self-cross with the same country).
+			# Pick top asker (lowest ask price; human players win equal-price ties; allow Crown<->own-Estate crosses while blocking same-wallet self-cross).
 			if = {
 				limit = { has_variable_list = mnt_stock_askers }
 				ordered_in_list = {
@@ -1656,11 +1900,33 @@ mnt_stock_match_order_book = {
 						OR = {
 							local_var:mnt_match_has_bid = 0
 							NOT = { this = scope:mnt_match_bidder }
+							scope:mnt_stock_match_co = {
+								OR = {
+									AND = {
+										local_var:mnt_match_bid_is_b = 0
+										has_variable_map = mnt_stock_ask_is_burgher_map
+										is_key_in_variable_map = { name = mnt_stock_ask_is_burgher_map target = scope:mnt_match_bidder }
+										"variable_map(mnt_stock_ask_is_burgher_map|scope:mnt_match_bidder)" >= 1
+									}
+									AND = {
+										local_var:mnt_match_bid_is_b >= 1
+										OR = {
+											NOT = { has_variable_map = mnt_stock_ask_is_burgher_map }
+											NOT = { is_key_in_variable_map = { name = mnt_stock_ask_is_burgher_map target = scope:mnt_match_bidder } }
+											"variable_map(mnt_stock_ask_is_burgher_map|scope:mnt_match_bidder)" != local_var:mnt_match_bid_is_b
+										}
+									}
+								}
+							}
 						}
 					}
 					order_by = {
 						value = "local_variable_map(mnt_ob_sort_ask|this)"
 						multiply = -1
+						if = {
+							limit = { is_ai = no }
+							add = 0.0001
+						}
 					}
 					max = 1
 					check_range_bounds = no
@@ -1741,12 +2007,13 @@ mnt_stock_match_order_book = {
 					local_var:mnt_match_bid_price >= local_var:mnt_match_ask_price
 				}
 				set_local_variable = { name = mnt_match_handled value = 1 }
+				# Textbook call-auction clearing price: clamp(share_price, ask, bid).
 				set_local_variable = {
 					name = mnt_match_exec_price
 					value = {
-						value = local_var:mnt_match_bid_price
-						add = local_var:mnt_match_ask_price
-						multiply = 0.5
+						value = local_var:mnt_ob_cur_px
+						min = local_var:mnt_match_ask_price
+						max = local_var:mnt_match_bid_price
 						min = 0.5
 					}
 				}
@@ -1776,36 +2043,18 @@ mnt_stock_match_order_book = {
 					}
 					set_local_variable = { name = mnt_match_escrow value = "variable_map(mnt_stock_bid_escrow_map|scope:mnt_match_bidder)" }
 				}
-				# A treasury bid may have become embargoed since it was placed. The trade is the last point to stop it.
-				set_local_variable = { name = mnt_match_embargoed value = 0 }
+				# Check whether the resting bidder is dead, bankrupt, embargoed, or lost its estate.
+				scope:mnt_match_bidder = { save_temporary_scope_as = mnt_stock_check_buyer }
+				set_local_variable = { name = mnt_stock_chk_bid_flag value = local_var:mnt_match_bid_is_b }
+				set_local_variable = { name = mnt_match_blocked value = 0 }
 				if = {
-					limit = {
-						local_var:mnt_match_bid_is_b = 0
-						NOT = { scope:mnt_match_bidder = scope:mnt_stock_match_co }
-					}
-					scope:mnt_match_bidder = { save_temporary_scope_as = mnt_stock_check_buyer }
-					if = {
-						limit = { mnt_stock_is_embargoed_pair_fast = yes }
-						set_local_variable = { name = mnt_match_embargoed value = 1 }
-					}
-				}
-				# An estate bid whose country lost that estate since placing the bid cannot settle; cancel cleanly so escrow returns to the treasury.
-				set_local_variable = { name = mnt_match_lost_estate value = 0 }
-				if = {
-					limit = {
-						OR = {
-							AND = { local_var:mnt_match_bid_is_b = 1 scope:mnt_match_bidder = { NOT = { country_has_estate = estate_type:burghers_estate } } }
-							AND = { local_var:mnt_match_bid_is_b = 2 scope:mnt_match_bidder = { NOT = { country_has_estate = estate_type:nobles_estate } } }
-							AND = { local_var:mnt_match_bid_is_b = 3 scope:mnt_match_bidder = { NOT = { country_has_estate = estate_type:peasants_estate } } }
-						}
-					}
-					set_local_variable = { name = mnt_match_lost_estate value = 1 }
+					limit = { mnt_stock_bidder_is_blocked = yes }
+					set_local_variable = { name = mnt_match_blocked value = 1 }
 				}
 				# The trade price is never above the bid price, so the bid's escrow always covers it.
 				if = {
 					limit = {
-						local_var:mnt_match_embargoed = 0
-						local_var:mnt_match_lost_estate = 0
+						local_var:mnt_match_blocked = 0
 						local_var:mnt_match_escrow >= local_var:mnt_match_full_cost
 					}
 					set_local_variable = { name = mnt_match_affords_full value = 1 }
@@ -1816,7 +2065,7 @@ mnt_stock_match_order_book = {
 						local_var:mnt_match_qty >= 1
 						local_var:mnt_match_affords_full = 0
 					}
-					# An embargoed bid, a lost-estate bid, or one whose escrow falls short leaves the book, and matching continues.
+					# An embargoed bid, a lost-estate bid, a bankrupt bid, or one whose escrow falls short leaves the book, and matching continues.
 					if = {
 						limit = {
 							local_var:mnt_match_bid_is_b = 0
@@ -1831,7 +2080,14 @@ mnt_stock_match_order_book = {
 							set_variable = { name = mnt_ev_ob_cancel_cd value = 1 days = 180 }
 							set_variable = { name = mnt_ev_ob_cancel_reason value = 1 }
 							if = {
-								limit = { local_var:mnt_match_embargoed = 1 }
+								limit = {
+									local_var:mnt_match_blocked = 1
+									NOT = { scope:mnt_match_bidder = scope:mnt_stock_match_co }
+									scope:mnt_stock_match_co = {
+										scope:mnt_match_bidder = { save_temporary_scope_as = mnt_stock_check_buyer }
+										mnt_stock_is_embargoed_pair_fast = yes
+									}
+								}
 								set_variable = { name = mnt_ev_ob_cancel_reason value = 4 }
 							}
 							trigger_event_non_silently = { id = mnt_stock_ev.12 }
@@ -1963,7 +2219,15 @@ mnt_stock_match_order_book = {
 					}
 
 					if = {
-						limit = { exists = capital.market.owner }
+						limit = {
+							exists = capital.market.owner
+							NOT = {
+								AND = {
+									scope:mnt_match_bidder = scope:mnt_match_asker
+									capital.market.owner = scope:mnt_match_bidder
+								}
+							}
+						}
 						capital.market.owner = { add_gold = local_var:mnt_match_host_fee }
 					}
 
@@ -2044,7 +2308,11 @@ mnt_stock_match_order_book = {
 								limit = { local_var:mnt_match_retire_qty >= 1 }
 								change_variable = { name = mnt_stock_total_shares subtract = local_var:mnt_match_retire_qty }
 								set_variable = { name = mnt_stock_audit_dirty value = 1 }
-								change_variable = { name = mnt_stock_demand_pressure add = 0.02 }
+								if = {
+									limit = { NOT = { scope:mnt_match_bidder = scope:mnt_match_asker } }
+									change_variable = { name = mnt_stock_demand_pressure add = 0.02 }
+									if = { limit = { var:mnt_stock_demand_pressure > 0.25 } set_variable = { name = mnt_stock_demand_pressure value = 0.25 } }
+								}
 								mnt_stock_refresh_shareholder_pcts = yes
 								if = {
 									limit = { mnt_stock_market_debug_logging = yes }
@@ -2143,48 +2411,50 @@ mnt_stock_match_order_book = {
 					}
 
 					# Real-time Last-Trade price discovery: volume-weighted and capped at +/-8% per trade to prevent 1-share pause-pump exploits.
-					set_variable = { name = mnt_stock_traded_this_month value = 1 }
-					set_local_variable = { name = mnt_match_cur_px value = local_var:mnt_ob_cur_px }
+					# Skip price & demand_pressure updates on same-country Crown<->Estate trades to prevent wash-trading.
 					if = {
-						limit = { local_var:mnt_match_exec_price > local_var:mnt_match_cur_px }
-						change_variable = { name = mnt_stock_demand_pressure add = 0.02 }
-						if = { limit = { var:mnt_stock_demand_pressure > 0.25 } set_variable = { name = mnt_stock_demand_pressure value = 0.25 } }
-					}
-					else_if = {
-						limit = { local_var:mnt_match_exec_price < local_var:mnt_match_cur_px }
-						change_variable = { name = mnt_stock_demand_pressure subtract = 0.02 }
-						if = { limit = { var:mnt_stock_demand_pressure < -0.25 } set_variable = { name = mnt_stock_demand_pressure value = -0.25 } }
-					}
-					set_local_variable = {
-						name = mnt_match_px_w
-						value = {
-							value = local_var:mnt_match_qty
-							multiply = 10
-							divide = { value = var:mnt_stock_total_shares min = 20 }
-							min = 0.15
-							max = 1.0
+						limit = { NOT = { scope:mnt_match_bidder = scope:mnt_match_asker } }
+						set_variable = { name = mnt_stock_traded_this_month value = 1 }
+						set_local_variable = { name = mnt_match_cur_px value = local_var:mnt_ob_cur_px }
+						if = {
+							limit = { local_var:mnt_match_exec_price > local_var:mnt_match_cur_px }
+							change_variable = { name = mnt_stock_demand_pressure add = 0.02 }
+							if = { limit = { var:mnt_stock_demand_pressure > 0.25 } set_variable = { name = mnt_stock_demand_pressure value = 0.25 } }
 						}
-					}
-					set_local_variable = {
-						name = mnt_match_new_px
-						value = {
-							value = local_var:mnt_match_exec_price
-							subtract = local_var:mnt_match_cur_px
-							multiply = local_var:mnt_match_px_w
-							add = local_var:mnt_match_cur_px
-							min = { value = local_var:mnt_match_cur_px multiply = 0.92 }
-							max = { value = local_var:mnt_match_cur_px multiply = 1.08 }
-							min = 0.5
+						else_if = {
+							limit = { local_var:mnt_match_exec_price < local_var:mnt_match_cur_px }
+							change_variable = { name = mnt_stock_demand_pressure subtract = 0.02 }
+							if = { limit = { var:mnt_stock_demand_pressure < -0.25 } set_variable = { name = mnt_stock_demand_pressure value = -0.25 } }
 						}
-					}
-					set_variable = { name = mnt_stock_share_price value = local_var:mnt_match_new_px }
-					set_variable = { name = mnt_stock_last_trade_price value = local_var:mnt_match_new_px }
-					set_variable = {
-						name = mnt_stock_market_cap
-						value = {
-							value = var:mnt_stock_share_price
-							multiply = { value = var:mnt_stock_total_shares min = 1 }
-							max = 100000000
+						set_local_variable = {
+							name = mnt_match_px_w
+							value = {
+								value = local_var:mnt_match_qty
+								multiply = 10
+								divide = { value = var:mnt_stock_total_shares min = 20 }
+								min = 0.25
+								max = 1.0
+							}
+						}
+						set_local_variable = {
+							name = mnt_match_new_px
+							value = {
+								value = local_var:mnt_match_exec_price
+								subtract = local_var:mnt_match_cur_px
+								multiply = local_var:mnt_match_px_w
+								add = local_var:mnt_match_cur_px
+								min = 0.5
+							}
+						}
+						set_variable = { name = mnt_stock_share_price value = local_var:mnt_match_new_px }
+						set_variable = { name = mnt_stock_last_trade_price value = local_var:mnt_match_new_px }
+						set_variable = {
+							name = mnt_stock_market_cap
+							value = {
+								value = var:mnt_stock_share_price
+								multiply = { value = var:mnt_stock_total_shares min = 1 }
+								max = 100000000
+							}
 						}
 					}
 
@@ -2235,7 +2505,13 @@ mnt_stock_match_order_book = {
 							NOT = { this = scope:mnt_stock_match_co }
 							mnt_stock_bid_is_broken = no
 						}
-						order_by = mnt_stock_resting_bid_price
+						order_by = {
+							value = mnt_stock_resting_bid_price
+							if = {
+								limit = { is_ai = no }
+								add = 0.0001
+							}
+						}
 						max = 1
 						check_range_bounds = no
 						save_temporary_scope_as = mnt_match_b_bidder
@@ -2288,39 +2564,13 @@ mnt_stock_match_order_book = {
 						}
 						set_local_variable = { name = mnt_float_escrow value = "variable_map(mnt_stock_bid_escrow_map|scope:mnt_match_b_bidder)" }
 					}
-					# A treasury bid may have become embargoed since it was placed. The trade is the last point to stop it.
-					set_local_variable = { name = mnt_float_embargoed value = 0 }
+					# Check whether the resting bidder is dead, bankrupt, embargoed, or lost its estate.
+					scope:mnt_match_b_bidder = { save_temporary_scope_as = mnt_stock_check_buyer }
+					set_local_variable = { name = mnt_stock_chk_bid_flag value = local_var:mnt_match_b_is_b }
+					set_local_variable = { name = mnt_float_blocked value = 0 }
 					if = {
-						limit = {
-							local_var:mnt_match_b_is_b = 0
-							NOT = { scope:mnt_match_b_bidder = scope:mnt_stock_match_co }
-						}
-						scope:mnt_match_b_bidder = { save_temporary_scope_as = mnt_stock_check_buyer }
-						if = {
-							limit = { mnt_stock_is_embargoed_pair_fast = yes }
-							set_local_variable = { name = mnt_float_embargoed value = 1 }
-						}
-					}
-					# An estate bid whose country lost that estate since placing the bid cannot settle; cancel cleanly so escrow returns to the treasury.
-					set_local_variable = { name = mnt_float_lost_estate value = 0 }
-					if = {
-						limit = {
-							OR = {
-								AND = { local_var:mnt_match_b_is_b = 1 scope:mnt_match_b_bidder = { NOT = { country_has_estate = estate_type:burghers_estate } } }
-								AND = { local_var:mnt_match_b_is_b = 2 scope:mnt_match_b_bidder = { NOT = { country_has_estate = estate_type:nobles_estate } } }
-								AND = { local_var:mnt_match_b_is_b = 3 scope:mnt_match_b_bidder = { NOT = { country_has_estate = estate_type:peasants_estate } } }
-							}
-						}
-						set_local_variable = { name = mnt_float_lost_estate value = 1 }
-					}
-					# A bankrupt Crown bidder cannot settle from the float; cancel cleanly so the bid does not block lower bids.
-					set_local_variable = { name = mnt_float_bankrupt value = 0 }
-					if = {
-						limit = {
-							local_var:mnt_match_b_is_b = 0
-							scope:mnt_match_b_bidder = { is_during_bankruptcy = yes }
-						}
-						set_local_variable = { name = mnt_float_bankrupt value = 1 }
+						limit = { mnt_stock_bidder_is_blocked = yes }
+						set_local_variable = { name = mnt_float_blocked value = 1 }
 					}
 					# The float sells at the share price plus a 2% fee, but the escrow holds the bid price plus 1%.
 					# So the escrow and the bidder's free gold pay together, and the float fills only the shares they cover.
@@ -2338,16 +2588,27 @@ mnt_stock_match_order_book = {
 					}
 					if = {
 						limit = {
-							local_var:mnt_float_embargoed = 0
-							local_var:mnt_float_lost_estate = 0
-							local_var:mnt_float_bankrupt = 0
+							local_var:mnt_float_blocked = 0
 							local_var:mnt_float_afford_qty >= 1
 						}
 						if = {
 							limit = { local_var:mnt_float_afford_qty < local_var:mnt_float_fill_qty }
 							set_local_variable = { name = mnt_float_fill_qty value = local_var:mnt_float_afford_qty }
 						}
-						set_local_variable = { name = mnt_float_affords_full value = 1 }
+						if = {
+							limit = { local_var:mnt_float_fill_qty >= 1 }
+							set_local_variable = { name = mnt_float_exact_base value = { value = local_var:mnt_float_fill_qty multiply = local_var:mnt_ob_cur_px } }
+							set_local_variable = { name = mnt_float_exact_fee value = { value = local_var:mnt_float_exact_base multiply = mnt_stock_brokerage_fee_rate } }
+							set_local_variable = { name = mnt_float_exact_tot value = { value = local_var:mnt_float_exact_base add = local_var:mnt_float_exact_fee } }
+							if = {
+								limit = { local_var:mnt_float_exact_tot > { value = local_var:mnt_float_escrow add = local_var:mnt_stock_escrow_wallet } }
+								set_local_variable = { name = mnt_float_fill_qty value = { value = local_var:mnt_float_fill_qty subtract = 1 min = 0 } }
+							}
+						}
+						if = {
+							limit = { local_var:mnt_float_fill_qty >= 1 }
+							set_local_variable = { name = mnt_float_affords_full value = 1 }
+						}
 					}
 
 					if = {
@@ -2464,7 +2725,14 @@ mnt_stock_match_order_book = {
 								set_variable = { name = mnt_ev_ob_cancel_cd value = 1 days = 180 }
 								set_variable = { name = mnt_ev_ob_cancel_reason value = 1 }
 								if = {
-									limit = { local_var:mnt_float_embargoed = 1 }
+									limit = {
+										local_var:mnt_float_blocked = 1
+										NOT = { scope:mnt_match_b_bidder = scope:mnt_stock_match_co }
+										scope:mnt_stock_match_co = {
+											scope:mnt_match_b_bidder = { save_temporary_scope_as = mnt_stock_check_buyer }
+											mnt_stock_is_embargoed_pair_fast = yes
+										}
+									}
 									set_variable = { name = mnt_ev_ob_cancel_reason value = 4 }
 								}
 								trigger_event_non_silently = { id = mnt_stock_ev.12 }
@@ -2486,6 +2754,7 @@ mnt_stock_match_order_book = {
 			if = {
 				limit = {
 					local_var:mnt_match_handled = 0
+					NOT = { has_local_variable = mnt_stock_skip_case_c }
 					NOT = { has_variable = mnt_stock_case_c_used_month }
 					gold > 150
 					local_var:mnt_match_has_ask = 1
@@ -2532,6 +2801,10 @@ mnt_stock_match_order_book = {
 						order_by = {
 							value = "local_variable_map(mnt_ob_sort_ask|this)"
 							multiply = -1
+							if = {
+								limit = { is_ai = no }
+								add = 0.0001
+							}
 						}
 						max = 1
 						check_range_bounds = no
@@ -2646,26 +2919,24 @@ mnt_stock_match_order_book = {
 					}
 					if = {
 						limit = { local_var:mnt_float_abs_qty >= 1 }
-						set_variable = { name = mnt_stock_case_c_used_month value = 1 }
-						set_variable = { name = mnt_stock_share_price value = local_var:mnt_case_c_after }
-						set_variable = { name = mnt_stock_last_trade_price value = var:mnt_stock_share_price }
-						set_variable = { name = mnt_stock_traded_this_month value = 1 }
-						set_variable = {
-							name = mnt_stock_market_cap
-							value = {
-								value = var:mnt_stock_share_price
-								multiply = { value = var:mnt_stock_total_shares min = 1 }
-								max = 100000000
-							}
-						}
+						set_local_variable = { name = mnt_case_c_exact_base value = { value = local_var:mnt_float_abs_qty multiply = local_var:mnt_case_c_after } }
 						if = {
-							limit = { mnt_stock_market_debug_logging = yes }
-							debug_log = "MNT-Stock [GetCurrentYear] CASE-C-ABSORB company=[THIS.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_float_abs_qty').GetValue|0] pre=[SCOPE.GetLocalVariable('mnt_case_c_pre_price').GetValue|2] ask=[SCOPE.GetLocalVariable('mnt_match_c_price').GetValue|2] floor=[SCOPE.GetLocalVariable('mnt_case_c_floor').GetValue|2] after=[SCOPE.GetLocalVariable('mnt_case_c_after').GetValue|2]"
+							limit = { gold < { value = local_var:mnt_case_c_exact_base add = 150 } }
+							set_local_variable = { name = mnt_float_abs_qty value = { value = local_var:mnt_float_abs_qty subtract = 1 min = 0 } }
 						}
+					}
+					if = {
+						limit = { local_var:mnt_float_abs_qty >= 1 }
+						set_local_variable = { name = mnt_case_c_prev_last_px value = 0 }
+						if = { limit = { has_variable = mnt_stock_last_trade_price } set_local_variable = { name = mnt_case_c_prev_last_px value = var:mnt_stock_last_trade_price } }
+						set_local_variable = { name = mnt_case_c_had_traded value = 0 }
+						if = { limit = { has_variable = mnt_stock_traded_this_month } set_local_variable = { name = mnt_case_c_had_traded value = 1 } }
+						set_variable = { name = mnt_stock_share_price value = local_var:mnt_case_c_after }
 						save_temporary_scope_as = mnt_stock_company
 						scope:mnt_match_c_asker = { save_temporary_scope_as = mnt_stock_seller }
 						set_local_variable = { name = mnt_stock_trade_qty value = local_var:mnt_float_abs_qty }
 						set_local_variable = { name = mnt_stock_skip_sell_slippage value = 1 }
+						set_local_variable = { name = mnt_stock_sell_ok value = 0 }
 						if = {
 							limit = { local_var:mnt_match_c_is_b = 1 }
 							mnt_stock_execute_burgher_sell_shares = yes
@@ -2682,36 +2953,71 @@ mnt_stock_match_order_book = {
 							mnt_stock_execute_sell_shares = yes
 						}
 						remove_local_variable = mnt_stock_skip_sell_slippage
-
-
-						scope:mnt_match_c_asker = { save_temporary_scope_as = mnt_stock_order_actor }
-						set_local_variable = { name = mnt_stock_order_qty value = { value = local_var:mnt_match_c_qty subtract = local_var:mnt_float_abs_qty } }
-						set_local_variable = { name = mnt_stock_order_price value = local_var:mnt_match_c_price }
-						set_local_variable = { name = mnt_stock_order_is_burgher value = local_var:mnt_match_c_is_b }
-						mnt_stock_set_ask = yes
 						if = {
-							limit = {
-								has_local_variable = mnt_stock_defer_inv_refresh
-								local_var:mnt_match_c_is_b = 0
-								local_var:mnt_match_c_qty <= local_var:mnt_float_abs_qty
-								local_var:mnt_float_abs_qty >= 5
-								scope:mnt_match_c_asker = {
-									country_exists = this
-									is_ai = no
-									NOT = { has_variable = mnt_ev_ob_fill_cd }
+							limit = { local_var:mnt_stock_sell_ok = 1 }
+							set_variable = { name = mnt_stock_case_c_used_month value = 1 }
+							set_variable = { name = mnt_stock_last_trade_price value = var:mnt_stock_share_price }
+							set_variable = { name = mnt_stock_traded_this_month value = 1 }
+							set_variable = {
+								name = mnt_stock_market_cap
+								value = {
+									value = var:mnt_stock_share_price
+									multiply = { value = var:mnt_stock_total_shares min = 1 }
+									max = 100000000
 								}
 							}
-							scope:mnt_stock_match_co = { save_scope_as = mnt_ev_co }
-							scope:mnt_match_c_asker = {
-								set_variable = { name = mnt_ev_ob_fill_cd value = 1 days = 180 }
-								set_variable = { name = mnt_ev_ob_fill_side value = 2 }
-								set_variable = { name = mnt_ev_ob_fill_qty value = local_var:mnt_float_abs_qty }
-								set_variable = { name = mnt_ev_ob_fill_px value = local_var:mnt_case_c_after }
-								trigger_event_non_silently = { id = mnt_stock_ev.13 }
+							if = {
+								limit = { mnt_stock_market_debug_logging = yes }
+								debug_log = "MNT-Stock [GetCurrentYear] CASE-C-ABSORB company=[THIS.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_float_abs_qty').GetValue|0] pre=[SCOPE.GetLocalVariable('mnt_case_c_pre_price').GetValue|2] ask=[SCOPE.GetLocalVariable('mnt_match_c_price').GetValue|2] floor=[SCOPE.GetLocalVariable('mnt_case_c_floor').GetValue|2] after=[SCOPE.GetLocalVariable('mnt_case_c_after').GetValue|2]"
+							}
+							scope:mnt_match_c_asker = { save_temporary_scope_as = mnt_stock_order_actor }
+							set_local_variable = { name = mnt_stock_order_qty value = { value = local_var:mnt_match_c_qty subtract = local_var:mnt_float_abs_qty } }
+							set_local_variable = { name = mnt_stock_order_price value = local_var:mnt_match_c_price }
+							set_local_variable = { name = mnt_stock_order_is_burgher value = local_var:mnt_match_c_is_b }
+							mnt_stock_set_ask = yes
+							if = {
+								limit = {
+									has_local_variable = mnt_stock_defer_inv_refresh
+									local_var:mnt_match_c_is_b = 0
+									local_var:mnt_match_c_qty <= local_var:mnt_float_abs_qty
+									local_var:mnt_float_abs_qty >= 5
+									scope:mnt_match_c_asker = {
+										country_exists = this
+										is_ai = no
+										NOT = { has_variable = mnt_ev_ob_fill_cd }
+									}
+								}
+								scope:mnt_stock_match_co = { save_scope_as = mnt_ev_co }
+								scope:mnt_match_c_asker = {
+									set_variable = { name = mnt_ev_ob_fill_cd value = 1 days = 180 }
+									set_variable = { name = mnt_ev_ob_fill_side value = 2 }
+									set_variable = { name = mnt_ev_ob_fill_qty value = local_var:mnt_float_abs_qty }
+									set_variable = { name = mnt_ev_ob_fill_px value = local_var:mnt_case_c_after }
+									trigger_event_non_silently = { id = mnt_stock_ev.13 }
+								}
+							}
+							set_local_variable = { name = mnt_stock_match_dirty value = 1 }
+							set_local_variable = { name = mnt_stock_match_active value = 1 }
+						}
+						else = {
+							set_variable = { name = mnt_stock_share_price value = local_var:mnt_case_c_pre_price }
+							if = {
+								limit = { local_var:mnt_case_c_prev_last_px > 0 }
+								set_variable = { name = mnt_stock_last_trade_price value = local_var:mnt_case_c_prev_last_px }
+							}
+							if = {
+								limit = { local_var:mnt_case_c_had_traded = 0 has_variable = mnt_stock_traded_this_month }
+								remove_variable = mnt_stock_traded_this_month
+							}
+							set_variable = {
+								name = mnt_stock_market_cap
+								value = {
+									value = var:mnt_stock_share_price
+									multiply = { value = var:mnt_stock_total_shares min = 1 }
+									max = 100000000
+								}
 							}
 						}
-						set_local_variable = { name = mnt_stock_match_dirty value = 1 }
-						set_local_variable = { name = mnt_stock_match_active value = 1 }
 					}
 				}
 			}
@@ -2809,6 +3115,7 @@ mnt_stock_place_bid_and_match = {
 			limit = {
 				local_var:mnt_stock_bid_embargoed = 0
 				local_var:mnt_stock_bid_blocked_crown = 0
+				local_var:mnt_stock_bid_skip_estate = 0
 				local_var:mnt_stock_order_qty >= 1
 				local_var:mnt_stock_order_price >= 0.5
 			}
@@ -2821,6 +3128,49 @@ mnt_stock_place_bid_and_match = {
 			if = {
 				limit = { NOT = { has_local_variable = mnt_stock_defer_order_match } }
 				mnt_stock_match_order_book = yes
+			}
+			else_if = {
+				limit = {
+					OR = {
+						AND = {
+							has_variable = mnt_stock_best_ask
+							var:mnt_stock_best_ask > 0
+							local_var:mnt_stock_order_price >= var:mnt_stock_best_ask
+						}
+						AND = {
+							has_variable = mnt_stock_public_float
+							var:mnt_stock_public_float >= 1
+							has_variable = mnt_stock_share_price
+							local_var:mnt_stock_order_price >= var:mnt_stock_share_price
+							NOT = { this = scope:mnt_stock_order_actor }
+						}
+					}
+				}
+				if = {
+					limit = { mnt_stock_market_debug_logging = yes }
+					set_local_variable = { name = mnt_place_dbg_ba value = 0 }
+					if = { limit = { has_variable = mnt_stock_best_ask } set_local_variable = { name = mnt_place_dbg_ba value = var:mnt_stock_best_ask } }
+					set_local_variable = { name = mnt_place_dbg_flt value = 0 }
+					if = { limit = { has_variable = mnt_stock_public_float } set_local_variable = { name = mnt_place_dbg_flt value = var:mnt_stock_public_float } }
+					scope:mnt_stock_order_actor = {
+						debug_log = "MNT-Stock [GetCurrentYear] CROSS-MATCH-ARRIVAL side=bid wallet=0 actor=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_order_qty').GetValue|0] price=[SCOPE.GetLocalVariable('mnt_stock_order_price').GetValue|2] best_ask=[SCOPE.GetLocalVariable('mnt_place_dbg_ba').GetValue|2] float=[SCOPE.GetLocalVariable('mnt_place_dbg_flt').GetValue|0]"
+					}
+				}
+				scope:mnt_stock_order_actor = { save_temporary_scope_as = mnt_place_saved_actor }
+				set_local_variable = { name = mnt_place_saved_qty value = local_var:mnt_stock_order_qty }
+				set_local_variable = { name = mnt_place_saved_px value = local_var:mnt_stock_order_price }
+				set_local_variable = { name = mnt_place_had_defer_inv value = 0 }
+				if = { limit = { has_local_variable = mnt_stock_defer_inv_refresh } set_local_variable = { name = mnt_place_had_defer_inv value = 1 } }
+				else = { set_local_variable = { name = mnt_stock_defer_inv_refresh value = 1 } }
+				set_local_variable = { name = mnt_place_had_skip_c value = 0 }
+				if = { limit = { has_local_variable = mnt_stock_skip_case_c } set_local_variable = { name = mnt_place_had_skip_c value = 1 } }
+				else = { set_local_variable = { name = mnt_stock_skip_case_c value = 1 } }
+				mnt_stock_match_order_book = yes
+				if = { limit = { local_var:mnt_place_had_defer_inv = 0 } remove_local_variable = mnt_stock_defer_inv_refresh }
+				if = { limit = { local_var:mnt_place_had_skip_c = 0 } remove_local_variable = mnt_stock_skip_case_c }
+				scope:mnt_place_saved_actor = { save_temporary_scope_as = mnt_stock_order_actor }
+				set_local_variable = { name = mnt_stock_order_qty value = local_var:mnt_place_saved_qty }
+				set_local_variable = { name = mnt_stock_order_price value = local_var:mnt_place_saved_px }
 			}
 		}
 	}
@@ -2851,6 +3201,37 @@ mnt_stock_place_ask_and_match = {
 			if = {
 				limit = { NOT = { has_local_variable = mnt_stock_defer_order_match } }
 				mnt_stock_match_order_book = yes
+			}
+			else_if = {
+				limit = {
+					has_variable = mnt_stock_best_bid
+					var:mnt_stock_best_bid > 0
+					local_var:mnt_stock_order_price <= var:mnt_stock_best_bid
+				}
+				if = {
+					limit = { mnt_stock_market_debug_logging = yes }
+					set_local_variable = { name = mnt_place_dbg_bb value = var:mnt_stock_best_bid }
+					scope:mnt_stock_order_actor = {
+						debug_log = "MNT-Stock [GetCurrentYear] CROSS-MATCH-ARRIVAL side=ask wallet=0 actor=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_ask_clamped_qty').GetValue|0] price=[SCOPE.GetLocalVariable('mnt_stock_order_price').GetValue|2] best_bid=[SCOPE.GetLocalVariable('mnt_place_dbg_bb').GetValue|2]"
+					}
+				}
+				scope:mnt_stock_order_actor = { save_temporary_scope_as = mnt_place_saved_actor }
+				set_local_variable = { name = mnt_place_saved_qty value = local_var:mnt_stock_order_qty }
+				set_local_variable = { name = mnt_place_saved_clamped value = local_var:mnt_stock_ask_clamped_qty }
+				set_local_variable = { name = mnt_place_saved_px value = local_var:mnt_stock_order_price }
+				set_local_variable = { name = mnt_place_had_defer_inv value = 0 }
+				if = { limit = { has_local_variable = mnt_stock_defer_inv_refresh } set_local_variable = { name = mnt_place_had_defer_inv value = 1 } }
+				else = { set_local_variable = { name = mnt_stock_defer_inv_refresh value = 1 } }
+				set_local_variable = { name = mnt_place_had_skip_c value = 0 }
+				if = { limit = { has_local_variable = mnt_stock_skip_case_c } set_local_variable = { name = mnt_place_had_skip_c value = 1 } }
+				else = { set_local_variable = { name = mnt_stock_skip_case_c value = 1 } }
+				mnt_stock_match_order_book = yes
+				if = { limit = { local_var:mnt_place_had_defer_inv = 0 } remove_local_variable = mnt_stock_defer_inv_refresh }
+				if = { limit = { local_var:mnt_place_had_skip_c = 0 } remove_local_variable = mnt_stock_skip_case_c }
+				scope:mnt_place_saved_actor = { save_temporary_scope_as = mnt_stock_order_actor }
+				set_local_variable = { name = mnt_stock_order_qty value = local_var:mnt_place_saved_qty }
+				set_local_variable = { name = mnt_stock_ask_clamped_qty value = local_var:mnt_place_saved_clamped }
+				set_local_variable = { name = mnt_stock_order_price value = local_var:mnt_place_saved_px }
 			}
 		}
 	}
@@ -2883,6 +3264,49 @@ mnt_stock_place_burgher_bid_and_match = {
 				limit = { NOT = { has_local_variable = mnt_stock_defer_order_match } }
 				mnt_stock_match_order_book = yes
 			}
+			else_if = {
+				limit = {
+					OR = {
+						AND = {
+							has_variable = mnt_stock_best_ask
+							var:mnt_stock_best_ask > 0
+							local_var:mnt_stock_order_price >= var:mnt_stock_best_ask
+						}
+						AND = {
+							has_variable = mnt_stock_public_float
+							var:mnt_stock_public_float >= 1
+							has_variable = mnt_stock_share_price
+							local_var:mnt_stock_order_price >= var:mnt_stock_share_price
+							NOT = { this = scope:mnt_stock_order_actor }
+						}
+					}
+				}
+				if = {
+					limit = { mnt_stock_market_debug_logging = yes }
+					set_local_variable = { name = mnt_place_dbg_ba value = 0 }
+					if = { limit = { has_variable = mnt_stock_best_ask } set_local_variable = { name = mnt_place_dbg_ba value = var:mnt_stock_best_ask } }
+					set_local_variable = { name = mnt_place_dbg_flt value = 0 }
+					if = { limit = { has_variable = mnt_stock_public_float } set_local_variable = { name = mnt_place_dbg_flt value = var:mnt_stock_public_float } }
+					scope:mnt_stock_order_actor = {
+						debug_log = "MNT-Stock [GetCurrentYear] CROSS-MATCH-ARRIVAL side=bid wallet=1 actor=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_order_qty').GetValue|0] price=[SCOPE.GetLocalVariable('mnt_stock_order_price').GetValue|2] best_ask=[SCOPE.GetLocalVariable('mnt_place_dbg_ba').GetValue|2] float=[SCOPE.GetLocalVariable('mnt_place_dbg_flt').GetValue|0]"
+					}
+				}
+				scope:mnt_stock_order_actor = { save_temporary_scope_as = mnt_place_saved_actor }
+				set_local_variable = { name = mnt_place_saved_qty value = local_var:mnt_stock_order_qty }
+				set_local_variable = { name = mnt_place_saved_px value = local_var:mnt_stock_order_price }
+				set_local_variable = { name = mnt_place_had_defer_inv value = 0 }
+				if = { limit = { has_local_variable = mnt_stock_defer_inv_refresh } set_local_variable = { name = mnt_place_had_defer_inv value = 1 } }
+				else = { set_local_variable = { name = mnt_stock_defer_inv_refresh value = 1 } }
+				set_local_variable = { name = mnt_place_had_skip_c value = 0 }
+				if = { limit = { has_local_variable = mnt_stock_skip_case_c } set_local_variable = { name = mnt_place_had_skip_c value = 1 } }
+				else = { set_local_variable = { name = mnt_stock_skip_case_c value = 1 } }
+				mnt_stock_match_order_book = yes
+				if = { limit = { local_var:mnt_place_had_defer_inv = 0 } remove_local_variable = mnt_stock_defer_inv_refresh }
+				if = { limit = { local_var:mnt_place_had_skip_c = 0 } remove_local_variable = mnt_stock_skip_case_c }
+				scope:mnt_place_saved_actor = { save_temporary_scope_as = mnt_stock_order_actor }
+				set_local_variable = { name = mnt_stock_order_qty value = local_var:mnt_place_saved_qty }
+				set_local_variable = { name = mnt_stock_order_price value = local_var:mnt_place_saved_px }
+			}
 		}
 	}
 }
@@ -2912,6 +3336,37 @@ mnt_stock_place_burgher_ask_and_match = {
 			if = {
 				limit = { NOT = { has_local_variable = mnt_stock_defer_order_match } }
 				mnt_stock_match_order_book = yes
+			}
+			else_if = {
+				limit = {
+					has_variable = mnt_stock_best_bid
+					var:mnt_stock_best_bid > 0
+					local_var:mnt_stock_order_price <= var:mnt_stock_best_bid
+				}
+				if = {
+					limit = { mnt_stock_market_debug_logging = yes }
+					set_local_variable = { name = mnt_place_dbg_bb value = var:mnt_stock_best_bid }
+					scope:mnt_stock_order_actor = {
+						debug_log = "MNT-Stock [GetCurrentYear] CROSS-MATCH-ARRIVAL side=ask wallet=1 actor=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_ask_clamped_qty').GetValue|0] price=[SCOPE.GetLocalVariable('mnt_stock_order_price').GetValue|2] best_bid=[SCOPE.GetLocalVariable('mnt_place_dbg_bb').GetValue|2]"
+					}
+				}
+				scope:mnt_stock_order_actor = { save_temporary_scope_as = mnt_place_saved_actor }
+				set_local_variable = { name = mnt_place_saved_qty value = local_var:mnt_stock_order_qty }
+				set_local_variable = { name = mnt_place_saved_clamped value = local_var:mnt_stock_ask_clamped_qty }
+				set_local_variable = { name = mnt_place_saved_px value = local_var:mnt_stock_order_price }
+				set_local_variable = { name = mnt_place_had_defer_inv value = 0 }
+				if = { limit = { has_local_variable = mnt_stock_defer_inv_refresh } set_local_variable = { name = mnt_place_had_defer_inv value = 1 } }
+				else = { set_local_variable = { name = mnt_stock_defer_inv_refresh value = 1 } }
+				set_local_variable = { name = mnt_place_had_skip_c value = 0 }
+				if = { limit = { has_local_variable = mnt_stock_skip_case_c } set_local_variable = { name = mnt_place_had_skip_c value = 1 } }
+				else = { set_local_variable = { name = mnt_stock_skip_case_c value = 1 } }
+				mnt_stock_match_order_book = yes
+				if = { limit = { local_var:mnt_place_had_defer_inv = 0 } remove_local_variable = mnt_stock_defer_inv_refresh }
+				if = { limit = { local_var:mnt_place_had_skip_c = 0 } remove_local_variable = mnt_stock_skip_case_c }
+				scope:mnt_place_saved_actor = { save_temporary_scope_as = mnt_stock_order_actor }
+				set_local_variable = { name = mnt_stock_order_qty value = local_var:mnt_place_saved_qty }
+				set_local_variable = { name = mnt_stock_ask_clamped_qty value = local_var:mnt_place_saved_clamped }
+				set_local_variable = { name = mnt_stock_order_price value = local_var:mnt_place_saved_px }
 			}
 		}
 	}
@@ -2943,6 +3398,49 @@ mnt_stock_place_noble_bid_and_match = {
 				limit = { NOT = { has_local_variable = mnt_stock_defer_order_match } }
 				mnt_stock_match_order_book = yes
 			}
+			else_if = {
+				limit = {
+					OR = {
+						AND = {
+							has_variable = mnt_stock_best_ask
+							var:mnt_stock_best_ask > 0
+							local_var:mnt_stock_order_price >= var:mnt_stock_best_ask
+						}
+						AND = {
+							has_variable = mnt_stock_public_float
+							var:mnt_stock_public_float >= 1
+							has_variable = mnt_stock_share_price
+							local_var:mnt_stock_order_price >= var:mnt_stock_share_price
+							NOT = { this = scope:mnt_stock_order_actor }
+						}
+					}
+				}
+				if = {
+					limit = { mnt_stock_market_debug_logging = yes }
+					set_local_variable = { name = mnt_place_dbg_ba value = 0 }
+					if = { limit = { has_variable = mnt_stock_best_ask } set_local_variable = { name = mnt_place_dbg_ba value = var:mnt_stock_best_ask } }
+					set_local_variable = { name = mnt_place_dbg_flt value = 0 }
+					if = { limit = { has_variable = mnt_stock_public_float } set_local_variable = { name = mnt_place_dbg_flt value = var:mnt_stock_public_float } }
+					scope:mnt_stock_order_actor = {
+						debug_log = "MNT-Stock [GetCurrentYear] CROSS-MATCH-ARRIVAL side=bid wallet=2 actor=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_order_qty').GetValue|0] price=[SCOPE.GetLocalVariable('mnt_stock_order_price').GetValue|2] best_ask=[SCOPE.GetLocalVariable('mnt_place_dbg_ba').GetValue|2] float=[SCOPE.GetLocalVariable('mnt_place_dbg_flt').GetValue|0]"
+					}
+				}
+				scope:mnt_stock_order_actor = { save_temporary_scope_as = mnt_place_saved_actor }
+				set_local_variable = { name = mnt_place_saved_qty value = local_var:mnt_stock_order_qty }
+				set_local_variable = { name = mnt_place_saved_px value = local_var:mnt_stock_order_price }
+				set_local_variable = { name = mnt_place_had_defer_inv value = 0 }
+				if = { limit = { has_local_variable = mnt_stock_defer_inv_refresh } set_local_variable = { name = mnt_place_had_defer_inv value = 1 } }
+				else = { set_local_variable = { name = mnt_stock_defer_inv_refresh value = 1 } }
+				set_local_variable = { name = mnt_place_had_skip_c value = 0 }
+				if = { limit = { has_local_variable = mnt_stock_skip_case_c } set_local_variable = { name = mnt_place_had_skip_c value = 1 } }
+				else = { set_local_variable = { name = mnt_stock_skip_case_c value = 1 } }
+				mnt_stock_match_order_book = yes
+				if = { limit = { local_var:mnt_place_had_defer_inv = 0 } remove_local_variable = mnt_stock_defer_inv_refresh }
+				if = { limit = { local_var:mnt_place_had_skip_c = 0 } remove_local_variable = mnt_stock_skip_case_c }
+				scope:mnt_place_saved_actor = { save_temporary_scope_as = mnt_stock_order_actor }
+				set_local_variable = { name = mnt_stock_order_qty value = local_var:mnt_place_saved_qty }
+				set_local_variable = { name = mnt_stock_order_price value = local_var:mnt_place_saved_px }
+			}
 		}
 	}
 }
@@ -2971,6 +3469,37 @@ mnt_stock_place_noble_ask_and_match = {
 			if = {
 				limit = { NOT = { has_local_variable = mnt_stock_defer_order_match } }
 				mnt_stock_match_order_book = yes
+			}
+			else_if = {
+				limit = {
+					has_variable = mnt_stock_best_bid
+					var:mnt_stock_best_bid > 0
+					local_var:mnt_stock_order_price <= var:mnt_stock_best_bid
+				}
+				if = {
+					limit = { mnt_stock_market_debug_logging = yes }
+					set_local_variable = { name = mnt_place_dbg_bb value = var:mnt_stock_best_bid }
+					scope:mnt_stock_order_actor = {
+						debug_log = "MNT-Stock [GetCurrentYear] CROSS-MATCH-ARRIVAL side=ask wallet=2 actor=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_ask_clamped_qty').GetValue|0] price=[SCOPE.GetLocalVariable('mnt_stock_order_price').GetValue|2] best_bid=[SCOPE.GetLocalVariable('mnt_place_dbg_bb').GetValue|2]"
+					}
+				}
+				scope:mnt_stock_order_actor = { save_temporary_scope_as = mnt_place_saved_actor }
+				set_local_variable = { name = mnt_place_saved_qty value = local_var:mnt_stock_order_qty }
+				set_local_variable = { name = mnt_place_saved_clamped value = local_var:mnt_stock_ask_clamped_qty }
+				set_local_variable = { name = mnt_place_saved_px value = local_var:mnt_stock_order_price }
+				set_local_variable = { name = mnt_place_had_defer_inv value = 0 }
+				if = { limit = { has_local_variable = mnt_stock_defer_inv_refresh } set_local_variable = { name = mnt_place_had_defer_inv value = 1 } }
+				else = { set_local_variable = { name = mnt_stock_defer_inv_refresh value = 1 } }
+				set_local_variable = { name = mnt_place_had_skip_c value = 0 }
+				if = { limit = { has_local_variable = mnt_stock_skip_case_c } set_local_variable = { name = mnt_place_had_skip_c value = 1 } }
+				else = { set_local_variable = { name = mnt_stock_skip_case_c value = 1 } }
+				mnt_stock_match_order_book = yes
+				if = { limit = { local_var:mnt_place_had_defer_inv = 0 } remove_local_variable = mnt_stock_defer_inv_refresh }
+				if = { limit = { local_var:mnt_place_had_skip_c = 0 } remove_local_variable = mnt_stock_skip_case_c }
+				scope:mnt_place_saved_actor = { save_temporary_scope_as = mnt_stock_order_actor }
+				set_local_variable = { name = mnt_stock_order_qty value = local_var:mnt_place_saved_qty }
+				set_local_variable = { name = mnt_stock_ask_clamped_qty value = local_var:mnt_place_saved_clamped }
+				set_local_variable = { name = mnt_stock_order_price value = local_var:mnt_place_saved_px }
 			}
 		}
 	}
@@ -3001,6 +3530,49 @@ mnt_stock_place_commoner_bid_and_match = {
 				limit = { NOT = { has_local_variable = mnt_stock_defer_order_match } }
 				mnt_stock_match_order_book = yes
 			}
+			else_if = {
+				limit = {
+					OR = {
+						AND = {
+							has_variable = mnt_stock_best_ask
+							var:mnt_stock_best_ask > 0
+							local_var:mnt_stock_order_price >= var:mnt_stock_best_ask
+						}
+						AND = {
+							has_variable = mnt_stock_public_float
+							var:mnt_stock_public_float >= 1
+							has_variable = mnt_stock_share_price
+							local_var:mnt_stock_order_price >= var:mnt_stock_share_price
+							NOT = { this = scope:mnt_stock_order_actor }
+						}
+					}
+				}
+				if = {
+					limit = { mnt_stock_market_debug_logging = yes }
+					set_local_variable = { name = mnt_place_dbg_ba value = 0 }
+					if = { limit = { has_variable = mnt_stock_best_ask } set_local_variable = { name = mnt_place_dbg_ba value = var:mnt_stock_best_ask } }
+					set_local_variable = { name = mnt_place_dbg_flt value = 0 }
+					if = { limit = { has_variable = mnt_stock_public_float } set_local_variable = { name = mnt_place_dbg_flt value = var:mnt_stock_public_float } }
+					scope:mnt_stock_order_actor = {
+						debug_log = "MNT-Stock [GetCurrentYear] CROSS-MATCH-ARRIVAL side=bid wallet=3 actor=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_order_qty').GetValue|0] price=[SCOPE.GetLocalVariable('mnt_stock_order_price').GetValue|2] best_ask=[SCOPE.GetLocalVariable('mnt_place_dbg_ba').GetValue|2] float=[SCOPE.GetLocalVariable('mnt_place_dbg_flt').GetValue|0]"
+					}
+				}
+				scope:mnt_stock_order_actor = { save_temporary_scope_as = mnt_place_saved_actor }
+				set_local_variable = { name = mnt_place_saved_qty value = local_var:mnt_stock_order_qty }
+				set_local_variable = { name = mnt_place_saved_px value = local_var:mnt_stock_order_price }
+				set_local_variable = { name = mnt_place_had_defer_inv value = 0 }
+				if = { limit = { has_local_variable = mnt_stock_defer_inv_refresh } set_local_variable = { name = mnt_place_had_defer_inv value = 1 } }
+				else = { set_local_variable = { name = mnt_stock_defer_inv_refresh value = 1 } }
+				set_local_variable = { name = mnt_place_had_skip_c value = 0 }
+				if = { limit = { has_local_variable = mnt_stock_skip_case_c } set_local_variable = { name = mnt_place_had_skip_c value = 1 } }
+				else = { set_local_variable = { name = mnt_stock_skip_case_c value = 1 } }
+				mnt_stock_match_order_book = yes
+				if = { limit = { local_var:mnt_place_had_defer_inv = 0 } remove_local_variable = mnt_stock_defer_inv_refresh }
+				if = { limit = { local_var:mnt_place_had_skip_c = 0 } remove_local_variable = mnt_stock_skip_case_c }
+				scope:mnt_place_saved_actor = { save_temporary_scope_as = mnt_stock_order_actor }
+				set_local_variable = { name = mnt_stock_order_qty value = local_var:mnt_place_saved_qty }
+				set_local_variable = { name = mnt_stock_order_price value = local_var:mnt_place_saved_px }
+			}
 		}
 	}
 }
@@ -3030,6 +3602,1165 @@ mnt_stock_place_commoner_ask_and_match = {
 				limit = { NOT = { has_local_variable = mnt_stock_defer_order_match } }
 				mnt_stock_match_order_book = yes
 			}
+			else_if = {
+				limit = {
+					has_variable = mnt_stock_best_bid
+					var:mnt_stock_best_bid > 0
+					local_var:mnt_stock_order_price <= var:mnt_stock_best_bid
+				}
+				if = {
+					limit = { mnt_stock_market_debug_logging = yes }
+					set_local_variable = { name = mnt_place_dbg_bb value = var:mnt_stock_best_bid }
+					scope:mnt_stock_order_actor = {
+						debug_log = "MNT-Stock [GetCurrentYear] CROSS-MATCH-ARRIVAL side=ask wallet=3 actor=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_ask_clamped_qty').GetValue|0] price=[SCOPE.GetLocalVariable('mnt_stock_order_price').GetValue|2] best_bid=[SCOPE.GetLocalVariable('mnt_place_dbg_bb').GetValue|2]"
+					}
+				}
+				scope:mnt_stock_order_actor = { save_temporary_scope_as = mnt_place_saved_actor }
+				set_local_variable = { name = mnt_place_saved_qty value = local_var:mnt_stock_order_qty }
+				set_local_variable = { name = mnt_place_saved_clamped value = local_var:mnt_stock_ask_clamped_qty }
+				set_local_variable = { name = mnt_place_saved_px value = local_var:mnt_stock_order_price }
+				set_local_variable = { name = mnt_place_had_defer_inv value = 0 }
+				if = { limit = { has_local_variable = mnt_stock_defer_inv_refresh } set_local_variable = { name = mnt_place_had_defer_inv value = 1 } }
+				else = { set_local_variable = { name = mnt_stock_defer_inv_refresh value = 1 } }
+				set_local_variable = { name = mnt_place_had_skip_c value = 0 }
+				if = { limit = { has_local_variable = mnt_stock_skip_case_c } set_local_variable = { name = mnt_place_had_skip_c value = 1 } }
+				else = { set_local_variable = { name = mnt_stock_skip_case_c value = 1 } }
+				mnt_stock_match_order_book = yes
+				if = { limit = { local_var:mnt_place_had_defer_inv = 0 } remove_local_variable = mnt_stock_defer_inv_refresh }
+				if = { limit = { local_var:mnt_place_had_skip_c = 0 } remove_local_variable = mnt_stock_skip_case_c }
+				scope:mnt_place_saved_actor = { save_temporary_scope_as = mnt_stock_order_actor }
+				set_local_variable = { name = mnt_stock_order_qty value = local_var:mnt_place_saved_qty }
+				set_local_variable = { name = mnt_stock_ask_clamped_qty value = local_var:mnt_place_saved_clamped }
+				set_local_variable = { name = mnt_stock_order_price value = local_var:mnt_place_saved_px }
+			}
+		}
+	}
+}
+
+# ==============================================================================
+# Dilution Bid Rescaling & Direct Taker (IOC) Execution
+# ==============================================================================
+
+# Company scope. Rescales all resting bids down by local_var:mnt_dil_ratio on share issuance / ATM dilution
+# (matches mnt_stock_execute_stock_split; returns excess escrow to each bidder automatically).
+mnt_stock_rescale_bids_for_dilution = {
+	save_temporary_scope_as = mnt_dil_co
+	if = {
+		limit = {
+			has_local_variable = mnt_dil_ratio
+			local_var:mnt_dil_ratio > 0
+			local_var:mnt_dil_ratio < 1
+			has_variable_list = mnt_stock_bidders
+		}
+		clear_local_variable_list = mnt_dil_bidders_snap
+		every_in_list = {
+			variable = mnt_stock_bidders
+			add_to_local_variable_list = { name = mnt_dil_bidders_snap target = this }
+		}
+		set_local_variable = { name = mnt_dil_rescaled value = 0 }
+		set_local_variable = { name = mnt_dil_cleared value = 0 }
+		set_local_variable = { name = mnt_dil_had_in_sort value = 0 }
+		if = { limit = { has_local_variable = mnt_ob_in_sort } set_local_variable = { name = mnt_dil_had_in_sort value = 1 } }
+		else = { set_local_variable = { name = mnt_ob_in_sort value = 1 } }
+		every_in_local_list = {
+			variable = mnt_dil_bidders_snap
+			save_temporary_scope_as = mnt_dil_bidder
+			scope:mnt_dil_co = {
+				if = {
+					limit = {
+						has_variable_map = mnt_stock_bid_qty_map
+						is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = scope:mnt_dil_bidder }
+						has_variable_map = mnt_stock_bid_price_map
+						is_key_in_variable_map = { name = mnt_stock_bid_price_map target = scope:mnt_dil_bidder }
+					}
+					set_local_variable = { name = mnt_stock_order_qty value = "variable_map(mnt_stock_bid_qty_map|scope:mnt_dil_bidder)" }
+					set_local_variable = {
+						name = mnt_stock_order_price
+						value = {
+							value = "variable_map(mnt_stock_bid_price_map|scope:mnt_dil_bidder)"
+							multiply = local_var:mnt_dil_ratio
+							min = 0.5
+						}
+					}
+					set_local_variable = { name = mnt_stock_order_is_burgher value = 0 }
+					if = {
+						limit = {
+							has_variable_map = mnt_stock_bid_is_burgher_map
+							is_key_in_variable_map = { name = mnt_stock_bid_is_burgher_map target = scope:mnt_dil_bidder }
+						}
+						set_local_variable = { name = mnt_stock_order_is_burgher value = "variable_map(mnt_stock_bid_is_burgher_map|scope:mnt_dil_bidder)" }
+					}
+					set_local_variable = { name = mnt_dil_cancel_bid value = 0 }
+					if = {
+						limit = { scope:mnt_dil_bidder = { NOT = { country_exists = this } } }
+						set_local_variable = { name = mnt_dil_cancel_bid value = 1 }
+					}
+					else_if = {
+						limit = {
+							local_var:mnt_stock_order_is_burgher = 0
+							NOT = { this = scope:mnt_dil_bidder }
+						}
+						scope:mnt_dil_bidder = { save_temporary_scope_as = mnt_stock_check_buyer }
+						if = {
+							limit = { mnt_stock_is_embargoed_pair_fast = yes }
+							set_local_variable = { name = mnt_dil_cancel_bid value = 1 }
+						}
+					}
+					scope:mnt_dil_bidder = { save_temporary_scope_as = mnt_stock_order_actor }
+					if = {
+						limit = { local_var:mnt_dil_cancel_bid = 1 }
+						set_local_variable = { name = mnt_stock_order_qty value = 0 }
+						set_local_variable = { name = mnt_stock_order_price value = 0 }
+						mnt_stock_set_bid = yes
+						change_local_variable = { name = mnt_dil_cleared add = 1 }
+					}
+					else_if = {
+						limit = {
+							has_variable_map = mnt_stock_bid_escrow_map
+							is_key_in_variable_map = { name = mnt_stock_bid_escrow_map target = scope:mnt_dil_bidder }
+						}
+						set_local_variable = { name = mnt_dil_old_esc value = "variable_map(mnt_stock_bid_escrow_map|scope:mnt_dil_bidder)" }
+						set_local_variable = {
+							name = mnt_dil_new_esc
+							value = { value = local_var:mnt_stock_order_qty multiply = local_var:mnt_stock_order_price multiply = 1.01 }
+						}
+						if = {
+							limit = { local_var:mnt_dil_new_esc <= local_var:mnt_dil_old_esc }
+							set_local_variable = { name = mnt_stock_escrow_back value = { value = local_var:mnt_dil_old_esc subtract = local_var:mnt_dil_new_esc min = 0 } }
+							remove_from_variable_map = { name = mnt_stock_bid_price_map key = scope:mnt_dil_bidder }
+							add_to_variable_map = { name = mnt_stock_bid_price_map key = scope:mnt_dil_bidder value = local_var:mnt_stock_order_price }
+							remove_from_variable_map = { name = mnt_stock_bid_escrow_map key = scope:mnt_dil_bidder }
+							add_to_variable_map = { name = mnt_stock_bid_escrow_map key = scope:mnt_dil_bidder value = local_var:mnt_dil_new_esc }
+							if = {
+								limit = { local_var:mnt_stock_escrow_back > 0 }
+								if = { limit = { local_var:mnt_stock_order_is_burgher = 1 } scope:mnt_dil_bidder = { mnt_stock_escrow_pay_estate = { ESTATE = burghers_estate } } }
+								else_if = { limit = { local_var:mnt_stock_order_is_burgher = 2 } scope:mnt_dil_bidder = { mnt_stock_escrow_pay_estate = { ESTATE = nobles_estate } } }
+								else_if = { limit = { local_var:mnt_stock_order_is_burgher = 3 } scope:mnt_dil_bidder = { mnt_stock_escrow_pay_estate = { ESTATE = peasants_estate } } }
+								else = { scope:mnt_dil_bidder = { add_gold = local_var:mnt_stock_escrow_back } }
+							}
+							change_local_variable = { name = mnt_dil_rescaled add = 1 }
+						}
+						else = {
+							mnt_stock_set_bid = yes
+							if = {
+								limit = { local_var:mnt_stock_order_qty >= 1 }
+								change_local_variable = { name = mnt_dil_rescaled add = 1 }
+							}
+							else = {
+								change_local_variable = { name = mnt_dil_cleared add = 1 }
+							}
+						}
+					}
+					else = {
+						mnt_stock_set_bid = yes
+						if = {
+							limit = { local_var:mnt_stock_order_qty >= 1 }
+							change_local_variable = { name = mnt_dil_rescaled add = 1 }
+						}
+						else = {
+							change_local_variable = { name = mnt_dil_cleared add = 1 }
+						}
+					}
+				}
+			}
+		}
+		if = { limit = { local_var:mnt_dil_had_in_sort = 0 } remove_local_variable = mnt_ob_in_sort }
+		clear_local_variable_list = mnt_dil_bidders_snap
+		mnt_stock_refresh_best_bid = yes
+		if = {
+			limit = {
+				mnt_stock_market_debug_logging = yes
+				OR = {
+					local_var:mnt_dil_rescaled > 0
+					local_var:mnt_dil_cleared > 0
+				}
+			}
+			set_local_variable = { name = mnt_dil_dbg_bb value = 0 }
+			if = { limit = { has_variable = mnt_stock_best_bid } set_local_variable = { name = mnt_dil_dbg_bb value = var:mnt_stock_best_bid } }
+			debug_log = "MNT-Stock [GetCurrentYear] DILUTION-RESCALE-BIDS company=[THIS.GetCountry.GetTag] ratio=[SCOPE.GetLocalVariable('mnt_dil_ratio').GetValue|3] rescaled=[SCOPE.GetLocalVariable('mnt_dil_rescaled').GetValue|0] cleared=[SCOPE.GetLocalVariable('mnt_dil_cleared').GetValue|0] best_bid=[SCOPE.GetLocalVariable('mnt_dil_dbg_bb').GetValue|2]"
+		}
+	}
+}
+
+# Company scope. Direct taker (IOC) instant buy for Buy 1 / Buy 5.
+# Sweeps the cheapest valid Ask (1% buyer fee) or Public Float (2% fee) directly for the clicking country
+# without touching its resting Crown orders, locking unintended escrow, or being front-run by resting AI bids.
+# Expects scope:mnt_stock_buyer, local_var:mnt_stock_trade_qty.
+mnt_stock_market_buy_instant = {
+	save_temporary_scope_as = mnt_mb_co
+	scope:mnt_stock_buyer = { save_temporary_scope_as = mnt_mb_buyer }
+	set_local_variable = { name = mnt_mb_emb value = 0 }
+	if = {
+		limit = { NOT = { this = scope:mnt_mb_buyer } }
+		scope:mnt_mb_buyer = { save_temporary_scope_as = mnt_stock_check_buyer }
+		if = {
+			limit = { mnt_stock_is_embargoed_pair_fast = yes }
+			set_local_variable = { name = mnt_mb_emb value = 1 }
+		}
+	}
+	if = {
+		limit = {
+			country_exists = this
+			has_variable = mnt_stock_is_listed
+			var:mnt_stock_is_listed = 1
+			local_var:mnt_mb_emb = 0
+			scope:mnt_mb_buyer = {
+				country_exists = this
+				is_during_bankruptcy = no
+			}
+			local_var:mnt_stock_trade_qty >= 1
+		}
+		set_local_variable = { name = mnt_mb_req value = local_var:mnt_stock_trade_qty }
+		set_local_variable = { name = mnt_mb_rem value = local_var:mnt_stock_trade_qty }
+		set_local_variable = { name = mnt_mb_tot_book value = 0 }
+		set_local_variable = { name = mnt_mb_tot_flt value = 0 }
+		set_local_variable = { name = mnt_mb_max_unit value = 0 }
+		# Refresh/prune asks first so invalid/0-share asks never consume clicks.
+		mnt_stock_sort_asks = yes
+		# Anti-crossed-book arbitrage guard (for old saves): clear any pre-existing crossed book first (non-self bids on float branch).
+		if = {
+			limit = {
+				OR = {
+					AND = {
+						has_variable = mnt_stock_best_bid
+						var:mnt_stock_best_bid > 0
+						has_variable = mnt_stock_best_ask
+						var:mnt_stock_best_ask > 0
+						var:mnt_stock_best_bid >= var:mnt_stock_best_ask
+					}
+					AND = {
+						has_variable = mnt_stock_best_bid
+						var:mnt_stock_best_bid > 0
+						has_variable = mnt_stock_public_float
+						var:mnt_stock_public_float >= 1
+						has_variable = mnt_stock_share_price
+						var:mnt_stock_best_bid >= var:mnt_stock_share_price
+						has_variable_list = mnt_stock_bidders
+						has_variable_map = mnt_stock_bid_price_map
+						any_in_list = {
+							variable = mnt_stock_bidders
+							country_exists = this
+							NOT = { this = scope:mnt_mb_co }
+							scope:mnt_mb_co = {
+								is_key_in_variable_map = { name = mnt_stock_bid_price_map target = prev }
+								"variable_map(mnt_stock_bid_price_map|prev)" >= var:mnt_stock_share_price
+							}
+						}
+					}
+				}
+			}
+			if = {
+				limit = { mnt_stock_market_debug_logging = yes }
+				set_local_variable = { name = mnt_mb_dbg_bb value = 0 }
+				if = { limit = { has_variable = mnt_stock_best_bid } set_local_variable = { name = mnt_mb_dbg_bb value = var:mnt_stock_best_bid } }
+				set_local_variable = { name = mnt_mb_dbg_ba value = 0 }
+				if = { limit = { has_variable = mnt_stock_best_ask } set_local_variable = { name = mnt_mb_dbg_ba value = var:mnt_stock_best_ask } }
+				set_local_variable = { name = mnt_mb_dbg_px value = mnt_stock_current_share_price }
+				set_local_variable = { name = mnt_mb_dbg_flt value = 0 }
+				if = { limit = { has_variable = mnt_stock_public_float } set_local_variable = { name = mnt_mb_dbg_flt value = var:mnt_stock_public_float } }
+				debug_log = "MNT-Stock [GetCurrentYear] CROSSED-BOOK-CLEAR source=buy_instant company=[THIS.GetCountry.GetTag] best_bid=[SCOPE.GetLocalVariable('mnt_mb_dbg_bb').GetValue|2] best_ask=[SCOPE.GetLocalVariable('mnt_mb_dbg_ba').GetValue|2] px=[SCOPE.GetLocalVariable('mnt_mb_dbg_px').GetValue|2] float=[SCOPE.GetLocalVariable('mnt_mb_dbg_flt').GetValue|0]"
+			}
+			set_local_variable = { name = mnt_mb_had_skip_c value = 0 }
+			if = { limit = { has_local_variable = mnt_stock_skip_case_c } set_local_variable = { name = mnt_mb_had_skip_c value = 1 } }
+			else = { set_local_variable = { name = mnt_stock_skip_case_c value = 1 } }
+			mnt_stock_match_order_book = yes
+			if = { limit = { local_var:mnt_mb_had_skip_c = 0 } remove_local_variable = mnt_stock_skip_case_c }
+			mnt_stock_sort_asks = yes
+		}
+		set_local_variable = { name = mnt_mb_active value = 1 }
+		while = {
+			count = 10
+			limit = {
+				local_var:mnt_mb_active = 1
+				local_var:mnt_mb_rem >= 1
+			}
+			set_local_variable = { name = mnt_mb_active value = 0 }
+			set_local_variable = { name = mnt_mb_cur_px value = mnt_stock_current_share_price }
+			set_local_variable = { name = mnt_mb_has_ask value = 0 }
+			set_local_variable = { name = mnt_mb_ask_px value = 999999999 }
+			set_local_variable = { name = mnt_mb_ask_qty value = 0 }
+			set_local_variable = { name = mnt_mb_ask_held value = 0 }
+			set_local_variable = { name = mnt_mb_ask_is_b value = 0 }
+
+			if = {
+				limit = {
+					has_variable_list = mnt_stock_askers
+					has_variable_map = mnt_stock_ask_price_map
+					has_variable_map = mnt_stock_ask_qty_map
+				}
+				every_in_list = {
+					variable = mnt_stock_askers
+					limit = { country_exists = this }
+					save_temporary_scope_as = mnt_mb_cand
+					scope:mnt_mb_co = {
+						if = {
+							limit = {
+								is_key_in_variable_map = { name = mnt_stock_ask_price_map target = scope:mnt_mb_cand }
+								is_key_in_variable_map = { name = mnt_stock_ask_qty_map target = scope:mnt_mb_cand }
+							}
+							set_local_variable = { name = mnt_mb_c_is_b value = 0 }
+							if = {
+								limit = {
+									has_variable_map = mnt_stock_ask_is_burgher_map
+									is_key_in_variable_map = { name = mnt_stock_ask_is_burgher_map target = scope:mnt_mb_cand }
+								}
+								set_local_variable = { name = mnt_mb_c_is_b value = "variable_map(mnt_stock_ask_is_burgher_map|scope:mnt_mb_cand)" }
+							}
+							# Allow Crown to fill its own domestic Estate's Ask, block same-wallet Crown self-ask.
+							if = {
+								limit = {
+									OR = {
+										NOT = { scope:mnt_mb_cand = scope:mnt_mb_buyer }
+										local_var:mnt_mb_c_is_b >= 1
+									}
+								}
+								set_local_variable = { name = mnt_mb_c_px value = "variable_map(mnt_stock_ask_price_map|scope:mnt_mb_cand)" }
+								set_local_variable = { name = mnt_mb_c_qty value = "variable_map(mnt_stock_ask_qty_map|scope:mnt_mb_cand)" }
+								set_local_variable = { name = mnt_mb_c_held value = 0 }
+								if = {
+									limit = { local_var:mnt_mb_c_is_b = 1 has_variable_map = mnt_stock_burgher_shares_map is_key_in_variable_map = { name = mnt_stock_burgher_shares_map target = scope:mnt_mb_cand } }
+									set_local_variable = { name = mnt_mb_c_held value = "variable_map(mnt_stock_burgher_shares_map|scope:mnt_mb_cand)" }
+								}
+								else_if = {
+									limit = { local_var:mnt_mb_c_is_b = 2 has_variable_map = mnt_stock_noble_shares_map is_key_in_variable_map = { name = mnt_stock_noble_shares_map target = scope:mnt_mb_cand } }
+									set_local_variable = { name = mnt_mb_c_held value = "variable_map(mnt_stock_noble_shares_map|scope:mnt_mb_cand)" }
+								}
+								else_if = {
+									limit = { local_var:mnt_mb_c_is_b = 3 has_variable_map = mnt_stock_commoner_shares_map is_key_in_variable_map = { name = mnt_stock_commoner_shares_map target = scope:mnt_mb_cand } }
+									set_local_variable = { name = mnt_mb_c_held value = "variable_map(mnt_stock_commoner_shares_map|scope:mnt_mb_cand)" }
+								}
+								else_if = {
+									limit = { local_var:mnt_mb_c_is_b = 0 has_variable_map = mnt_stock_shares_map is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_mb_cand } }
+									set_local_variable = { name = mnt_mb_c_held value = "variable_map(mnt_stock_shares_map|scope:mnt_mb_cand)" }
+								}
+								if = {
+									limit = {
+										local_var:mnt_mb_c_qty >= 1
+										local_var:mnt_mb_c_held >= 1
+										local_var:mnt_mb_c_px >= 0.5
+										local_var:mnt_mb_c_px < local_var:mnt_mb_ask_px
+									}
+									scope:mnt_mb_cand = { save_temporary_scope_as = mnt_mb_asker }
+									set_local_variable = { name = mnt_mb_has_ask value = 1 }
+									set_local_variable = { name = mnt_mb_ask_px value = local_var:mnt_mb_c_px }
+									set_local_variable = { name = mnt_mb_ask_qty value = local_var:mnt_mb_c_qty }
+									set_local_variable = { name = mnt_mb_ask_held value = local_var:mnt_mb_c_held }
+									set_local_variable = { name = mnt_mb_ask_is_b value = local_var:mnt_mb_c_is_b }
+								}
+							}
+						}
+					}
+				}
+			}
+
+			set_local_variable = { name = mnt_mb_has_float value = 0 }
+			if = {
+				limit = {
+					NOT = { this = scope:mnt_mb_buyer }
+					has_variable = mnt_stock_public_float
+					var:mnt_stock_public_float >= 1
+				}
+				set_local_variable = { name = mnt_mb_has_float value = 1 }
+			}
+			set_local_variable = { name = mnt_mb_ask_unit value = { value = local_var:mnt_mb_ask_px multiply = 1.01 } }
+			set_local_variable = { name = mnt_mb_flt_unit value = { value = local_var:mnt_mb_cur_px multiply = 1.02 } }
+
+			if = {
+				limit = {
+					local_var:mnt_mb_has_ask = 1
+					OR = {
+						local_var:mnt_mb_max_unit <= 0
+						local_var:mnt_mb_ask_unit <= local_var:mnt_mb_max_unit
+					}
+					OR = {
+						local_var:mnt_mb_has_float = 0
+						local_var:mnt_mb_ask_unit <= local_var:mnt_mb_flt_unit
+					}
+				}
+				set_local_variable = { name = mnt_mb_buyer_gold value = scope:mnt_mb_buyer.gold }
+				set_local_variable = {
+					name = mnt_mb_afford
+					value = {
+						value = local_var:mnt_mb_buyer_gold
+						divide = local_var:mnt_mb_ask_unit
+						floor = yes
+						min = 0
+					}
+				}
+				set_local_variable = {
+					name = mnt_mb_fill
+					value = {
+						value = local_var:mnt_mb_rem
+						max = local_var:mnt_mb_ask_qty
+						max = local_var:mnt_mb_ask_held
+						max = local_var:mnt_mb_afford
+						min = 0
+					}
+				}
+				if = {
+					limit = { local_var:mnt_mb_fill >= 1 }
+					set_local_variable = { name = mnt_mb_gross value = { value = local_var:mnt_mb_fill multiply = local_var:mnt_mb_ask_px } }
+					set_local_variable = { name = mnt_mb_side_fee value = { value = local_var:mnt_mb_gross multiply = 0.01 } }
+					set_local_variable = { name = mnt_mb_buyer_pay value = { value = local_var:mnt_mb_gross add = local_var:mnt_mb_side_fee } }
+					set_local_variable = { name = mnt_mb_seller_get value = { value = local_var:mnt_mb_gross subtract = local_var:mnt_mb_side_fee min = 0 } }
+					set_local_variable = { name = mnt_mb_host_fee value = { value = local_var:mnt_mb_side_fee multiply = 2 } }
+					scope:mnt_mb_buyer = { add_gold = { value = local_var:mnt_mb_buyer_pay multiply = -1 } }
+					if = {
+						limit = { local_var:mnt_mb_ask_is_b = 1 }
+						scope:mnt_mb_asker = {
+							if = {
+								limit = { country_has_estate = estate_type:burghers_estate }
+								add_gold_to_estate = { estate_type = estate_type:burghers_estate value = local_var:mnt_mb_seller_get }
+							}
+							else = { add_gold = local_var:mnt_mb_seller_get }
+						}
+					}
+					else_if = {
+						limit = { local_var:mnt_mb_ask_is_b = 2 }
+						scope:mnt_mb_asker = {
+							if = {
+								limit = { country_has_estate = estate_type:nobles_estate }
+								add_gold_to_estate = { estate_type = estate_type:nobles_estate value = local_var:mnt_mb_seller_get }
+							}
+							else = { add_gold = local_var:mnt_mb_seller_get }
+						}
+					}
+					else_if = {
+						limit = { local_var:mnt_mb_ask_is_b = 3 }
+						scope:mnt_mb_asker = {
+							if = {
+								limit = { country_has_estate = estate_type:peasants_estate }
+								add_gold_to_estate = { estate_type = estate_type:peasants_estate value = local_var:mnt_mb_seller_get }
+							}
+							else = { add_gold = local_var:mnt_mb_seller_get }
+						}
+					}
+					else = {
+						scope:mnt_mb_asker = { add_gold = local_var:mnt_mb_seller_get }
+					}
+					if = {
+						limit = {
+							exists = capital.market.owner
+							NOT = {
+								AND = {
+									scope:mnt_mb_buyer = scope:mnt_mb_asker
+									capital.market.owner = scope:mnt_mb_buyer
+								}
+							}
+						}
+						capital.market.owner = { add_gold = local_var:mnt_mb_host_fee }
+					}
+					# Deduct from seller ledger
+					set_local_variable = { name = mnt_stock_new_shares value = { value = local_var:mnt_mb_ask_held subtract = local_var:mnt_mb_fill } }
+					scope:mnt_mb_asker = { save_temporary_scope_as = mnt_stock_investor }
+					if = { limit = { local_var:mnt_mb_ask_is_b = 1 } mnt_stock_set_burgher_holding = yes }
+					else_if = { limit = { local_var:mnt_mb_ask_is_b = 2 } mnt_stock_set_noble_holding = yes }
+					else_if = { limit = { local_var:mnt_mb_ask_is_b = 3 } mnt_stock_set_commoner_holding = yes }
+					else = { mnt_stock_set_holding = yes }
+					# Credit buyer ledger (self-buyback retires shares down to 50-share floor)
+					if = {
+						limit = { scope:mnt_mb_buyer = scope:mnt_mb_co }
+						set_local_variable = {
+							name = mnt_mb_retire
+							value = {
+								value = local_var:mnt_mb_fill
+								max = { value = var:mnt_stock_total_shares subtract = 50 min = 0 }
+								min = 0
+							}
+						}
+						if = {
+							limit = { local_var:mnt_mb_retire >= 1 }
+							change_variable = { name = mnt_stock_total_shares subtract = local_var:mnt_mb_retire }
+							set_variable = { name = mnt_stock_audit_dirty value = 1 }
+							if = {
+								limit = { NOT = { scope:mnt_mb_buyer = scope:mnt_mb_asker } }
+								change_variable = { name = mnt_stock_demand_pressure add = 0.02 }
+								if = { limit = { var:mnt_stock_demand_pressure > 0.25 } set_variable = { name = mnt_stock_demand_pressure value = 0.25 } }
+							}
+							mnt_stock_refresh_shareholder_pcts = yes
+						}
+						set_local_variable = { name = mnt_mb_trem value = { value = local_var:mnt_mb_fill subtract = local_var:mnt_mb_retire min = 0 } }
+						if = {
+							limit = { local_var:mnt_mb_trem >= 1 }
+							set_local_variable = { name = mnt_mb_bold value = 0 }
+							if = {
+								limit = { has_variable_map = mnt_stock_shares_map is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_mb_buyer } }
+								set_local_variable = { name = mnt_mb_bold value = "variable_map(mnt_stock_shares_map|scope:mnt_mb_buyer)" }
+							}
+							set_local_variable = { name = mnt_stock_new_shares value = { value = local_var:mnt_mb_bold add = local_var:mnt_mb_trem } }
+							scope:mnt_mb_buyer = { save_temporary_scope_as = mnt_stock_investor }
+							mnt_stock_set_holding = yes
+						}
+						else_if = {
+							limit = {
+								local_var:mnt_mb_retire >= 1
+								mnt_stock_company_is_viewed = yes
+							}
+							mnt_stock_sort_shareholders_and_pie = yes
+						}
+					}
+					else = {
+						set_local_variable = { name = mnt_mb_bold value = 0 }
+						if = {
+							limit = { has_variable_map = mnt_stock_shares_map is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_mb_buyer } }
+							set_local_variable = { name = mnt_mb_bold value = "variable_map(mnt_stock_shares_map|scope:mnt_mb_buyer)" }
+						}
+						set_local_variable = { name = mnt_stock_new_shares value = { value = local_var:mnt_mb_bold add = local_var:mnt_mb_fill } }
+						scope:mnt_mb_buyer = { save_temporary_scope_as = mnt_stock_investor }
+						mnt_stock_set_holding = yes
+					}
+					# Reduce or clear seller Ask
+					scope:mnt_mb_asker = { save_temporary_scope_as = mnt_stock_order_actor }
+					set_local_variable = { name = mnt_stock_order_qty value = { value = local_var:mnt_mb_ask_qty subtract = local_var:mnt_mb_fill } }
+					set_local_variable = { name = mnt_stock_order_price value = local_var:mnt_mb_ask_px }
+					set_local_variable = { name = mnt_stock_order_is_burgher value = local_var:mnt_mb_ask_is_b }
+					mnt_stock_set_ask = yes
+					# Anti-wash-trade & anti-pump-spam price update
+					if = {
+						limit = { NOT = { scope:mnt_mb_buyer = scope:mnt_mb_asker } }
+						set_variable = { name = mnt_stock_traded_this_month value = 1 }
+						if = {
+							limit = { local_var:mnt_mb_ask_px > local_var:mnt_mb_cur_px }
+							change_variable = { name = mnt_stock_demand_pressure add = 0.02 }
+							if = { limit = { var:mnt_stock_demand_pressure > 0.25 } set_variable = { name = mnt_stock_demand_pressure value = 0.25 } }
+						}
+						else_if = {
+							limit = { local_var:mnt_mb_ask_px < local_var:mnt_mb_cur_px }
+							change_variable = { name = mnt_stock_demand_pressure subtract = 0.02 }
+							if = { limit = { var:mnt_stock_demand_pressure < -0.25 } set_variable = { name = mnt_stock_demand_pressure value = -0.25 } }
+						}
+						set_local_variable = {
+							name = mnt_mb_px_w
+							value = {
+								value = local_var:mnt_mb_fill
+								multiply = 10
+								divide = { value = var:mnt_stock_total_shares min = 20 }
+								min = 0.25
+								max = 1.0
+							}
+						}
+						set_local_variable = {
+							name = mnt_mb_new_px
+							value = {
+								value = local_var:mnt_mb_ask_px
+								subtract = local_var:mnt_mb_cur_px
+								multiply = local_var:mnt_mb_px_w
+								add = local_var:mnt_mb_cur_px
+								min = 0.5
+							}
+						}
+						set_variable = { name = mnt_stock_share_price value = local_var:mnt_mb_new_px }
+						set_variable = { name = mnt_stock_last_trade_price value = local_var:mnt_mb_new_px }
+						set_variable = {
+							name = mnt_stock_market_cap
+							value = {
+								value = var:mnt_stock_share_price
+								multiply = { value = var:mnt_stock_total_shares min = 1 }
+								max = 100000000
+							}
+						}
+					}
+					if = {
+						limit = { local_var:mnt_mb_max_unit <= 0 }
+						set_local_variable = { name = mnt_mb_max_unit value = { value = local_var:mnt_mb_ask_unit multiply = 1.15 } }
+					}
+					change_local_variable = { name = mnt_mb_tot_book add = local_var:mnt_mb_fill }
+					scope:mnt_mb_asker = { mnt_stock_refresh_investor_summary = yes }
+					change_local_variable = { name = mnt_mb_rem subtract = local_var:mnt_mb_fill }
+					set_local_variable = { name = mnt_mb_active value = 1 }
+				}
+			}
+			else_if = {
+				limit = {
+					local_var:mnt_mb_has_float = 1
+					OR = {
+						local_var:mnt_mb_max_unit <= 0
+						local_var:mnt_mb_flt_unit <= local_var:mnt_mb_max_unit
+					}
+				}
+				set_local_variable = { name = mnt_mb_buyer_gold value = scope:mnt_mb_buyer.gold }
+				set_local_variable = {
+					name = mnt_mb_afford
+					value = {
+						value = local_var:mnt_mb_buyer_gold
+						divide = local_var:mnt_mb_flt_unit
+						floor = yes
+						min = 0
+					}
+				}
+				set_local_variable = {
+					name = mnt_mb_fill
+					value = {
+						value = local_var:mnt_mb_rem
+						max = var:mnt_stock_public_float
+						max = local_var:mnt_mb_afford
+						min = 0
+					}
+				}
+				if = {
+					limit = { local_var:mnt_mb_fill >= 1 }
+					set_local_variable = { name = mnt_mb_exact_base value = { value = local_var:mnt_mb_fill multiply = local_var:mnt_mb_cur_px } }
+					set_local_variable = { name = mnt_mb_exact_fee value = { value = local_var:mnt_mb_exact_base multiply = mnt_stock_brokerage_fee_rate } }
+					set_local_variable = { name = mnt_mb_exact_tot value = { value = local_var:mnt_mb_exact_base add = local_var:mnt_mb_exact_fee } }
+					if = {
+						limit = { local_var:mnt_mb_exact_tot > local_var:mnt_mb_buyer_gold }
+						set_local_variable = { name = mnt_mb_fill value = { value = local_var:mnt_mb_fill subtract = 1 min = 0 } }
+					}
+				}
+				if = {
+					limit = { local_var:mnt_mb_fill >= 1 }
+					save_temporary_scope_as = mnt_stock_company
+					scope:mnt_mb_buyer = { save_temporary_scope_as = mnt_stock_buyer }
+					set_local_variable = { name = mnt_stock_trade_qty value = local_var:mnt_mb_fill }
+					set_local_variable = { name = mnt_stock_buy_ok value = 0 }
+					mnt_stock_execute_buy_shares = yes
+					if = {
+						limit = { local_var:mnt_stock_buy_ok = 1 }
+						if = {
+							limit = { local_var:mnt_mb_max_unit <= 0 }
+							set_local_variable = { name = mnt_mb_max_unit value = { value = local_var:mnt_mb_flt_unit multiply = 1.15 } }
+						}
+						change_local_variable = { name = mnt_mb_tot_flt add = local_var:mnt_mb_fill }
+						change_local_variable = { name = mnt_mb_rem subtract = local_var:mnt_mb_fill }
+						set_local_variable = { name = mnt_mb_active value = 1 }
+					}
+				}
+			}
+		}
+		if = {
+			limit = { mnt_stock_market_debug_logging = yes }
+			set_local_variable = { name = mnt_mb_dbg_px value = mnt_stock_current_share_price }
+			set_local_variable = { name = mnt_mb_dbg_flt value = 0 }
+			if = { limit = { has_variable = mnt_stock_public_float } set_local_variable = { name = mnt_mb_dbg_flt value = var:mnt_stock_public_float } }
+			scope:mnt_mb_buyer = {
+				debug_log = "MNT-Stock [GetCurrentYear] INSTANT-BUY buyer=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] req=[SCOPE.GetLocalVariable('mnt_mb_req').GetValue|0] book=[SCOPE.GetLocalVariable('mnt_mb_tot_book').GetValue|0] flt=[SCOPE.GetLocalVariable('mnt_mb_tot_flt').GetValue|0] px=[SCOPE.GetLocalVariable('mnt_mb_dbg_px').GetValue|2] float=[SCOPE.GetLocalVariable('mnt_mb_dbg_flt').GetValue|0]"
+			}
+		}
+		scope:mnt_mb_buyer = { mnt_stock_refresh_investor_summary = yes }
+		if = {
+			limit = {
+				OR = {
+					mnt_stock_company_is_viewed = yes
+					mnt_stock_is_human_watched = yes
+				}
+			}
+			mnt_stock_sort_order_book = yes
+		}
+		else = {
+			mnt_stock_sort_asks = yes
+		}
+	}
+}
+
+# Company scope. Direct taker (IOC) instant sell for Sell 1 / Sell 5.
+# Fills highest valid Bid (1% seller fee) or company buyback (2% fee, 150g reserve), falling back to a
+# market-price standing Ask only when 0 shares filled and no liquid counterparty exists.
+# Expects scope:mnt_stock_seller, local_var:mnt_stock_trade_qty.
+mnt_stock_market_sell_instant = {
+	save_temporary_scope_as = mnt_ms_co
+	scope:mnt_stock_seller = { save_temporary_scope_as = mnt_ms_seller }
+	set_local_variable = { name = mnt_ms_held value = 0 }
+	if = {
+		limit = {
+			has_variable_map = mnt_stock_shares_map
+			is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_ms_seller }
+		}
+		set_local_variable = { name = mnt_ms_held value = "variable_map(mnt_stock_shares_map|scope:mnt_ms_seller)" }
+	}
+	if = {
+		limit = {
+			country_exists = this
+			has_variable = mnt_stock_is_listed
+			var:mnt_stock_is_listed = 1
+			local_var:mnt_ms_held >= 1
+			local_var:mnt_stock_trade_qty >= 1
+			trigger_if = {
+				limit = { has_variable_map = mnt_stock_frozen_shares_map }
+				NOT = { is_key_in_variable_map = { name = mnt_stock_frozen_shares_map target = scope:mnt_ms_seller } }
+			}
+		}
+		set_local_variable = { name = mnt_ms_req value = local_var:mnt_stock_trade_qty }
+		set_local_variable = {
+			name = mnt_ms_rem
+			value = {
+				value = local_var:mnt_stock_trade_qty
+				max = local_var:mnt_ms_held
+				min = 0
+			}
+		}
+		set_local_variable = { name = mnt_ms_sold_any value = 0 }
+		set_local_variable = { name = mnt_ms_tot_book value = 0 }
+		set_local_variable = { name = mnt_ms_tot_bb value = 0 }
+		set_local_variable = { name = mnt_ms_fallback value = 0 }
+		# Anti-crossed-book arbitrage guard (for old saves): clear any pre-existing crossed book first (non-self bids on float branch).
+		if = {
+			limit = {
+				OR = {
+					AND = {
+						has_variable = mnt_stock_best_bid
+						var:mnt_stock_best_bid > 0
+						has_variable = mnt_stock_best_ask
+						var:mnt_stock_best_ask > 0
+						var:mnt_stock_best_bid >= var:mnt_stock_best_ask
+					}
+					AND = {
+						has_variable = mnt_stock_best_bid
+						var:mnt_stock_best_bid > 0
+						has_variable = mnt_stock_public_float
+						var:mnt_stock_public_float >= 1
+						has_variable = mnt_stock_share_price
+						var:mnt_stock_best_bid >= var:mnt_stock_share_price
+						has_variable_list = mnt_stock_bidders
+						has_variable_map = mnt_stock_bid_price_map
+						any_in_list = {
+							variable = mnt_stock_bidders
+							country_exists = this
+							NOT = { this = scope:mnt_ms_co }
+							scope:mnt_ms_co = {
+								is_key_in_variable_map = { name = mnt_stock_bid_price_map target = prev }
+								"variable_map(mnt_stock_bid_price_map|prev)" >= var:mnt_stock_share_price
+							}
+						}
+					}
+				}
+			}
+			if = {
+				limit = { mnt_stock_market_debug_logging = yes }
+				set_local_variable = { name = mnt_ms_dbg_bb value = 0 }
+				if = { limit = { has_variable = mnt_stock_best_bid } set_local_variable = { name = mnt_ms_dbg_bb value = var:mnt_stock_best_bid } }
+				set_local_variable = { name = mnt_ms_dbg_ba value = 0 }
+				if = { limit = { has_variable = mnt_stock_best_ask } set_local_variable = { name = mnt_ms_dbg_ba value = var:mnt_stock_best_ask } }
+				set_local_variable = { name = mnt_ms_dbg_px value = mnt_stock_current_share_price }
+				set_local_variable = { name = mnt_ms_dbg_flt value = 0 }
+				if = { limit = { has_variable = mnt_stock_public_float } set_local_variable = { name = mnt_ms_dbg_flt value = var:mnt_stock_public_float } }
+				debug_log = "MNT-Stock [GetCurrentYear] CROSSED-BOOK-CLEAR source=sell_instant company=[THIS.GetCountry.GetTag] best_bid=[SCOPE.GetLocalVariable('mnt_ms_dbg_bb').GetValue|2] best_ask=[SCOPE.GetLocalVariable('mnt_ms_dbg_ba').GetValue|2] px=[SCOPE.GetLocalVariable('mnt_ms_dbg_px').GetValue|2] float=[SCOPE.GetLocalVariable('mnt_ms_dbg_flt').GetValue|0]"
+			}
+			set_local_variable = { name = mnt_ms_had_skip_c value = 0 }
+			if = { limit = { has_local_variable = mnt_stock_skip_case_c } set_local_variable = { name = mnt_ms_had_skip_c value = 1 } }
+			else = { set_local_variable = { name = mnt_stock_skip_case_c value = 1 } }
+			mnt_stock_match_order_book = yes
+			if = { limit = { local_var:mnt_ms_had_skip_c = 0 } remove_local_variable = mnt_stock_skip_case_c }
+			set_local_variable = { name = mnt_ms_held value = 0 }
+			if = {
+				limit = {
+					has_variable_map = mnt_stock_shares_map
+					is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_ms_seller }
+				}
+				set_local_variable = { name = mnt_ms_held value = "variable_map(mnt_stock_shares_map|scope:mnt_ms_seller)" }
+			}
+			set_local_variable = {
+				name = mnt_ms_rem
+				value = {
+					value = local_var:mnt_ms_rem
+					max = local_var:mnt_ms_held
+					min = 0
+				}
+			}
+		}
+		set_local_variable = {
+			name = mnt_ms_min_bid_px
+			value = { value = mnt_stock_current_share_price multiply = 0.85 }
+		}
+		set_local_variable = { name = mnt_ms_active value = 1 }
+		while = {
+			count = 10
+			limit = {
+				local_var:mnt_ms_active = 1
+				local_var:mnt_ms_rem >= 1
+				local_var:mnt_ms_held >= 1
+			}
+			set_local_variable = { name = mnt_ms_active value = 0 }
+			set_local_variable = { name = mnt_ms_cur_px value = mnt_stock_current_share_price }
+			set_local_variable = { name = mnt_ms_has_bid value = 0 }
+			set_local_variable = { name = mnt_ms_bid_px value = 0 }
+			set_local_variable = { name = mnt_ms_bid_qty value = 0 }
+			set_local_variable = { name = mnt_ms_bid_escrow value = 0 }
+			set_local_variable = { name = mnt_ms_bid_is_b value = 0 }
+
+			if = {
+				limit = {
+					has_variable_list = mnt_stock_bidders
+					has_variable_map = mnt_stock_bid_price_map
+					has_variable_map = mnt_stock_bid_qty_map
+					has_variable_map = mnt_stock_bid_escrow_map
+				}
+				every_in_list = {
+					variable = mnt_stock_bidders
+					limit = { country_exists = this }
+					save_temporary_scope_as = mnt_ms_cand
+					scope:mnt_ms_co = {
+						if = {
+							limit = {
+								is_key_in_variable_map = { name = mnt_stock_bid_price_map target = scope:mnt_ms_cand }
+								is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = scope:mnt_ms_cand }
+								is_key_in_variable_map = { name = mnt_stock_bid_escrow_map target = scope:mnt_ms_cand }
+							}
+							set_local_variable = { name = mnt_ms_c_is_b value = 0 }
+							if = {
+								limit = {
+									has_variable_map = mnt_stock_bid_is_burgher_map
+									is_key_in_variable_map = { name = mnt_stock_bid_is_burgher_map target = scope:mnt_ms_cand }
+								}
+								set_local_variable = { name = mnt_ms_c_is_b value = "variable_map(mnt_stock_bid_is_burgher_map|scope:mnt_ms_cand)" }
+							}
+							# Allow Crown to sell to its own domestic Estate, block same-wallet Crown self-bid.
+							if = {
+								limit = {
+									OR = {
+										NOT = { scope:mnt_ms_cand = scope:mnt_ms_seller }
+										local_var:mnt_ms_c_is_b >= 1
+									}
+								}
+								scope:mnt_ms_cand = { save_temporary_scope_as = mnt_stock_check_buyer }
+								set_local_variable = { name = mnt_stock_chk_bid_flag value = local_var:mnt_ms_c_is_b }
+								set_local_variable = { name = mnt_ms_c_px value = "variable_map(mnt_stock_bid_price_map|scope:mnt_ms_cand)" }
+								set_local_variable = { name = mnt_ms_c_qty value = "variable_map(mnt_stock_bid_qty_map|scope:mnt_ms_cand)" }
+								set_local_variable = { name = mnt_ms_c_esc value = "variable_map(mnt_stock_bid_escrow_map|scope:mnt_ms_cand)" }
+								set_local_variable = { name = mnt_ms_c_unit value = { value = local_var:mnt_ms_c_px multiply = 1.01 } }
+								if = {
+									limit = {
+										NOT = { mnt_stock_bidder_is_blocked = yes }
+										local_var:mnt_ms_c_qty >= 1
+										local_var:mnt_ms_c_px >= 0.5
+										local_var:mnt_ms_c_px >= local_var:mnt_ms_min_bid_px
+										local_var:mnt_ms_c_px >= { value = local_var:mnt_ms_cur_px multiply = 0.85 }
+										local_var:mnt_ms_c_esc >= local_var:mnt_ms_c_unit
+										local_var:mnt_ms_c_px > local_var:mnt_ms_bid_px
+									}
+									scope:mnt_ms_cand = { save_temporary_scope_as = mnt_ms_bidder }
+									set_local_variable = { name = mnt_ms_has_bid value = 1 }
+									set_local_variable = { name = mnt_ms_bid_px value = local_var:mnt_ms_c_px }
+									set_local_variable = { name = mnt_ms_bid_qty value = local_var:mnt_ms_c_qty }
+									set_local_variable = { name = mnt_ms_bid_escrow value = local_var:mnt_ms_c_esc }
+									set_local_variable = { name = mnt_ms_bid_is_b value = local_var:mnt_ms_c_is_b }
+								}
+							}
+						}
+					}
+				}
+			}
+
+			set_local_variable = { name = mnt_ms_has_buyback value = 0 }
+			set_local_variable = { name = mnt_ms_bb_unit value = mnt_stock_instant_buyback_unit_price }
+			scope:mnt_ms_seller = { save_temporary_scope_as = mnt_stock_check_seller }
+			if = {
+				limit = { mnt_stock_can_instant_buyback = yes }
+				set_local_variable = { name = mnt_ms_has_buyback value = 1 }
+			}
+			set_local_variable = { name = mnt_ms_bid_net value = { value = local_var:mnt_ms_bid_px multiply = 0.99 } }
+			set_local_variable = { name = mnt_ms_bb_net value = { value = local_var:mnt_ms_bb_unit multiply = 0.98 } }
+
+			if = {
+				limit = {
+					local_var:mnt_ms_has_bid = 1
+					OR = {
+						local_var:mnt_ms_has_buyback = 0
+						local_var:mnt_ms_bid_net >= local_var:mnt_ms_bb_net
+					}
+				}
+				set_local_variable = { name = mnt_ms_bid_unit value = { value = local_var:mnt_ms_bid_px multiply = 1.01 } }
+				set_local_variable = {
+					name = mnt_ms_esc_cap
+					value = {
+						value = local_var:mnt_ms_bid_escrow
+						divide = local_var:mnt_ms_bid_unit
+						floor = yes
+						min = 0
+					}
+				}
+				set_local_variable = {
+					name = mnt_ms_fill
+					value = {
+						value = local_var:mnt_ms_rem
+						max = local_var:mnt_ms_held
+						max = local_var:mnt_ms_bid_qty
+						max = local_var:mnt_ms_esc_cap
+						min = 0
+					}
+				}
+				if = {
+					limit = { local_var:mnt_ms_fill >= 1 }
+					set_local_variable = { name = mnt_ms_gross value = { value = local_var:mnt_ms_fill multiply = local_var:mnt_ms_bid_px } }
+					set_local_variable = { name = mnt_ms_side_fee value = { value = local_var:mnt_ms_gross multiply = 0.01 } }
+					set_local_variable = { name = mnt_ms_buyer_pay value = { value = local_var:mnt_ms_gross add = local_var:mnt_ms_side_fee } }
+					set_local_variable = { name = mnt_ms_seller_get value = { value = local_var:mnt_ms_gross subtract = local_var:mnt_ms_side_fee min = 0 } }
+					set_local_variable = { name = mnt_ms_host_fee value = { value = local_var:mnt_ms_side_fee multiply = 2 } }
+					# Return bidder escrow first, then charge exact trade cost from bidder wallet
+					scope:mnt_ms_bidder = { save_temporary_scope_as = mnt_stock_order_actor }
+					mnt_stock_escrow_return_bid = yes
+					if = {
+						limit = { local_var:mnt_ms_bid_is_b = 1 }
+						scope:mnt_ms_bidder = {
+							if = {
+								limit = { country_has_estate = estate_type:burghers_estate }
+								add_gold_to_estate = { estate_type = estate_type:burghers_estate value = { value = local_var:mnt_ms_buyer_pay multiply = -1 } }
+							}
+							else = { add_gold = { value = local_var:mnt_ms_buyer_pay multiply = -1 } }
+						}
+					}
+					else_if = {
+						limit = { local_var:mnt_ms_bid_is_b = 2 }
+						scope:mnt_ms_bidder = {
+							if = {
+								limit = { country_has_estate = estate_type:nobles_estate }
+								add_gold_to_estate = { estate_type = estate_type:nobles_estate value = { value = local_var:mnt_ms_buyer_pay multiply = -1 } }
+							}
+							else = { add_gold = { value = local_var:mnt_ms_buyer_pay multiply = -1 } }
+						}
+					}
+					else_if = {
+						limit = { local_var:mnt_ms_bid_is_b = 3 }
+						scope:mnt_ms_bidder = {
+							if = {
+								limit = { country_has_estate = estate_type:peasants_estate }
+								add_gold_to_estate = { estate_type = estate_type:peasants_estate value = { value = local_var:mnt_ms_buyer_pay multiply = -1 } }
+							}
+							else = { add_gold = { value = local_var:mnt_ms_buyer_pay multiply = -1 } }
+						}
+					}
+					else = {
+						scope:mnt_ms_bidder = { add_gold = { value = local_var:mnt_ms_buyer_pay multiply = -1 } }
+					}
+					scope:mnt_ms_seller = { add_gold = local_var:mnt_ms_seller_get }
+					if = {
+						limit = {
+							exists = capital.market.owner
+							NOT = {
+								AND = {
+									scope:mnt_ms_bidder = scope:mnt_ms_seller
+									capital.market.owner = scope:mnt_ms_bidder
+								}
+							}
+						}
+						capital.market.owner = { add_gold = local_var:mnt_ms_host_fee }
+					}
+					# Deduct seller Crown shares
+					set_local_variable = { name = mnt_stock_new_shares value = { value = local_var:mnt_ms_held subtract = local_var:mnt_ms_fill } }
+					scope:mnt_ms_seller = { save_temporary_scope_as = mnt_stock_investor }
+					mnt_stock_set_holding = yes
+					change_local_variable = { name = mnt_ms_held subtract = local_var:mnt_ms_fill }
+					# Credit bidder ledger (self-buyback retires shares down to 50-share floor)
+					if = {
+						limit = { local_var:mnt_ms_bid_is_b = 1 }
+						set_local_variable = { name = mnt_ms_bold value = 0 }
+						if = { limit = { has_variable_map = mnt_stock_burgher_shares_map is_key_in_variable_map = { name = mnt_stock_burgher_shares_map target = scope:mnt_ms_bidder } } set_local_variable = { name = mnt_ms_bold value = "variable_map(mnt_stock_burgher_shares_map|scope:mnt_ms_bidder)" } }
+						set_local_variable = { name = mnt_stock_new_shares value = { value = local_var:mnt_ms_bold add = local_var:mnt_ms_fill } }
+						scope:mnt_ms_bidder = { save_temporary_scope_as = mnt_stock_investor }
+						mnt_stock_set_burgher_holding = yes
+					}
+					else_if = {
+						limit = { local_var:mnt_ms_bid_is_b = 2 }
+						set_local_variable = { name = mnt_ms_bold value = 0 }
+						if = { limit = { has_variable_map = mnt_stock_noble_shares_map is_key_in_variable_map = { name = mnt_stock_noble_shares_map target = scope:mnt_ms_bidder } } set_local_variable = { name = mnt_ms_bold value = "variable_map(mnt_stock_noble_shares_map|scope:mnt_ms_bidder)" } }
+						set_local_variable = { name = mnt_stock_new_shares value = { value = local_var:mnt_ms_bold add = local_var:mnt_ms_fill } }
+						scope:mnt_ms_bidder = { save_temporary_scope_as = mnt_stock_investor }
+						mnt_stock_set_noble_holding = yes
+					}
+					else_if = {
+						limit = { local_var:mnt_ms_bid_is_b = 3 }
+						set_local_variable = { name = mnt_ms_bold value = 0 }
+						if = { limit = { has_variable_map = mnt_stock_commoner_shares_map is_key_in_variable_map = { name = mnt_stock_commoner_shares_map target = scope:mnt_ms_bidder } } set_local_variable = { name = mnt_ms_bold value = "variable_map(mnt_stock_commoner_shares_map|scope:mnt_ms_bidder)" } }
+						set_local_variable = { name = mnt_stock_new_shares value = { value = local_var:mnt_ms_bold add = local_var:mnt_ms_fill } }
+						scope:mnt_ms_bidder = { save_temporary_scope_as = mnt_stock_investor }
+						mnt_stock_set_commoner_holding = yes
+					}
+					else_if = {
+						limit = { scope:mnt_ms_bidder = scope:mnt_ms_co }
+						set_local_variable = {
+							name = mnt_ms_retire
+							value = {
+								value = local_var:mnt_ms_fill
+								max = { value = var:mnt_stock_total_shares subtract = 50 min = 0 }
+								min = 0
+							}
+						}
+						if = {
+							limit = { local_var:mnt_ms_retire >= 1 }
+							change_variable = { name = mnt_stock_total_shares subtract = local_var:mnt_ms_retire }
+							set_variable = { name = mnt_stock_audit_dirty value = 1 }
+							if = {
+								limit = { NOT = { scope:mnt_ms_bidder = scope:mnt_ms_seller } }
+								change_variable = { name = mnt_stock_demand_pressure add = 0.02 }
+								if = { limit = { var:mnt_stock_demand_pressure > 0.25 } set_variable = { name = mnt_stock_demand_pressure value = 0.25 } }
+							}
+							mnt_stock_refresh_shareholder_pcts = yes
+						}
+						set_local_variable = { name = mnt_ms_trem value = { value = local_var:mnt_ms_fill subtract = local_var:mnt_ms_retire min = 0 } }
+						if = {
+							limit = { local_var:mnt_ms_trem >= 1 }
+							set_local_variable = { name = mnt_ms_bold value = 0 }
+							if = { limit = { has_variable_map = mnt_stock_shares_map is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_ms_bidder } } set_local_variable = { name = mnt_ms_bold value = "variable_map(mnt_stock_shares_map|scope:mnt_ms_bidder)" } }
+							set_local_variable = { name = mnt_stock_new_shares value = { value = local_var:mnt_ms_bold add = local_var:mnt_ms_trem } }
+							scope:mnt_ms_bidder = { save_temporary_scope_as = mnt_stock_investor }
+							mnt_stock_set_holding = yes
+						}
+					}
+					else = {
+						set_local_variable = { name = mnt_ms_bold value = 0 }
+						if = { limit = { has_variable_map = mnt_stock_shares_map is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_ms_bidder } } set_local_variable = { name = mnt_ms_bold value = "variable_map(mnt_stock_shares_map|scope:mnt_ms_bidder)" } }
+						set_local_variable = { name = mnt_stock_new_shares value = { value = local_var:mnt_ms_bold add = local_var:mnt_ms_fill } }
+						scope:mnt_ms_bidder = { save_temporary_scope_as = mnt_stock_investor }
+						mnt_stock_set_holding = yes
+					}
+					# Re-post remainder of bidder's bid (re-escrows remaining qty)
+					scope:mnt_ms_bidder = { save_temporary_scope_as = mnt_stock_order_actor }
+					set_local_variable = { name = mnt_stock_order_qty value = { value = local_var:mnt_ms_bid_qty subtract = local_var:mnt_ms_fill } }
+					set_local_variable = { name = mnt_stock_order_price value = local_var:mnt_ms_bid_px }
+					set_local_variable = { name = mnt_stock_order_is_burgher value = local_var:mnt_ms_bid_is_b }
+					mnt_stock_set_bid = yes
+					# Anti-wash-trade & anti-dump-spam price update
+					if = {
+						limit = { NOT = { scope:mnt_ms_bidder = scope:mnt_ms_seller } }
+						set_variable = { name = mnt_stock_traded_this_month value = 1 }
+						if = {
+							limit = { local_var:mnt_ms_bid_px > local_var:mnt_ms_cur_px }
+							change_variable = { name = mnt_stock_demand_pressure add = 0.02 }
+							if = { limit = { var:mnt_stock_demand_pressure > 0.25 } set_variable = { name = mnt_stock_demand_pressure value = 0.25 } }
+						}
+						else_if = {
+							limit = { local_var:mnt_ms_bid_px < local_var:mnt_ms_cur_px }
+							change_variable = { name = mnt_stock_demand_pressure subtract = 0.02 }
+							if = { limit = { var:mnt_stock_demand_pressure < -0.25 } set_variable = { name = mnt_stock_demand_pressure value = -0.25 } }
+						}
+						set_local_variable = {
+							name = mnt_ms_px_w
+							value = {
+								value = local_var:mnt_ms_fill
+								multiply = 10
+								divide = { value = var:mnt_stock_total_shares min = 20 }
+								min = 0.25
+								max = 1.0
+							}
+						}
+						set_local_variable = {
+							name = mnt_ms_new_px
+							value = {
+								value = local_var:mnt_ms_bid_px
+								subtract = local_var:mnt_ms_cur_px
+								multiply = local_var:mnt_ms_px_w
+								add = local_var:mnt_ms_cur_px
+								min = 0.5
+							}
+						}
+						set_variable = { name = mnt_stock_share_price value = local_var:mnt_ms_new_px }
+						set_variable = { name = mnt_stock_last_trade_price value = local_var:mnt_ms_new_px }
+						set_variable = {
+							name = mnt_stock_market_cap
+							value = {
+								value = var:mnt_stock_share_price
+								multiply = { value = var:mnt_stock_total_shares min = 1 }
+								max = 100000000
+							}
+						}
+					}
+					change_local_variable = { name = mnt_ms_tot_book add = local_var:mnt_ms_fill }
+					scope:mnt_ms_bidder = { mnt_stock_refresh_investor_summary = yes }
+					change_local_variable = { name = mnt_ms_rem subtract = local_var:mnt_ms_fill }
+					set_local_variable = { name = mnt_ms_sold_any value = 1 }
+					set_local_variable = { name = mnt_ms_active value = 1 }
+				}
+			}
+			else_if = {
+				limit = { local_var:mnt_ms_has_buyback = 1 }
+				set_local_variable = { name = mnt_ms_co_gold value = gold }
+				set_local_variable = {
+					name = mnt_ms_bb_cap
+					value = {
+						value = local_var:mnt_ms_co_gold
+						subtract = 150
+						divide = local_var:mnt_ms_bb_unit
+						floor = yes
+						min = 0
+					}
+				}
+				set_local_variable = {
+					name = mnt_ms_fill
+					value = {
+						value = local_var:mnt_ms_rem
+						max = local_var:mnt_ms_held
+						max = local_var:mnt_ms_bb_cap
+						min = 0
+					}
+				}
+				if = {
+					limit = { local_var:mnt_ms_fill >= 1 }
+					set_local_variable = { name = mnt_ms_exact_base value = { value = local_var:mnt_ms_fill multiply = local_var:mnt_ms_bb_unit } }
+					if = {
+						limit = { local_var:mnt_ms_co_gold < { value = local_var:mnt_ms_exact_base add = 150 } }
+						set_local_variable = { name = mnt_ms_fill value = { value = local_var:mnt_ms_fill subtract = 1 min = 0 } }
+					}
+				}
+				if = {
+					limit = { local_var:mnt_ms_fill >= 1 }
+					save_temporary_scope_as = mnt_stock_company
+					scope:mnt_ms_seller = { save_temporary_scope_as = mnt_stock_seller }
+					set_local_variable = { name = mnt_stock_trade_qty value = local_var:mnt_ms_fill }
+					set_local_variable = { name = mnt_stock_sell_ok value = 0 }
+					mnt_stock_execute_sell_shares = yes
+					if = {
+						limit = { local_var:mnt_stock_sell_ok = 1 }
+						change_local_variable = { name = mnt_ms_tot_bb add = local_var:mnt_ms_fill }
+						change_local_variable = { name = mnt_ms_held subtract = local_var:mnt_ms_fill }
+						change_local_variable = { name = mnt_ms_rem subtract = local_var:mnt_ms_fill }
+						set_local_variable = { name = mnt_ms_sold_any value = 1 }
+						set_local_variable = { name = mnt_ms_active value = 1 }
+					}
+				}
+			}
+		}
+		# Fallback only when 0 shares filled and seller has no existing Ask (Crown or Estate) and no Crown Bid on this company.
+		if = {
+			limit = {
+				local_var:mnt_ms_sold_any = 0
+				local_var:mnt_ms_rem >= 1
+				local_var:mnt_ms_held >= 1
+				NOT = {
+					AND = {
+						has_variable_map = mnt_stock_ask_qty_map
+						is_key_in_variable_map = { name = mnt_stock_ask_qty_map target = scope:mnt_ms_seller }
+					}
+				}
+				NOT = {
+					AND = {
+						has_variable_map = mnt_stock_bid_qty_map
+						is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = scope:mnt_ms_seller }
+						OR = {
+							NOT = { has_variable_map = mnt_stock_bid_is_burgher_map }
+							NOT = { is_key_in_variable_map = { name = mnt_stock_bid_is_burgher_map target = scope:mnt_ms_seller } }
+							"variable_map(mnt_stock_bid_is_burgher_map|scope:mnt_ms_seller)" = 0
+						}
+					}
+				}
+			}
+			scope:mnt_ms_seller = { save_temporary_scope_as = mnt_stock_order_actor }
+			set_local_variable = { name = mnt_stock_order_qty value = local_var:mnt_ms_rem }
+			set_local_variable = { name = mnt_stock_order_price value = mnt_stock_current_share_price }
+			set_local_variable = { name = mnt_stock_order_is_burgher value = 0 }
+			mnt_stock_set_ask = yes
+			set_local_variable = { name = mnt_ms_fallback value = 1 }
+		}
+		if = {
+			limit = { mnt_stock_market_debug_logging = yes }
+			set_local_variable = { name = mnt_ms_dbg_px value = mnt_stock_current_share_price }
+			set_local_variable = { name = mnt_ms_dbg_flt value = 0 }
+			if = { limit = { has_variable = mnt_stock_public_float } set_local_variable = { name = mnt_ms_dbg_flt value = var:mnt_stock_public_float } }
+			scope:mnt_ms_seller = {
+				debug_log = "MNT-Stock [GetCurrentYear] INSTANT-SELL seller=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] req=[SCOPE.GetLocalVariable('mnt_ms_req').GetValue|0] book=[SCOPE.GetLocalVariable('mnt_ms_tot_book').GetValue|0] bb=[SCOPE.GetLocalVariable('mnt_ms_tot_bb').GetValue|0] fallback=[SCOPE.GetLocalVariable('mnt_ms_fallback').GetValue|0] px=[SCOPE.GetLocalVariable('mnt_ms_dbg_px').GetValue|2] float=[SCOPE.GetLocalVariable('mnt_ms_dbg_flt').GetValue|0]"
+			}
+		}
+		scope:mnt_ms_seller = { mnt_stock_refresh_investor_summary = yes }
+		if = {
+			limit = {
+				OR = {
+					mnt_stock_company_is_viewed = yes
+					mnt_stock_is_human_watched = yes
+				}
+			}
+			mnt_stock_sort_order_book = yes
+		}
+		else = {
+			mnt_stock_refresh_best_bid = yes
+			mnt_stock_sort_asks = yes
 		}
 	}
 }
