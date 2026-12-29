@@ -1150,6 +1150,7 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Foreign companies and banks now need a charter (or an overlord/subject relationship) to construct buildings in another country
   - State banks can now also request charters to build abroad
 - Added cooldowns and limits on charter requests from AI companies and banks to avoid spamming the player
+- Add missing local_burghers_desired_pop modifier to Iron Foundry (tier 3 Tools building)
 
 #### Government
 - Restore Legacy of Osman Government Reform fix that somehow got lost in a git merge
