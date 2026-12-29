@@ -5,9 +5,9 @@
   - Added Rename (with custom-name protection and right-click reset) and Change Mandate buttons on Chartered Monopoly detail headers
   - Added a trade good selector to the Charter Monopoly in Realm diplomatic action
   - Raised the Chartered Monopoly limit from 1 to 3 per market (1 per primary trade good)
-- Construction map-marker and Outliner filters:
-  - Added filters for Crown, Foreign, External Locations, Buildings, RGOs, and individual estates in Map Marker Settings and from a toggle button on the Outliner construction headers
-  - Added inline per-estate construction counts and a breakdown tooltip on the Estates Outliner header
+- Construction map-marker filters and estate breakdown:
+  - Added map-marker filters for Crown, Foreign, External Locations, Buildings, RGOs, and individual estates in Map Marker Settings and from a toggle button on the Outliner construction headers
+  - Added inline Local Wealth (per-estate) and National Pool counters on the Estates Outliner header, a breakdown tooltip, and a gold highlight + location badge on Local Wealth construction rows
 - Bourse AI objective badges:
   - Added a badge in the Bourse detail header showing what each AI company or bank is currently focused on, with clickable hostile takeover targets
 
