@@ -384,10 +384,141 @@ mnt_credit_current_lending_demand = {
     else = { value = 0 }
 }
 
+# Organic safe debt-to-annual-revenue threshold below which no debt-sustainability interest surcharge applies.
+# Starts at 0.75x yearly revenue (keeps the first 1-2 war loans penalty-free) and widens organically
+# with Banking, Stock Exchange / sovereign bonds, accounting/credit advances, and credible institutions.
+mnt_credit_safe_debt_ratio = {
+	value = 0.75
+	if = {
+		limit = { has_embraced_institution = institution:banking }
+		add = 0.25
+	}
+	if = {
+		limit = {
+			OR = {
+				has_advance = stock_exchange_advance
+				modifier:can_sell_bonds = yes
+			}
+		}
+		add = 0.30
+	}
+	if = {
+		limit = {
+			OR = {
+				government_type = government_type:republic
+				parliament_type ?= parliament_type:constitutional_parliament
+			}
+		}
+		add = 0.25
+	}
+	add = {
+		value = modifier:mnt_credit_debt_efficiency
+		min = 0
+		max = 0.25
+	}
+	add = {
+		value = modifier:mnt_credit_saturation_cushion
+		min = 0
+		max = 0.15
+	}
+	min = 0.75
+	max = 2.0
+}
+
+# Progressive debt-to-annual-income interest surcharge (annual decimal, 0 to +0.10 / +10.0pp).
+# Zero inside mnt_credit_safe_debt_ratio; mild +1.2pp per 1x annual revenue for the next 2.0x;
+# steepens to +2.4pp per 1x annual revenue under heavy leverage; softened up to -25% by accounting
+# reforms and Banking institutions.
+mnt_credit_debt_sustainability_surcharge = {
+	value = 0
+	if = {
+		limit = { total_debt > 0 }
+		save_temporary_value_as = {
+			name = mnt_debt_ratio
+			value = {
+				value = total_debt
+				divide = {
+					value = monthly_income_total
+					multiply = 12
+					min = {
+						value = country_tax_base
+						multiply = 6
+						min = 12
+					}
+				}
+			}
+		}
+		# Hard floor of mnt_credit_safe_debt_ratio is 0.75: skip safe-ratio checks when lightly indebted.
+		if = {
+			limit = { scope:mnt_debt_ratio > 0.75 }
+			save_temporary_value_as = {
+				name = mnt_debt_excess
+				value = {
+					value = scope:mnt_debt_ratio
+					subtract = mnt_credit_safe_debt_ratio
+					min = 0
+				}
+			}
+			if = {
+				limit = { scope:mnt_debt_excess > 0 }
+				if = {
+					limit = { scope:mnt_debt_excess <= 2.0 }
+					value = scope:mnt_debt_excess
+					multiply = 0.012
+				}
+				else = {
+					value = scope:mnt_debt_excess
+					subtract = 2.0
+					multiply = 0.024
+					add = 0.024
+				}
+				# Accounting & institutional slope softening (never eliminates severe-debt crisis risk)
+				multiply = {
+					value = 1.0
+					subtract = {
+						value = modifier:mnt_credit_debt_efficiency
+						min = 0
+						max = 0.20
+					}
+					if = {
+						limit = { has_embraced_institution = institution:banking }
+						subtract = 0.05
+					}
+					min = 0.75
+					max = 1.0
+				}
+				min = 0
+				max = 0.10
+			}
+		}
+	}
+}
+
+# Smooth, strictly monotonic market Credit depth factor in [0, 1): supply / (supply + 6).
+# Prevents tiny frontier markets (e.g. 0.2-0.5 Credit supply -> 3%-8% depth) from receiving deep-hub
+# surplus discounts while letting capital-deep hubs (15-30+ supply -> 71%-83%+ depth) organically
+# unlock the full surplus discount with zero age caps or step cliffs.
+mnt_credit_market_depth_factor = {
+	value = mnt_credit_tooltip_market_supply
+	min = 0
+	save_temporary_value_as = mnt_depth_sup
+	divide = {
+		value = scope:mnt_depth_sup
+		add = 6
+	}
+	min = 0
+	max = 1
+}
+
+mnt_credit_market_depth_pct = {
+	value = mnt_credit_market_depth_factor
+	multiply = 100
+}
+
 # Market contribution to annual interest. Above quote 1, a 9% baseline
-# approaches 49%; quote 2 gives 11.5%. Surplus discounts approach -5pp base, plus up to -2.5pp
-# low-loan-saturation creditworthy discount (clamped at -6.5pp -> 2.5% baseline on deep, uncrowded hubs,
-# keeping estate rates cleanly above the 2.0% bank war-loan floor).
+# approaches 49%; quote 2 gives 11.5%. At or below quote 1, both the surplus discount (up to -5pp)
+# and the low-loan-saturation creditworthy discount (up to -2.5pp) scale smoothly by
+# mnt_credit_market_depth_factor = supply / (supply + 6), clamped at -6.5pp on deep hubs.
 # Works strictly on effective supply (native + staked) with no 0-debt cliff so pausing cannot spam it.
 mnt_credit_market_interest_adjustment = {
 	value = mnt_credit_lending_quote
@@ -399,22 +530,37 @@ mnt_credit_market_interest_adjustment = {
 		max = 0.40
 	}
 	else = {
-		subtract = 1
-		multiply = 0.09
-		min = -0.05
-		# Low-loan-saturation creditworthy discount: applies only when commercial Credit is not in deficit (quote <= 1).
+		save_temporary_value_as = { name = mnt_mkt_supply value = mnt_credit_tooltip_market_supply }
 		if = {
-			limit = {
-				exists = capital
-				exists = capital.market
-				exists = capital.market.location
-				is_during_bankruptcy = no
-				NOT = { has_country_modifier = recently_defaulted }
-				NOT = { has_country_modifier = mnt_bank_credit_blacklist }
+			limit = { scope:mnt_mkt_supply <= 0 }
+			value = 0
+		}
+		else = {
+			save_temporary_value_as = {
+				name = mnt_mkt_depth
+				value = {
+					value = scope:mnt_mkt_supply
+					divide = { value = scope:mnt_mkt_supply add = 6 }
+					min = 0
+					max = 1
+				}
 			}
-			save_temporary_value_as = { name = mnt_mkt_supply value = mnt_credit_tooltip_market_supply }
+			subtract = 1
+			multiply = 0.09
+			min = -0.05
+			multiply = scope:mnt_mkt_depth
+			# Low-loan-saturation creditworthy discount: applies only when commercial Credit is not in deficit (quote <= 1),
+			# scaled smoothly by real market Credit depth so shallow frontier markets do not receive hub rates.
 			if = {
-				limit = { scope:mnt_mkt_supply >= 0.25 }
+				limit = {
+					scope:mnt_mkt_supply >= 0.25
+					exists = capital
+					exists = capital.market
+					exists = capital.market.location
+					is_during_bankruptcy = no
+					NOT = { has_country_modifier = recently_defaulted }
+					NOT = { has_country_modifier = mnt_bank_credit_blacklist }
+				}
 				save_temporary_value_as = {
 					name = mnt_sat_cap
 					value = {
@@ -449,6 +595,7 @@ mnt_credit_market_interest_adjustment = {
 						min = 0
 						max = 1
 						multiply = 0.025
+						multiply = scope:mnt_mkt_depth
 					}
 				}
 			}
@@ -562,6 +709,11 @@ mnt_credit_bt_adj_pct = {
 mnt_credit_mkt_adj_pct = {
     value = 0
     if = {
+        limit = { has_variable = mnt_credit_rate_adj }
+        value = var:mnt_credit_rate_adj
+        multiply = 100
+    }
+    else_if = {
         limit = { exists = capital capital = { exists = market } }
         value = mnt_credit_market_interest_adjustment
         multiply = 100
@@ -571,4 +723,39 @@ mnt_credit_mkt_adj_pct = {
 mnt_credit_charter_output_pct = {
     value = mnt_chartered_banking_houses_scale
     multiply = 100
+}
+
+# Estate borrowing friction markup (annual decimal, 0.00 to +0.04 / +4.0pp) scaling from societal values:
+# - Traditional Economy vs Capital Economy (-100 Capital -> 0.0pp, +100 Traditional -> +2.5pp)
+# - Serfdom vs Free Subjects (+100 Free Subjects -> 0.0pp, -100 Serfdom -> +1.5pp)
+# Applied to domestic estate borrowing (bank_interest) so feudal/traditional realms face higher
+# domestic estate intermediation costs and have a real incentive to borrow from liquid private banks,
+# while Capital Economy / Free Subjects realms enjoy frictionless domestic estate credit.
+mnt_credit_estate_societal_markup = {
+    value = 0
+    if = {
+        limit = {
+            is_real_country = yes
+            NOT = { country_type = building }
+            NOT = { has_reform = government_reform:banking_country }
+        }
+        add = {
+            value = societal_value:capital_economy_vs_traditional_economy
+            add = 100
+            divide = 200
+            multiply = 0.025
+            min = 0
+            max = 0.025
+        }
+        add = {
+            value = 100
+            subtract = societal_value:serfdom_vs_free_subjects
+            divide = 200
+            multiply = 0.015
+            min = 0
+            max = 0.015
+        }
+    }
+    min = 0
+    max = 0.04
 }
