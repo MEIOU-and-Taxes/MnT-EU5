@@ -1181,3 +1181,6 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 
 ### Quality of Life
 - Added two separate loan buttons in the UI (one to borrow directly from the estates and one from a bank), so you can choose right away where to take a loan
+
+#### Locations
+- Buffed Grand Canal proximity efficiency bonus to +80% to provide an early boost to Chinese proximity.
