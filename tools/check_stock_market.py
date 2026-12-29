@@ -32,10 +32,16 @@ CHECKED_FILES = [
     "in_game/common/scripted_effects/MnT_company_ai.txt",
     "in_game/common/generic_actions/MnT_stock_ai_investing.txt",
     "in_game/common/scripted_guis/MnT_stock_market_guis.txt",
+    "in_game/common/script_values/MnT_charter_monopoly_values.txt",
+    "in_game/common/scripted_triggers/MnT_charter_monopoly_triggers.txt",
+    "in_game/common/scripted_effects/MnT_charter_monopoly_effects.txt",
+    "in_game/common/scripted_guis/MnT_charter_monopoly_guis.txt",
     "in_game/gui/shared/MnT_stock_market_tab.gui",
+    "in_game/gui/shared/MnT_charter_monopoly_panel.gui",
     "in_game/events/MnT_never_trigger_me.txt",
     "in_game/events/MnT_stock_market_events.txt",
     "main_menu/localization/english/MnT_stock_market_l_english.yml",
+    "main_menu/localization/english/MnT_charter_monopoly_l_english.yml",
     "Documentation/Change log.md",
     "tools/check_stock_market.py",
 ]
@@ -66,6 +72,7 @@ TOTAL_SHARES_ALLOWLIST = {
     "mnt_company_absorb_target",
     "mnt_stock_create_company",
     "mnt_stock_reset_company",
+    "mnt_charter_burgher_monopoly_at_location",
 }
 
 # SGUIs whose saved_scopes entry is genuinely optional (they fall back to `this` when omitted).
@@ -205,32 +212,44 @@ def main() -> int:
                     errors.append(f"{rel}:{idx}: floor=yes with quoted call on same line")
 
     # 4 & 6 & 8: Scripted GUI saved_scopes, mnt_suppress_debug_log, GUI references
-    gui_path = ROOT / "in_game/gui/shared/MnT_stock_market_tab.gui"
-    guis_path = ROOT / "in_game/common/scripted_guis/MnT_stock_market_guis.txt"
-    gui_text = gui_path.read_text(encoding="utf-8")
-    guis_text = guis_path.read_bytes().decode("utf-8-sig")
+    gui_files = [
+        ("tab.gui", ROOT / "in_game/gui/shared/MnT_stock_market_tab.gui"),
+        ("charter.gui", ROOT / "in_game/gui/shared/MnT_charter_monopoly_panel.gui"),
+    ]
+    sgui_files = [
+        ("guis.txt", ROOT / "in_game/common/scripted_guis/MnT_stock_market_guis.txt"),
+        ("charter_guis.txt", ROOT / "in_game/common/scripted_guis/MnT_charter_monopoly_guis.txt"),
+    ]
+    gui_text = gui_files[0][1].read_text(encoding="utf-8")
+    guis_text = sgui_files[0][1].read_bytes().decode("utf-8-sig")
 
-    sgui_blocks = iter_top_level_blocks(guis_text)
+    sgui_blocks_by_file = [
+        (label, iter_top_level_blocks(p.read_bytes().decode("utf-8-sig")))
+        for label, p in sgui_files
+    ]
     sgui_scopes: dict[str, set[str]] = {}
     sgui_defs = set()
-    for name, _ln, body in sgui_blocks:
-        sgui_defs.add(name)
-        sm = re.search(r"\bsaved_scopes\s*=\s*\{([^}]*)\}", body)
-        sgui_scopes[name] = set(re.findall(r"[A-Za-z0-9_]+", sm.group(1))) if sm else set()
+    for _label, blocks in sgui_blocks_by_file:
+        for name, _ln, body in blocks:
+            sgui_defs.add(name)
+            sm = re.search(r"\bsaved_scopes\s*=\s*\{([^}]*)\}", body)
+            sgui_scopes[name] = set(re.findall(r"[A-Za-z0-9_]+", sm.group(1))) if sm else set()
 
-    for m in re.finditer(r"GetScriptedGui\('([^']+)'\)\.([A-Za-z]+)\(", gui_text):
-        name, method = m.group(1), m.group(2)
-        ln = gui_text[: m.start()].count("\n") + 1
-        if name not in sgui_defs:
-            errors.append(f"tab.gui:{ln}: unknown ScriptedGui '{name}'")
-            continue
-        args = extract_balanced_call_args(gui_text, m.end())
-        supplied = set(re.findall(r"AddScope\('([^']+)'", args))
-        missing = sgui_scopes[name] - supplied - OPTIONAL_SGUI_SCOPES.get(name, set())
-        if missing:
-            errors.append(
-                f"tab.gui:{ln}: GetScriptedGui('{name}').{method} missing saved_scopes {sorted(missing)}"
-            )
+    for glabel, gpath in gui_files:
+        gtext = gpath.read_text(encoding="utf-8")
+        for m in re.finditer(r"GetScriptedGui\('([^']+)'\)\.([A-Za-z]+)\(", gtext):
+            name, method = m.group(1), m.group(2)
+            ln = gtext[: m.start()].count("\n") + 1
+            if name not in sgui_defs:
+                errors.append(f"{glabel}:{ln}: unknown ScriptedGui '{name}'")
+                continue
+            args = extract_balanced_call_args(gtext, m.end())
+            supplied = set(re.findall(r"AddScope\('([^']+)'", args))
+            missing = sgui_scopes[name] - supplied - OPTIONAL_SGUI_SCOPES.get(name, set())
+            if missing:
+                errors.append(
+                    f"{glabel}:{ln}: GetScriptedGui('{name}').{method} missing saved_scopes {sorted(missing)}"
+                )
 
     all_effects: set[str] = set()
     for ep in (ROOT / "in_game/common/scripted_effects").rglob("*.txt"):
@@ -238,16 +257,17 @@ def main() -> int:
         for ename, _ln, _body in iter_top_level_blocks(ep_text):
             all_effects.add(ename)
 
-    for name, ln, body in sgui_blocks:
-        em = re.search(r"\beffect\s*=\s*\{", body)
-        if not em:
-            continue
-        eff_body = body[em.start() :]
-        calls = set(re.findall(r"\b(mnt_[a-z0-9_]+)\s*=\s*yes\b", eff_body)) & all_effects
-        if calls and "mnt_suppress_debug_log" not in eff_body:
-            errors.append(
-                f"guis.txt:{ln}: '{name}' calls scripted effects {sorted(calls)} without mnt_suppress_debug_log"
-            )
+    for slabel, blocks in sgui_blocks_by_file:
+        for name, ln, body in blocks:
+            em = re.search(r"\beffect\s*=\s*\{", body)
+            if not em:
+                continue
+            eff_body = body[em.start() :]
+            calls = set(re.findall(r"\b(mnt_[a-z0-9_]+)\s*=\s*yes\b", eff_body)) & all_effects
+            if calls and "mnt_suppress_debug_log" not in eff_body:
+                errors.append(
+                    f"{slabel}:{ln}: '{name}' calls scripted effects {sorted(calls)} without mnt_suppress_debug_log"
+                )
 
     sv_defs: set[str] = set()
     for sp in (ROOT / "in_game/common/script_values").rglob("*.txt"):
