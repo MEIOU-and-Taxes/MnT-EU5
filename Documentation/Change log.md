@@ -1184,3 +1184,10 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 #### Locations
 - Migration attraction malus from overpopulation, approaching pop capacity and population above capacity increased
 - Buffed Grand Canal proximity efficiency bonus to +80% to provide an early boost to Chinese proximity.
+
+#### Warfare
+- Nerf assaulting, still way stronger than in Vanilla but tone it down a bit:
+  - ASSAULT_ATTACKER_MORALE_LOSS 2 -> 2.5
+  - ASSAULT_DEFENDER_LOSS 0.25 -> 0.2
+  - ASSAULT_DEFENDER_MORALE_LOSS 0.5 -> 0.4
+  - ASSAULT_DICE_MODIFIER 3 -> 4
