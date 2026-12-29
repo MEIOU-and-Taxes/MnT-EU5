@@ -1142,6 +1142,10 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 
 ### Fixes
 
+#### Advances
+- Make Improved Storehouses Age 4 mil focus Advance give global_food_capacity_modifier  instead of obsolete "Local Access to Raw Materials"
+  - Also make some basic edits to its description so that it refers to the new modifier
+
 #### Economy
 - Foreign companies and banks now need a charter (or an overlord/subject relationship) to construct buildings in another country
   - State banks can now also request charters to build abroad
