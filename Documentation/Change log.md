@@ -12,6 +12,8 @@
   - Middle Kingdom tribute gifts now only pay direct members/tributaries (excluding sub-tusi/subjects of subjects) at 25% of monthly income, and require at least 3 tributaries for the positive Celestial Authority bonus
   - Added 5 historical starting Yuan branch secretariat governors (Kaifeng, Jingzhao, Chengdu, Jiangxia, Nanchang) and opened Zhixian magistrates to 40+ location Chinese states with small monthly control and courier speed bonuses
   - Exempted Yuan in Age 1 and active Red Turban Rebellions contenders from generic Decline of Empire, added Mongolian language to the Warring State reform, lowered China restoration (`CHI_f`) to 60% of China Proper (for Chinese, Jurchen, and Mongolian cultures), and exiled rump Yuan on RTR timeout so the Mandate can be restored
+#### Bugfixes
+- Fixed a bug where foreign buildings could drain the local population into banks and companies; corporate BBNs now use regional zero-pop corporate cultures
 
 
 ### Initial test-release v0.1
