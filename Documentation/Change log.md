@@ -1163,6 +1163,7 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Nerf Settlement building:
   - Migration attraction back to Vanilla level (+1)
   - Pop growth halved (1% to 0.5%)
+- Buff Montly Enslavement of (Rural) Slave Market and Slave Center
 
 #### Economy
 - Buffed Sand RGOs and reduced the Sand input needed by Glass workshops
