@@ -1171,5 +1171,16 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Fixed a vanilla bug preventing the Red Turban Rebellions from releasing historic tags if an earlier tag in the release order has invalid release conditions.
 - Changed the situation action "Declare War of Regional Supremacy" to only target neighboring tags, preventing rebels from stagnating. The CB can still be fabricated on any valid tag using spies. 
 
+#### Credit & Banking
+- Market interest discounts now depend on how much Credit is actually in the market, making it harder to get low interest rates in small markets
+- Bank loan rates now depend on the bank's own costs, presence, charters, distance, and borrower risk
+- The debt interest penalty now scales up with how much debt you have
+- State banks now require owning a large share of a bank to convert one diplomatically, or can be formed by decision once you meet the conditions
+- AI banks can now stake up to 99% of their capital on a continuous scale, fixing the issue where they lacked fine control over how much liquidity to keep on hand
+  - Also added cooldowns to stop AI banks from spamming loan offers to the player
+
+### Quality of Life
+- Added two separate loan buttons in the UI (one to borrow directly from the estates and one from a bank), so you can choose right away where to take a loan
+
 #### Locations
 - Buffed Grand Canal proximity efficiency bonus to +80% to provide an early boost to Chinese proximity.
