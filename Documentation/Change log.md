@@ -1,24 +1,5 @@
 ﻿# Release
-#### Features
-- Chartered Monopoly GUI and historical Burgher monopolies:
-  - Added a Charter Monopoly panel in Bourse -> My Companies to pick a subject or friendly foreign host market (with acceptance scores) and choose primary and optional secondary trade goods
-  - Added Rename (with custom-name protection and right-click reset) and Change Mandate buttons on Chartered Monopoly detail headers
-  - Added a trade good selector to the Charter Monopoly in Realm diplomatic action
-  - Raised the Chartered Monopoly limit from 1 to 3 per market (1 per primary trade good)
-  - Added 7 historical pre-Bourse Burgher estate privileges (with custom native-art composite icons) and Economy Decisions (Company of the Staple, Maona of Chios, Venetian Salt Syndicate, Tolfa Alum Farm, Fugger-Thurzo Copper Syndicate, Consulado de Burgos, and Stroganov Salt & Fur Company) that let Burghers charter 100% Burgher-owned, unlisted monopolies before Joint-Stock without Sandbox mode
-  - When incorporated, historical Burgher monopolies take over ownership of matching domestic production/RGO buildings across the country, stay restricted to their overlord, colonies, and subjects while private, and transition into normal public Chartered Monopolies once taken public on the Bourse in the Joint-Stock era
-- Construction map-marker filters and estate breakdown:
-  - Added map-marker filters for Crown, Foreign, External Locations, Buildings & RGOs, and individual estates in Map Marker Settings and from a toggle button on the Outliner construction headers
-  - Added inline Local Wealth (per-estate) and National Pool counters on the Estates Outliner header, a breakdown tooltip, and a gold highlight + location badge on Local Wealth construction rows
-- Bourse AI objective badges:
-  - Added a badge in the Bourse detail header showing what each AI company or bank is currently focused on, with clickable hostile takeover targets
-
-#### Bugfixes
-- Fixed Chartered Monopolies not inheriting their overlord's or host's Plantation Buildings advance for colonial/foreign plantation buildings
-- Fixed missing title and description localization on the Charter a State Bank and minor Bourse alert toggle decisions
-
 #### Balancing
-- Capped AI hostile takeover targets at 1.5x the acquirer's market cap, and made AI drop bids if the target grows past 2.5x while below 40% stake
 - Remove location building limit
 - Changes to industry-specialization urban rights
   - Urban Rights for industry specialization now completely uncap their associated industry levels rather than giving inherent production bonuses/maluses
@@ -1243,3 +1224,5 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 ### Quality of Life
 - Added two separate loan buttons in the UI (one to borrow directly from the estates and one from a bank), so you can choose right away where to take a loan
 - Replaced the basic buy/sell buttons with a UI to set custom bid and ask prices and quantities
+- New Bourse UI for creating companies and chartered monopolies, with a renaming option to make the process more personalized
+- Split Estates construction header into local wealth vs national pool with a tooltip
