@@ -8,7 +8,7 @@
   - Added 7 historical pre-Bourse Burgher estate privileges (with custom native-art composite icons) and Economy Decisions (Company of the Staple, Maona of Chios, Venetian Salt Syndicate, Tolfa Alum Farm, Fugger-Thurzo Copper Syndicate, Consulado de Burgos, and Stroganov Salt & Fur Company) that let Burghers charter 100% Burgher-owned, unlisted monopolies before Joint-Stock without Sandbox mode
   - When incorporated, historical Burgher monopolies take over ownership of matching domestic production/RGO buildings across the country, stay restricted to their overlord, colonies, and subjects while private, and transition into normal public Chartered Monopolies once taken public on the Bourse in the Joint-Stock era
 - Construction map-marker filters and estate breakdown:
-  - Added map-marker filters for Crown, Foreign, External Locations, Buildings, RGOs, and individual estates in Map Marker Settings and from a toggle button on the Outliner construction headers
+  - Added map-marker filters for Crown, Foreign, External Locations, Buildings & RGOs, and individual estates in Map Marker Settings and from a toggle button on the Outliner construction headers
   - Added inline Local Wealth (per-estate) and National Pool counters on the Estates Outliner header, a breakdown tooltip, and a gold highlight + location badge on Local Wealth construction rows
 - Bourse AI objective badges:
   - Added a badge in the Bourse detail header showing what each AI company or bank is currently focused on, with clickable hostile takeover targets
