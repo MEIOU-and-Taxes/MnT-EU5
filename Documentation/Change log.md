@@ -1180,6 +1180,7 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
   - Decreased Peasant Enfranchisement
   - Buff to levy recovery
   - Levy maintenance cheaper
+- Make Centralization/Decentralization Societal Values affect Cossacks similarly to how it affects Tribes
 
 #### Situations
 - Fixed a vanilla bug preventing the Red Turban Rebellions from releasing historic tags if an earlier tag in the release order has invalid release conditions.
