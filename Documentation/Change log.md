@@ -1142,10 +1142,15 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 
 ### Fixes
 
+#### Advances
+- Make Improved Storehouses Age 4 mil focus Advance give global_food_capacity_modifier  instead of obsolete "Local Access to Raw Materials"
+  - Also make some basic edits to its description so that it refers to the new modifier
+
 #### Economy
 - Foreign companies and banks now need a charter (or an overlord/subject relationship) to construct buildings in another country
   - State banks can now also request charters to build abroad
 - Added cooldowns and limits on charter requests from AI companies and banks to avoid spamming the player
+- Add missing local_burghers_desired_pop modifier to Iron Foundry (tier 3 Tools building)
 
 #### Government
 - Restore Legacy of Osman Government Reform fix that somehow got lost in a git merge
@@ -1162,6 +1167,12 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 
 ### Balance
 
+#### Buildings
+- Nerf Settlement building:
+  - Migration attraction back to Vanilla level (+1)
+  - Pop growth halved (1% to 0.5%)
+- Buff Montly Enslavement of (Rural) Slave Market and Slave Center
+
 #### Economy
 - Buffed Sand RGOs and reduced the Sand input needed by Glass workshops
 - Changed Fiscal Hawk (and the burgher privileges that lowered interest) so they no longer reduce interest rates directly, and instead increase Credit production and loan capacity
@@ -1169,6 +1180,11 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 #### Government
 - Restore global_monthly_control modifier in Legacy of Osman Gov Reform as Vanilla made the values now sensible
 - Nerf global_monthly_control and global_integration_speed_modifier modifiers in Leader of the Turks Reform to mirror Legacy of Osman (was stupidly OP)
+- Make Feudal Administartion Law give some actual and seemingly fitting Modifiers:
+  - Decreased Peasant Enfranchisement
+  - Buff to levy recovery
+  - Levy maintenance cheaper
+- Make Centralization/Decentralization Societal Values affect Cossacks similarly to how it affects Tribes
 
 #### Situations
 - Fixed a vanilla bug preventing the Red Turban Rebellions from releasing historic tags if an earlier tag in the release order has invalid release conditions.
@@ -1180,6 +1196,11 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Increased mobilized levy upkeep costs
 - Rebalanced fort costs: cheaper in the early ages and more costly in the later ages, to match higher late-game incomes
 - Removed supply and auxiliary unit types from mercenary pools so the AI stops hiring auxiliary-only mercenary stacks
+- Nerf assaulting, still way stronger than in Vanilla but tone it down a bit:
+  - ASSAULT_ATTACKER_MORALE_LOSS 2 -> 2.5
+  - ASSAULT_DEFENDER_LOSS 0.25 -> 0.2
+  - ASSAULT_DEFENDER_MORALE_LOSS 0.5 -> 0.4
+  - ASSAULT_DICE_MODIFIER 3 -> 4
 
 #### Stock Market
 - Share prices now drift toward Estimated Fair Value over time and move when actual trades happen at different prices
@@ -1193,6 +1214,7 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
   - Also added cooldowns to stop AI banks from spamming loan offers to the player
 
 #### Locations
+- Migration attraction malus from overpopulation, approaching pop capacity and population above capacity increased
 - Buffed Grand Canal proximity efficiency bonus to +80% to provide an early boost to Chinese proximity.
 
 ### Quality of Life
