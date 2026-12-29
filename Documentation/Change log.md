@@ -1167,6 +1167,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Kephalai BYZ bureaucracy: Replace useless +1 num_local_governors modifier with road_cost_on_distance_from_capital
   - M&T has no governor cap so this did nothing
   - Now scales at max maintenance up to -2 proximity cost for each road travelled between Locations
+- Replaced the remaining unused `+1 Number of Local Governors` modifiers with Proximity Efficiency:
+  - Kingdom rank (`+2.5%`), Empire rank (`+5%`), Breaker of Iberia (`+5%`), and Hegemon of Europe (`+10%`)
 
 #### Stock Market
 - Quick Buy and Quick Sell now fill right away instead of leaving resting orders behind
@@ -1178,6 +1180,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
   - Migration attraction back to Vanilla level (+1)
   - Pop growth halved (1% to 0.5%)
 - Buff Montly Enslavement of (Rural) Slave Market and Slave Center
+- Removed vanilla's percentage Supported Building Levels age bonuses (+25%/+50%/+100% in Ages 4–6), which caused buildings that are not meant to use urban slots (Provisions Markets, RGOs, rural buildings) to grant extra free building slots
+  - Compensated by raising the Urban Amenities max level in Ages 4–6 (+3 / +8 / +15) and increasing its population scaling (+1 max level per 200k pop, up from 500k)
 
 #### Economy
 - Buffed Sand RGOs and reduced the Sand input needed by Glass workshops
