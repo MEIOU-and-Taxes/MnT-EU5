@@ -1166,6 +1166,8 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 
 #### Stock Market
 - Quick Buy and Quick Sell now fill right away instead of leaving resting orders behind
+- Fixed Chartered Monopolies not inheriting the Plantation Buildings advance from their overlord or host
+- Fixed missing localization on the Charter a State Bank and Bourse alert toggle decisions
 
 ### Balance
 
@@ -1208,6 +1210,9 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 
 #### Stock Market
 - Share prices now drift toward Estimated Fair Value over time and move when actual trades happen at different prices
+- Raised the Chartered Monopoly cap from 1 to 3 per market (max 1 per primary good)
+- Capped AI hostile takeovers at 1.5x the buyer's market cap, and made AI drop bids if the target grows past 2.5x while under 40% ownership
+- Added 7 historical Burgher monopolies with economy decisions
 
 #### Credit & Banking
 - Market interest discounts now depend on how much Credit is actually in the market, making it harder to get low interest rates in small markets
@@ -1225,4 +1230,7 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Added two separate loan buttons in the UI (one to borrow directly from the estates and one from a bank), so you can choose right away where to take a loan
 - Replaced the basic buy/sell buttons with a UI to set custom bid and ask prices and quantities
 - New Bourse UI for creating companies and chartered monopolies, with a renaming option to make the process more personalized
+- Trade good selector on the Charter Monopoly diplo action and Change Mandate button on monopoly headers
 - Split Estates construction header into local wealth vs national pool with a tooltip
+- Added construction map-marker filters (Crown, Foreign, External locations, Buildings & RGOs, and per estate) in Map Marker Settings and the Outliner header
+- Added an indicator in the Bourse showing what each AI company or bank is currently focused on
