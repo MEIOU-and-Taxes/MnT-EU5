@@ -4,6 +4,25 @@
 # 1. Step 2: Transfer Portfolio, Charters, Notifications & Foreign Buildings
 # ==============================================================================
 
+# Scope: any
+# In/Out: clears local human-notification list and cash/shares payload maps
+mnt_merge_clear_human_notify_state = {
+	clear_local_variable_list = mnt_merge_human_notified
+	if = { limit = { has_local_variable_map = mnt_merge_h_cash } clear_local_variable_map = mnt_merge_h_cash }
+	if = { limit = { has_local_variable_map = mnt_merge_h_sh } clear_local_variable_map = mnt_merge_h_sh }
+}
+
+# Scope: country (human recipient; expects scope:mnt_merge_target, scope:mnt_merge_acquirer)
+# In/Out: sets event payload scopes and fires mnt_stock_ev.7
+mnt_merge_fire_ev7 = {
+	scope:mnt_merge_target = { save_scope_as = mnt_ev_co }
+	scope:mnt_merge_acquirer = { save_scope_as = mnt_ev_acquirer }
+	save_scope_value_as = { name = mnt_ev_ma_role value = $ROLE$ }
+	save_scope_value_as = { name = mnt_ev_ma_cash value = $CASH$ }
+	save_scope_value_as = { name = mnt_ev_ma_shares value = $SHARES$ }
+	trigger_event_non_silently = { id = mnt_stock_ev.7 }
+}
+
 # Scope: country (charter host; expects scope:mnt_merge_target, scope:mnt_merge_acquirer, scope:mnt_merge_payer)
 # In/Out: grants inherited commercial charter to acquirer and alerts human host if not already notified
 mnt_merge_inherit_one_charter = {
@@ -18,17 +37,9 @@ mnt_merge_inherit_one_charter = {
 			is_ai = no
 			NOT = { this = scope:mnt_merge_payer }
 			NOT = { has_variable = mnt_stock_mute_minor_alerts }
-			NAND = {
-				has_local_variable_list = mnt_merge_human_notified
-				is_target_in_local_variable_list = { name = mnt_merge_human_notified target = this }
-			}
+			NOT = { is_target_in_local_variable_list = { name = mnt_merge_human_notified target = this } }
 		}
-		scope:mnt_merge_target = { save_scope_as = mnt_ev_co }
-		scope:mnt_merge_acquirer = { save_scope_as = mnt_ev_acquirer }
-		save_scope_value_as = { name = mnt_ev_ma_role value = 3 }
-		save_scope_value_as = { name = mnt_ev_ma_cash value = 0 }
-		save_scope_value_as = { name = mnt_ev_ma_shares value = 0 }
-		trigger_event_non_silently = { id = mnt_stock_ev.7 }
+		mnt_merge_fire_ev7 = { ROLE = 3 CASH = 0 SHARES = 0 }
 	}
 }
 
@@ -51,18 +62,13 @@ mnt_merge_notify_one_human_sh = {
 		}
 		set_local_variable = { name = mnt_ma_h_s value = "local_variable_map(mnt_merge_h_sh|this)" }
 	}
-	scope:mnt_merge_target = { save_scope_as = mnt_ev_co }
-	scope:mnt_merge_acquirer = { save_scope_as = mnt_ev_acquirer }
-	save_scope_value_as = { name = mnt_ev_ma_cash value = local_var:mnt_ma_h_c }
-	save_scope_value_as = { name = mnt_ev_ma_shares value = local_var:mnt_ma_h_s }
 	if = {
 		limit = { local_var:mnt_ma_h_s > 0 }
-		save_scope_value_as = { name = mnt_ev_ma_role value = 2 }
+		mnt_merge_fire_ev7 = { ROLE = 2 CASH = local_var:mnt_ma_h_c SHARES = local_var:mnt_ma_h_s }
 	}
 	else = {
-		save_scope_value_as = { name = mnt_ev_ma_role value = 1 }
+		mnt_merge_fire_ev7 = { ROLE = 1 CASH = local_var:mnt_ma_h_c SHARES = local_var:mnt_ma_h_s }
 	}
-	trigger_event_non_silently = { id = mnt_stock_ev.7 }
 }
 
 # Scope: country (target; expects scope:mnt_merge_target, scope:mnt_merge_acquirer, scope:mnt_merge_payer)
@@ -80,16 +86,8 @@ mnt_merge_notify_humans_and_prune_orders = {
 			}
 			mnt_merge_notify_one_human_sh = yes
 		}
-		clear_local_variable_list = mnt_merge_human_notified
 	}
-	if = {
-		limit = { has_local_variable_map = mnt_merge_h_cash }
-		clear_local_variable_map = mnt_merge_h_cash
-	}
-	if = {
-		limit = { has_local_variable_map = mnt_merge_h_sh }
-		clear_local_variable_map = mnt_merge_h_sh
-	}
+	mnt_merge_clear_human_notify_state = yes
 	if = {
 		limit = { has_global_variable_list = mnt_stock_human_countries }
 		every_in_global_list = {
@@ -208,7 +206,14 @@ mnt_merge_transfer_one_building = {
 	}
 	# Evaluate metadata and transfer BEFORE stripping level to 0 (avoids invalidated building scope).
 	if = {
-		limit = { mnt_merge_bldg_transferable = yes }
+		limit = {
+			local_var:mnt_merge_host_ok = 1
+			NOT = { building_type = building_type:mnt_company_factory_remittance }
+			NAND = {
+				building_type = building_type:mnt_company_headquarters
+				local_var:mnt_merge_acq_has_hq = 1
+			}
+		}
 		mnt_merge_apply_bldg_transfer = yes
 	}
 	change_building_level = { value = local_var:mnt_merge_bldg_lvl multiply = -1 }
@@ -220,7 +225,14 @@ mnt_merge_transfer_loc_buildings = {
 	save_temporary_scope_as = mnt_merge_loc
 	set_local_variable = { name = mnt_merge_host_ok value = 1 }
 	if = {
-		limit = { mnt_merge_host_blocks_acquirer = yes }
+		limit = { owner = { mnt_host_blocks_company = { CO = scope:mnt_merge_acquirer } } }
+		set_local_variable = { name = mnt_merge_host_ok value = 0 }
+	}
+	else_if = {
+		limit = {
+			scope:mnt_merge_acquirer = { mnt_co_is_closed_burgher_monopoly = yes }
+			owner = { mnt_host_outside_company_realm = { CO = scope:mnt_merge_acquirer } }
+		}
 		set_local_variable = { name = mnt_merge_host_ok value = 0 }
 	}
 	clear_local_variable_list = mnt_merge_bldgs
@@ -256,41 +268,6 @@ mnt_merge_scale_remit_var = {
 			divide = local_var:mnt_merge_fprod_tot
 			min = 0
 		}
-	}
-}
-
-# Scope: any
-# In/Out: scales target's snapshotted remittance and live-cost vars by moved / total factory levels
-mnt_merge_scale_remittance_transfers = {
-	set_local_variable = { name = mnt_merge_gross_xfer value = 0 }
-	set_local_variable = { name = mnt_merge_charter_xfer value = 0 }
-	set_local_variable = { name = mnt_merge_dist_xfer value = 0 }
-	set_local_variable = { name = mnt_merge_war_xfer value = 0 }
-	set_local_variable = { name = mnt_merge_mat_xfer value = 0 }
-	set_local_variable = { name = mnt_merge_wage_xfer value = 0 }
-	if = {
-		limit = {
-			local_var:mnt_merge_fprod_tot > 0
-			local_var:mnt_merge_fprod_mov > 0
-		}
-		if = {
-			limit = { local_var:mnt_merge_tgt_repat > 0 }
-			change_local_variable = {
-				name = mnt_fprod_repat_mo
-				add = {
-					value = local_var:mnt_merge_tgt_repat
-					multiply = local_var:mnt_merge_fprod_mov
-					divide = local_var:mnt_merge_fprod_tot
-					min = 0
-				}
-			}
-		}
-		mnt_merge_scale_remit_var = { SRC = mnt_merge_tgt_gross OUT = mnt_merge_gross_xfer }
-		mnt_merge_scale_remit_var = { SRC = mnt_merge_tgt_charter OUT = mnt_merge_charter_xfer }
-		mnt_merge_scale_remit_var = { SRC = mnt_merge_tgt_dist OUT = mnt_merge_dist_xfer }
-		mnt_merge_scale_remit_var = { SRC = mnt_merge_tgt_war OUT = mnt_merge_war_xfer }
-		mnt_merge_scale_remit_var = { SRC = mnt_merge_tgt_mat OUT = mnt_merge_mat_xfer }
-		mnt_merge_scale_remit_var = { SRC = mnt_merge_tgt_wage OUT = mnt_merge_wage_xfer }
 	}
 }
 
@@ -341,7 +318,36 @@ mnt_merge_transfer_target_assets = {
 		}
 		clear_local_variable_list = mnt_merge_locs
 	}
-	mnt_merge_scale_remittance_transfers = yes
+	set_local_variable = { name = mnt_merge_gross_xfer value = 0 }
+	set_local_variable = { name = mnt_merge_charter_xfer value = 0 }
+	set_local_variable = { name = mnt_merge_dist_xfer value = 0 }
+	set_local_variable = { name = mnt_merge_war_xfer value = 0 }
+	set_local_variable = { name = mnt_merge_mat_xfer value = 0 }
+	set_local_variable = { name = mnt_merge_wage_xfer value = 0 }
+	if = {
+		limit = {
+			local_var:mnt_merge_fprod_tot > 0
+			local_var:mnt_merge_fprod_mov > 0
+		}
+		if = {
+			limit = { local_var:mnt_merge_tgt_repat > 0 }
+			change_local_variable = {
+				name = mnt_fprod_repat_mo
+				add = {
+					value = local_var:mnt_merge_tgt_repat
+					multiply = local_var:mnt_merge_fprod_mov
+					divide = local_var:mnt_merge_fprod_tot
+					min = 0
+				}
+			}
+		}
+		mnt_merge_scale_remit_var = { SRC = mnt_merge_tgt_gross OUT = mnt_merge_gross_xfer }
+		mnt_merge_scale_remit_var = { SRC = mnt_merge_tgt_charter OUT = mnt_merge_charter_xfer }
+		mnt_merge_scale_remit_var = { SRC = mnt_merge_tgt_dist OUT = mnt_merge_dist_xfer }
+		mnt_merge_scale_remit_var = { SRC = mnt_merge_tgt_war OUT = mnt_merge_war_xfer }
+		mnt_merge_scale_remit_var = { SRC = mnt_merge_tgt_mat OUT = mnt_merge_mat_xfer }
+		mnt_merge_scale_remit_var = { SRC = mnt_merge_tgt_wage OUT = mnt_merge_wage_xfer }
+	}
 }
 
 # ==============================================================================
@@ -355,33 +361,8 @@ mnt_merge_add_var_from_local = {
 	change_variable = { name = $VAR$ add = local_var:$LOCAL$ }
 }
 
-# Scope: country (acquirer; expects local_var:mnt_merge_*_xfer, local_var:mnt_fprod_repat_mo)
-# In/Out: merges transferred foreign-factory remittance and live-cost breakdown into acquirer
-mnt_merge_apply_acquirer_remit_vars = {
-	mnt_merge_add_var_from_local = { VAR = mnt_co_fprod_levels_cached LOCAL = mnt_merge_fprod_mov }
-	mnt_merge_add_var_from_local = { VAR = mnt_co_fprod_gross_mo LOCAL = mnt_merge_gross_xfer }
-	if = {
-		limit = {
-			has_variable = mnt_co_foreign_prod_profit_cached
-			var:mnt_co_fprod_gross_mo < var:mnt_co_foreign_prod_profit_cached
-		}
-		set_variable = { name = mnt_co_fprod_gross_mo value = var:mnt_co_foreign_prod_profit_cached }
-	}
-	mnt_merge_add_var_from_local = { VAR = mnt_remit_live_charter_cut LOCAL = mnt_merge_charter_xfer }
-	mnt_merge_add_var_from_local = { VAR = mnt_remit_live_dist_drag LOCAL = mnt_merge_dist_xfer }
-	mnt_merge_add_var_from_local = { VAR = mnt_remit_live_war_block LOCAL = mnt_merge_war_xfer }
-	set_local_variable = { name = mnt_rw_gross value = var:mnt_co_fprod_gross_mo }
-	set_local_variable = { name = mnt_rw_repat value = local_var:mnt_fprod_repat_mo }
-	set_local_variable = { name = mnt_rw_charter value = var:mnt_remit_live_charter_cut }
-	set_local_variable = { name = mnt_rw_dist value = var:mnt_remit_live_dist_drag }
-	set_local_variable = { name = mnt_rw_war value = var:mnt_remit_live_war_block }
-	mnt_company_clamp_remit_drag_waterfall = yes
-	mnt_merge_add_var_from_local = { VAR = mnt_co_live_mat_cost LOCAL = mnt_merge_mat_xfer }
-	mnt_merge_add_var_from_local = { VAR = mnt_co_live_wage_cost LOCAL = mnt_merge_wage_xfer }
-}
-
 # Scope: country (acquirer; expects scope:mnt_merge_target)
-# In/Out: annexes absorbed tag, syncs remittance & financial sheets, logs COMPANY-MERGER
+# In/Out: annexes absorbed tag, merges remittance/costs & financial sheets, logs COMPANY-MERGER
 mnt_merge_finalize_acquirer = {
 	set_variable = { name = mnt_company_merger_cd value = 1 days = 360 }
 	if = {
@@ -395,7 +376,26 @@ mnt_merge_finalize_acquirer = {
 	mnt_company_sync_factory_remittance_ledger = yes
 	if = {
 		limit = { local_var:mnt_merge_fprod_mov > 0 }
-		mnt_merge_apply_acquirer_remit_vars = yes
+		mnt_merge_add_var_from_local = { VAR = mnt_co_fprod_levels_cached LOCAL = mnt_merge_fprod_mov }
+		mnt_merge_add_var_from_local = { VAR = mnt_co_fprod_gross_mo LOCAL = mnt_merge_gross_xfer }
+		if = {
+			limit = {
+				has_variable = mnt_co_foreign_prod_profit_cached
+				var:mnt_co_fprod_gross_mo < var:mnt_co_foreign_prod_profit_cached
+			}
+			set_variable = { name = mnt_co_fprod_gross_mo value = var:mnt_co_foreign_prod_profit_cached }
+		}
+		mnt_merge_add_var_from_local = { VAR = mnt_remit_live_charter_cut LOCAL = mnt_merge_charter_xfer }
+		mnt_merge_add_var_from_local = { VAR = mnt_remit_live_dist_drag LOCAL = mnt_merge_dist_xfer }
+		mnt_merge_add_var_from_local = { VAR = mnt_remit_live_war_block LOCAL = mnt_merge_war_xfer }
+		set_local_variable = { name = mnt_rw_gross value = var:mnt_co_fprod_gross_mo }
+		set_local_variable = { name = mnt_rw_repat value = local_var:mnt_fprod_repat_mo }
+		set_local_variable = { name = mnt_rw_charter value = var:mnt_remit_live_charter_cut }
+		set_local_variable = { name = mnt_rw_dist value = var:mnt_remit_live_dist_drag }
+		set_local_variable = { name = mnt_rw_war value = var:mnt_remit_live_war_block }
+		mnt_company_clamp_remit_drag_waterfall = yes
+		mnt_merge_add_var_from_local = { VAR = mnt_co_live_mat_cost LOCAL = mnt_merge_mat_xfer }
+		mnt_merge_add_var_from_local = { VAR = mnt_co_live_wage_cost LOCAL = mnt_merge_wage_xfer }
 	}
 	set_variable = {
 		name = mnt_stock_market_cap

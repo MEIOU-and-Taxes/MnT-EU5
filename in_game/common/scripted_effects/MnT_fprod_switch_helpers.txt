@@ -29,9 +29,11 @@ mnt_fp_res_commit_urban = {
 	}
 }
 
-# Scope: country (company; expects scope:mnt_fprod_target_good, local_var:mnt_co_fprod_resolved = 0)
-# In/Out: O(1) registry lookup resolving highest-tier unlocked mnt_fprod_* across T1..T5
-mnt_fp_resolve_good_from_registry = {
+# Scope: country (company; expects scope:mnt_fprod_target_good)
+# In/Out: saves highest-tier unlocked mnt_fprod_* across T1..T5 into scope:mnt_co_fprod_btype + local_var:mnt_co_fprod_resolved/btype_is_rural
+mnt_company_fprod_resolve_good = {
+	set_local_variable = { name = mnt_co_fprod_resolved value = 0 }
+	set_local_variable = { name = mnt_co_fprod_cand_rural value = 0 }
 	mnt_fp_ensure_registry = yes
 	if = {
 		limit = { is_key_in_global_variable_map = { name = mnt_fp_good_to_fprod target = scope:mnt_fprod_target_good } }
@@ -69,6 +71,10 @@ mnt_fp_resolve_good_from_registry = {
 		}
 		"global_variable_map(mnt_fp_good_to_fprod_t5|scope:mnt_fprod_target_good)" = { save_temporary_scope_as = mnt_fp_cand_bt }
 		mnt_fp_res_commit_urban = yes
+	}
+	if = {
+		limit = { local_var:mnt_co_fprod_resolved = 1 }
+		set_local_variable = { name = mnt_co_fprod_btype_is_rural value = local_var:mnt_co_fprod_cand_rural }
 	}
 }
 
@@ -150,34 +156,37 @@ mnt_fp_conv_multi_pass = {
 }
 
 # Scope: building (foreign production building)
-# In/Out: executes foreign->domestic conversion via global registry and destroys this foreign building
-mnt_fp_convert_building_body = {
-	mnt_fp_ensure_registry = yes
-	owner ?= { set_variable = { name = mnt_stock_bldg_nav_dirty value = 1 } }
-	save_temporary_scope_as = mnt_nat_bldg
-	set_local_variable = { name = mnt_nat_lvl value = building_level }
-	set_local_variable = { name = mnt_nat_done value = 0 }
-	location = { save_temporary_scope_as = mnt_nat_loc }
-	location.owner = { save_temporary_scope_as = mnt_nat_host }
-	building_type = { save_temporary_scope_as = mnt_fp_bt }
+# In/Out: converts foreign building levels to domestic host ownership via global registry and destroys the foreign building
+mnt_fprod_convert_building_to_domestic = {
 	if = {
-		limit = { is_key_in_global_variable_map = { name = mnt_fp_fprod_to_dom target = scope:mnt_fp_bt } }
-		"global_variable_map(mnt_fp_fprod_to_dom|scope:mnt_fp_bt)" = { save_temporary_scope_as = mnt_fp_dom_bt }
-		mnt_fp_conv_add_scope = yes
-	}
-	else = {
-		mnt_fp_conv_multi_pass = { CHECK = mnt_fp_conv_try_existing }
-		mnt_fp_conv_multi_pass = { CHECK = mnt_fp_conv_try_buildable }
+		limit = { mnt_fprod_convertible_building = yes }
+		mnt_fp_ensure_registry = yes
+		owner ?= { set_variable = { name = mnt_stock_bldg_nav_dirty value = 1 } }
+		save_temporary_scope_as = mnt_nat_bldg
+		set_local_variable = { name = mnt_nat_lvl value = building_level }
+		set_local_variable = { name = mnt_nat_done value = 0 }
+		location = { save_temporary_scope_as = mnt_nat_loc }
+		location.owner = { save_temporary_scope_as = mnt_nat_host }
+		building_type = { save_temporary_scope_as = mnt_fp_bt }
 		if = {
-			limit = {
-				local_var:mnt_nat_done = 0
-				building_type = building_type:mnt_fprod_RGO_building_sand
-			}
-			building_type:RGO_building_sand = { save_temporary_scope_as = mnt_fp_dom_bt }
+			limit = { is_key_in_global_variable_map = { name = mnt_fp_fprod_to_dom target = scope:mnt_fp_bt } }
+			"global_variable_map(mnt_fp_fprod_to_dom|scope:mnt_fp_bt)" = { save_temporary_scope_as = mnt_fp_dom_bt }
 			mnt_fp_conv_add_scope = yes
 		}
+		else = {
+			mnt_fp_conv_multi_pass = { CHECK = mnt_fp_conv_try_existing }
+			mnt_fp_conv_multi_pass = { CHECK = mnt_fp_conv_try_buildable }
+			if = {
+				limit = {
+					local_var:mnt_nat_done = 0
+					building_type = building_type:mnt_fprod_RGO_building_sand
+				}
+				building_type:RGO_building_sand = { save_temporary_scope_as = mnt_fp_dom_bt }
+				mnt_fp_conv_add_scope = yes
+			}
+		}
+		scope:mnt_nat_loc = { destroy_building = scope:mnt_nat_bldg }
 	}
-	scope:mnt_nat_loc = { destroy_building = scope:mnt_nat_bldg }
 }
 
 # --- 3. Unified Domestic -> Foreign Level Transfer (Registry-Driven) ---
@@ -209,17 +218,35 @@ mnt_fp_xfer_from_registry = {
 	}
 }
 
-# Scope: building (expects local_var:mnt_fp_xfer_ok, local_var:mnt_inc_take_lvls)
-# In/Out: finishes incorporation level transfer by incrementing mnt_inc_taken_total and decrementing domestic building
-mnt_inc_finish_level_transfer = {
+# Scope: building (domestic commercial/industrial building; expects local_var:mnt_inc_take_lvls, scope:mnt_new_intl_company)
+# In/Out: transfers local_var:mnt_inc_take_lvls to scope:mnt_new_intl_company mirror building and updates mnt_inc_taken_total
+mnt_inc_transfer_building_levels = {
 	if = {
-		limit = { local_var:mnt_fp_xfer_ok = 1 }
-		# Increment counter BEFORE change_building_level (removing last level destroys this building scope).
-		change_local_variable = { name = mnt_inc_taken_total add = local_var:mnt_inc_take_lvls }
-		set_local_variable = {
-			name = mnt_inc_neg_lvls
-			value = { value = local_var:mnt_inc_take_lvls multiply = -1 }
+		limit = { local_var:mnt_inc_take_lvls >= 1 }
+		set_local_variable = { name = mnt_fp_xfer_ok value = 0 }
+		set_local_variable = { name = mnt_fp_xfer_lvls value = local_var:mnt_inc_take_lvls }
+		location = { save_temporary_scope_as = mnt_fp_xfer_loc }
+		scope:mnt_new_intl_company = { save_temporary_scope_as = mnt_fp_xfer_owner }
+		mnt_fp_xfer_from_registry = { MAX_KIND = 5 }
+		if = {
+			limit = { local_var:mnt_fp_xfer_ok = 1 }
+			# Increment counter BEFORE change_building_level (removing last level destroys this building scope).
+			change_local_variable = { name = mnt_inc_taken_total add = local_var:mnt_inc_take_lvls }
+			set_local_variable = {
+				name = mnt_inc_neg_lvls
+				value = { value = local_var:mnt_inc_take_lvls multiply = -1 }
+			}
+			change_building_level = local_var:mnt_inc_neg_lvls
 		}
-		change_building_level = local_var:mnt_inc_neg_lvls
+	}
+}
+
+# Scope: country (commercial company; expects $GOOD_SCOPE$)
+# In/Out: writes $GOOD_SCOPE$ to spec slot $SLOT$, sets spec flag, and syncs flag identity if drifted
+mnt_company_apply_opp_good = {
+	mnt_co_set_spec_slot = { SLOT = $SLOT$ GOOD = $GOOD_SCOPE$ }
+	if = {
+		limit = { mnt_company_needs_flag_identity_sync = yes }
+		mnt_sync_company_good_identity = yes
 	}
 }
