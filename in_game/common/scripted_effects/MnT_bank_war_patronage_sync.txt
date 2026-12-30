@@ -2,16 +2,271 @@
 # MnT Bank Warfare - Patronage AI Matching & Yearly/Manual Sync
 # ==============================================================================
 
-# AI Private Bank Patronage Matching pass (runs yearly + on initial Sync when 0 private patrons exist).
-# Auto-pairs AI private banks with AI Patrons ONLY (never forces a human Patron without player consent).
-# Emits explicit PATRON-SIGNED / PATRON-NO-MATCH / PATRON-SKIP / PATRON-CREATE-FAILED telemetry.
+# Scope: country (AI candidate patron)
+# In/Out: scope:mnt_bw_bank -> adds capital-market branch footprint points (up to +45) to mnt_bw_sc
+mnt_bw_match_score_capital_branch_pts = {
+	if = {
+		limit = { exists = capital exists = capital.market exists = capital.market.location }
+		capital.market.location = { save_temporary_scope_as = mnt_bw_cand_mloc }
+		if = {
+			limit = { scope:mnt_bw_bank = { mnt_bw_bank_has_stake_in_cand_mloc = yes } }
+			set_local_variable = {
+				name = mnt_bw_br_pts
+				value = {
+					value = "scope:mnt_bw_bank.variable_map(mnt_bank_stake_co_branches_map|scope:mnt_bw_cand_mloc)"
+					multiply = 3
+					max = 45
+					min = 0
+				}
+			}
+			change_local_variable = { name = mnt_bw_sc add = local_var:mnt_bw_br_pts }
+		}
+	}
+}
+
+# Scope: country (AI candidate patron)
+# In/Out: scope:mnt_bw_bank, scope:mnt_bw_cand -> scores candidate across 9 factors & updates best patron
+mnt_bw_match_score_ai_candidate = {
+	change_local_variable = { name = mnt_bw_cand_count add = 1 }
+	set_local_variable = { name = mnt_bw_sc value = 0 }
+	if = {
+		limit = { is_great_power = yes }
+		change_local_variable = { name = mnt_bw_sc add = 40 }
+	}
+	else_if = {
+		limit = { country_rank_level >= 4 }
+		change_local_variable = { name = mnt_bw_sc add = 25 }
+	}
+	else = {
+		change_local_variable = { name = mnt_bw_sc add = 15 }
+	}
+	if = {
+		limit = {
+			scope:mnt_bw_bank = {
+				exists = capital
+				exists = capital.owner
+				capital.owner = scope:mnt_bw_cand
+			}
+		}
+		change_local_variable = { name = mnt_bw_sc add = 35 }
+	}
+	mnt_bw_match_score_capital_branch_pts = yes
+	if = {
+		limit = {
+			scope:mnt_bw_bank = {
+				has_variable_map = mnt_stock_shares_map
+				is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_bw_cand }
+				has_variable = mnt_stock_total_shares
+				var:mnt_stock_total_shares > 0
+			}
+		}
+		set_local_variable = {
+			name = mnt_bw_sh_pts
+			value = {
+				value = "scope:mnt_bw_bank.variable_map(mnt_stock_shares_map|scope:mnt_bw_cand)"
+				divide = scope:mnt_bw_bank.var:mnt_stock_total_shares
+				multiply = 60
+				max = 40
+				min = 0
+			}
+		}
+		change_local_variable = { name = mnt_bw_sc add = local_var:mnt_bw_sh_pts }
+	}
+	if = {
+		limit = {
+			giving_scripted_relation = { type = relation_type:mnt_banking_charter target = scope:mnt_bw_bank }
+		}
+		change_local_variable = { name = mnt_bw_sc add = 15 }
+	}
+	set_local_variable = {
+		name = mnt_bw_op_pts
+		value = {
+			value = "scope:mnt_bw_bank.opinion(scope:mnt_bw_cand)"
+			divide = 5
+			max = 30
+			min = -40
+		}
+	}
+	change_local_variable = { name = mnt_bw_sc add = local_var:mnt_bw_op_pts }
+	set_local_variable = {
+		name = mnt_bw_tb_pts
+		value = {
+			value = country_tax_base
+			divide = 5
+			max = 25
+			min = 0
+		}
+	}
+	change_local_variable = { name = mnt_bw_sc add = local_var:mnt_bw_tb_pts }
+	if = {
+		limit = { any_related_country = { type = mnt_bank_patronage count >= 1 } }
+		change_local_variable = { name = mnt_bw_sc subtract = 12 }
+	}
+	if = {
+		limit = { religion = scope:mnt_bw_bank.religion }
+		change_local_variable = { name = mnt_bw_sc add = 10 }
+	}
+	if = {
+		limit = { local_var:mnt_bw_sc > local_var:mnt_bw_best_score }
+		set_local_variable = { name = mnt_bw_best_score value = local_var:mnt_bw_sc }
+		set_local_variable = { name = mnt_bw_has_best value = 1 }
+		save_temporary_scope_as = mnt_bw_best_patron
+	}
+}
+
+# Scope: country (private bank)
+# In/Out: scope:mnt_bw_bank, scope:mnt_bw_patron -> finalizes newly formed AI match patronage
+mnt_bw_match_on_created_ok = {
+	set_local_variable = { name = mnt_bw_src_code value = 3 }
+	if = {
+		limit = {
+			OR = {
+				has_variable = mnt_bank_recently_flipped
+				has_variable = mnt_bank_betrayal_flip_pending
+			}
+		}
+		set_local_variable = { name = mnt_bw_src_code value = 5 }
+		if = { limit = { has_variable = mnt_bank_recently_flipped } remove_variable = mnt_bank_recently_flipped }
+		if = { limit = { has_variable = mnt_bank_betrayal_flip_pending } remove_variable = mnt_bank_betrayal_flip_pending }
+	}
+	set_local_variable = { name = mnt_bw_log_score value = local_var:mnt_bw_best_score }
+	mnt_bank_on_patronage_formed = yes
+	change_local_variable = { name = mnt_bw_signed_this_pass add = 1 }
+}
+
+# Scope: country (private bank)
+# In/Out: logs PATRON-NO-MATCH when debug enabled
+mnt_bw_match_log_nomatch = {
+	if = {
+		limit = { mnt_bank_war_debug_enabled = yes }
+		if = {
+			limit = { local_var:mnt_bw_has_best = 1 exists = scope:mnt_bw_best_patron }
+			scope:mnt_bw_best_patron = {
+				debug_log = "MNT-BankWar [GetCurrentYear] PATRON-NO-MATCH bank=[PREV.GetCountry.GetTag] best=[THIS.GetCountry.GetTag] best_score=[SCOPE.GetLocalVariable('mnt_bw_best_score').GetValue|1] cands=[SCOPE.GetLocalVariable('mnt_bw_cand_count').GetValue|0] human_skips=[SCOPE.GetLocalVariable('mnt_bw_human_skips').GetValue|0]"
+			}
+		}
+		else = {
+			debug_log = "MNT-BankWar [GetCurrentYear] PATRON-NO-MATCH bank=[THIS.GetCountry.GetTag] best=NONE cands=0 human_skips=[SCOPE.GetLocalVariable('mnt_bw_human_skips').GetValue|0]"
+		}
+	}
+}
+
+# Scope: country (private bank)
+# In/Out: scope:mnt_bw_bank -> commits best patron match >= 45 or logs PATRON-NO-MATCH
+mnt_bw_match_commit_best = {
+	if = {
+		limit = {
+			local_var:mnt_bw_has_best = 1
+			local_var:mnt_bw_best_score >= 45
+			exists = scope:mnt_bw_best_patron
+		}
+		scope:mnt_bw_bank = { set_variable = { name = mnt_bw_skip_offer_cb value = 1 } }
+		scope:mnt_bw_best_patron = {
+			save_temporary_scope_as = mnt_bw_patron
+			create_relation = {
+				first = scope:mnt_bw_patron
+				second = scope:mnt_bw_bank
+				type = relation_type:mnt_bank_patronage
+			}
+		}
+		scope:mnt_bw_bank = {
+			if = { limit = { has_variable = mnt_bw_skip_offer_cb } remove_variable = mnt_bw_skip_offer_cb }
+		}
+		if = {
+			limit = { scope:mnt_bw_patron = { mnt_bw_has_patronage_with_bank = yes } }
+			mnt_bw_match_on_created_ok = yes
+		}
+		else_if = {
+			limit = { mnt_bank_war_debug_enabled = yes }
+			scope:mnt_bw_patron = {
+				debug_log = "MNT-BankWar [GetCurrentYear] PATRON-CREATE-FAILED bank=[PREV.GetCountry.GetTag] patron=[THIS.GetCountry.GetTag] score=[SCOPE.GetLocalVariable('mnt_bw_best_score').GetValue|1] note=relation_not_present_after_create"
+			}
+		}
+	}
+	else = {
+		change_local_variable = { name = mnt_bw_nomatch_this_pass add = 1 }
+		mnt_bw_match_log_nomatch = yes
+	}
+}
+
+# Scope: country (private bank)
+# In/Out: scope:mnt_bw_bank -> searches patron pool & commits best match for one AI private bank
+mnt_bw_match_search_pool = {
+	set_local_variable = { name = mnt_bw_best_score value = -999 }
+	set_local_variable = { name = mnt_bw_cand_count value = 0 }
+	set_local_variable = { name = mnt_bw_has_best value = 0 }
+	set_local_variable = { name = mnt_bw_human_skips value = 0 }
+	every_in_local_list = {
+		variable = mnt_bw_patron_pool
+		limit = { mnt_bw_match_cand_valid = yes }
+		save_temporary_scope_as = mnt_bw_cand
+		if = {
+			limit = { scope:mnt_bw_bank = { mnt_bw_bank_accepts_match_cand = yes } }
+			if = {
+				limit = { is_human = yes }
+				change_local_variable = { name = mnt_bw_human_skips add = 1 }
+			}
+			else = {
+				mnt_bw_match_score_ai_candidate = yes
+			}
+		}
+	}
+	mnt_bw_match_commit_best = yes
+}
+
+# Scope: country (private bank)
+# In/Out: checks eligibility gates for one private bank and matches if eligible
+mnt_bw_match_eval_one_bank = {
+	save_temporary_scope_as = mnt_bw_bank
+	mnt_bw_calc_total_capital = { OUT = mnt_bw_tot_cap }
+	if = {
+		limit = { is_human = yes }
+		change_local_variable = { name = mnt_bw_skipped_this_pass add = 1 }
+	}
+	else_if = {
+		limit = { mnt_bank_has_private_patron = yes }
+	}
+	else_if = {
+		limit = { is_during_bankruptcy = yes }
+		change_local_variable = { name = mnt_bw_skipped_this_pass add = 1 }
+		if = {
+			limit = { mnt_bank_war_debug_enabled = yes }
+			debug_log = "MNT-BankWar [GetCurrentYear] PATRON-SKIP bank=[THIS.GetCountry.GetTag] reason=bankrupt cap=[SCOPE.GetLocalVariable('mnt_bw_tot_cap').GetValue|0]"
+		}
+	}
+	else_if = {
+		limit = { has_limited_diplomacy = yes }
+		change_local_variable = { name = mnt_bw_skipped_this_pass add = 1 }
+		if = {
+			limit = { mnt_bank_war_debug_enabled = yes }
+			set_local_variable = { name = mnt_bw_dbg_subj value = 0 }
+			if = {
+				limit = { is_subject = yes }
+				set_local_variable = { name = mnt_bw_dbg_subj value = 1 }
+			}
+			debug_log = "MNT-BankWar [GetCurrentYear] PATRON-SKIP bank=[THIS.GetCountry.GetTag] reason=limited_diplo subj=[SCOPE.GetLocalVariable('mnt_bw_dbg_subj').GetValue|0] cap=[SCOPE.GetLocalVariable('mnt_bw_tot_cap').GetValue|0]"
+		}
+	}
+	else_if = {
+		limit = { local_var:mnt_bw_tot_cap < 500 }
+		change_local_variable = { name = mnt_bw_skipped_this_pass add = 1 }
+		if = {
+			limit = { mnt_bank_war_debug_enabled = yes }
+			debug_log = "MNT-BankWar [GetCurrentYear] PATRON-SKIP bank=[THIS.GetCountry.GetTag] reason=low_capital cap=[SCOPE.GetLocalVariable('mnt_bw_tot_cap').GetValue|0]"
+		}
+	}
+	else = {
+		mnt_bw_match_search_pool = yes
+	}
+}
+
+# Scope: any (world)
+# In/Out: AI Private Bank Patronage Matching pass (pairs AI private banks with AI Patrons only)
 mnt_bank_patronage_ai_match_cycle = {
 	mnt_ensure_all_banks_list = yes
 	set_local_variable = { name = mnt_bw_signed_this_pass value = 0 }
 	set_local_variable = { name = mnt_bw_nomatch_this_pass value = 0 }
 	set_local_variable = { name = mnt_bw_skipped_this_pass value = 0 }
-
-	# Perf Pack 5: Pre-filter eligible patrons once (~30-60 tags instead of 850+ per bank).
 	clear_local_variable_list = mnt_bw_patron_pool
 	every_country = {
 		limit = {
@@ -20,322 +275,45 @@ mnt_bank_patronage_ai_match_cycle = {
 		}
 		add_to_local_variable_list = { name = mnt_bw_patron_pool target = this }
 	}
-
 	every_in_global_list = {
 		variable = mnt_all_banks
-		limit = {
-			country_exists = this
-			mnt_bank_is_private_bank = yes
-		}
-		save_temporary_scope_as = mnt_bw_bank
-		set_local_variable = { name = mnt_bw_tot_cap value = { value = gold min = 0 } }
-		if = {
-			limit = { has_variable = mnt_bank_staked_capital }
-			change_local_variable = { name = mnt_bw_tot_cap add = var:mnt_bank_staked_capital }
-		}
-
-		if = {
-			limit = { is_human = yes }
-			# Never auto-bind a human-played banking house.
-			change_local_variable = { name = mnt_bw_skipped_this_pass add = 1 }
-		}
-		else_if = {
-			limit = { mnt_bank_has_private_patron = yes }
-			# Already patroned; nothing to match.
-		}
-		else_if = {
-			limit = { is_during_bankruptcy = yes }
-			change_local_variable = { name = mnt_bw_skipped_this_pass add = 1 }
-			if = {
-				limit = { mnt_bank_war_debug_enabled = yes }
-				debug_log = "MNT-BankWar [GetCurrentYear] PATRON-SKIP bank=[THIS.GetCountry.GetTag] reason=bankrupt cap=[SCOPE.GetLocalVariable('mnt_bw_tot_cap').GetValue|0]"
-			}
-		}
-		else_if = {
-			limit = { has_limited_diplomacy = yes }
-			change_local_variable = { name = mnt_bw_skipped_this_pass add = 1 }
-			if = {
-				limit = { mnt_bank_war_debug_enabled = yes }
-				set_local_variable = { name = mnt_bw_dbg_subj value = 0 }
-				if = { limit = { is_subject = yes } set_local_variable = { name = mnt_bw_dbg_subj value = 1 } }
-				debug_log = "MNT-BankWar [GetCurrentYear] PATRON-SKIP bank=[THIS.GetCountry.GetTag] reason=limited_diplo subj=[SCOPE.GetLocalVariable('mnt_bw_dbg_subj').GetValue|0] cap=[SCOPE.GetLocalVariable('mnt_bw_tot_cap').GetValue|0]"
-			}
-		}
-		else_if = {
-			limit = { local_var:mnt_bw_tot_cap < 500 }
-			change_local_variable = { name = mnt_bw_skipped_this_pass add = 1 }
-			if = {
-				limit = { mnt_bank_war_debug_enabled = yes }
-				debug_log = "MNT-BankWar [GetCurrentYear] PATRON-SKIP bank=[THIS.GetCountry.GetTag] reason=low_capital cap=[SCOPE.GetLocalVariable('mnt_bw_tot_cap').GetValue|0]"
-			}
-		}
-		else = {
-			set_local_variable = { name = mnt_bw_best_score value = -999 }
-			set_local_variable = { name = mnt_bw_cand_count value = 0 }
-			set_local_variable = { name = mnt_bw_has_best value = 0 }
-			set_local_variable = { name = mnt_bw_human_skips value = 0 }
-
-			every_in_local_list = {
-				variable = mnt_bw_patron_pool
-				limit = {
-					mnt_patron_has_free_bank_slot = yes
-					within_diplomatic_range = scope:mnt_bw_bank
-					NOT = { is_rival_of = scope:mnt_bw_bank }
-					NOT = { is_at_war_with = scope:mnt_bw_bank }
-					NOT = { is_embargoing = scope:mnt_bw_bank }
-					NOT = {
-						giving_scripted_relation = {
-							type = relation_type:block_foreign_building
-							target = scope:mnt_bw_bank
-						}
-					}
-				}
-				save_temporary_scope_as = mnt_bw_cand
-				if = {
-					limit = {
-						scope:mnt_bw_bank = {
-							mnt_bank_patron_not_blacklisted = yes
-							NOT = { is_target_in_variable_list = { name = mnt_bank_burned_by target = scope:mnt_bw_cand } }
-							NOT = { is_rival_of = scope:mnt_bw_cand }
-						}
-					}
-					if = {
-						limit = { is_human = yes }
-						# Respect human agency: players choose their own bank patrons via Diplomacy UI.
-						change_local_variable = { name = mnt_bw_human_skips add = 1 }
-					}
-					else = {
-						change_local_variable = { name = mnt_bw_cand_count add = 1 }
-						set_local_variable = { name = mnt_bw_sc value = 0 }
-
-						# 1. Rank / Great Power prestige
-						if = {
-							limit = { is_great_power = yes }
-							change_local_variable = { name = mnt_bw_sc add = 40 }
-						}
-						else_if = {
-							limit = { country_rank_level >= 4 }
-							change_local_variable = { name = mnt_bw_sc add = 25 }
-						}
-						else = {
-							change_local_variable = { name = mnt_bw_sc add = 15 }
-						}
-
-						# 2. HQ located inside candidate's borders
-						if = {
-							limit = {
-								scope:mnt_bw_bank = {
-									exists = capital
-									exists = capital.owner
-									capital.owner = scope:mnt_bw_cand
-								}
-							}
-							change_local_variable = { name = mnt_bw_sc add = 35 }
-						}
-
-						# 3. Bank branch footprint in candidate's capital market (+3/branch, cap +45)
-						if = {
-							limit = {
-								exists = capital
-								exists = capital.market
-								exists = capital.market.location
-							}
-							capital.market.location = { save_temporary_scope_as = mnt_bw_cand_mloc }
-							if = {
-								limit = {
-									scope:mnt_bw_bank = {
-										has_variable_map = mnt_bank_stake_co_branches_map
-										is_key_in_variable_map = { name = mnt_bank_stake_co_branches_map target = scope:mnt_bw_cand_mloc }
-									}
-								}
-								set_local_variable = {
-									name = mnt_bw_br_pts
-									value = {
-										value = "scope:mnt_bw_bank.variable_map(mnt_bank_stake_co_branches_map|scope:mnt_bw_cand_mloc)"
-										multiply = 3
-										max = 45
-										min = 0
-									}
-								}
-								change_local_variable = { name = mnt_bw_sc add = local_var:mnt_bw_br_pts }
-							}
-						}
-
-						# 4. Candidate's stock ownership in the bank (up to +40 for majority owner)
-						if = {
-							limit = {
-								scope:mnt_bw_bank = {
-									has_variable_map = mnt_stock_shares_map
-									is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_bw_cand }
-									has_variable = mnt_stock_total_shares
-									var:mnt_stock_total_shares > 0
-								}
-							}
-							set_local_variable = {
-								name = mnt_bw_sh_pts
-								value = {
-									value = "scope:mnt_bw_bank.variable_map(mnt_stock_shares_map|scope:mnt_bw_cand)"
-									divide = scope:mnt_bw_bank.var:mnt_stock_total_shares
-									multiply = 60
-									max = 40
-									min = 0
-								}
-							}
-							change_local_variable = { name = mnt_bw_sc add = local_var:mnt_bw_sh_pts }
-						}
-
-						# 5. Existing Banking Charter
-						if = {
-							limit = {
-								giving_scripted_relation = {
-									type = relation_type:mnt_banking_charter
-									target = scope:mnt_bw_bank
-								}
-							}
-							change_local_variable = { name = mnt_bw_sc add = 15 }
-						}
-
-						# 6. Mutual opinion (bank->cand / 5, clamped -40..+30)
-						set_local_variable = {
-							name = mnt_bw_op_pts
-							value = {
-								value = "scope:mnt_bw_bank.opinion(scope:mnt_bw_cand)"
-								divide = 5
-								max = 30
-								min = -40
-							}
-						}
-						change_local_variable = { name = mnt_bw_sc add = local_var:mnt_bw_op_pts }
-
-						# 7. Economic weight (country_tax_base / 5, cap +25)
-						set_local_variable = {
-							name = mnt_bw_tb_pts
-							value = {
-								value = country_tax_base
-								divide = 5
-								max = 25
-								min = 0
-							}
-						}
-						change_local_variable = { name = mnt_bw_sc add = local_var:mnt_bw_tb_pts }
-
-						# 8. Soft spread penalty if candidate already has 1 private bank (fills 1st slot across GPs first)
-						if = {
-							limit = {
-								any_related_country = {
-									type = mnt_bank_patronage
-									count >= 1
-								}
-							}
-							change_local_variable = { name = mnt_bw_sc subtract = 12 }
-						}
-
-						# 9. Slight same-religion preference (+10)
-						if = {
-							limit = { religion = scope:mnt_bw_bank.religion }
-							change_local_variable = { name = mnt_bw_sc add = 10 }
-						}
-
-						if = {
-							limit = { local_var:mnt_bw_sc > local_var:mnt_bw_best_score }
-							set_local_variable = { name = mnt_bw_best_score value = local_var:mnt_bw_sc }
-							set_local_variable = { name = mnt_bw_has_best value = 1 }
-							save_temporary_scope_as = mnt_bw_best_patron
-						}
-					}
-				}
-			}
-
-			if = {
-				limit = {
-					local_var:mnt_bw_has_best = 1
-					local_var:mnt_bw_best_score >= 45
-					exists = scope:mnt_bw_best_patron
-				}
-				scope:mnt_bw_bank = { set_variable = { name = mnt_bw_skip_offer_cb value = 1 } }
-				scope:mnt_bw_best_patron = {
-					save_temporary_scope_as = mnt_bw_patron
-					create_relation = {
-						first = scope:mnt_bw_patron
-						second = scope:mnt_bw_bank
-						type = relation_type:mnt_bank_patronage
-					}
-				}
-				scope:mnt_bw_bank = {
-					if = { limit = { has_variable = mnt_bw_skip_offer_cb } remove_variable = mnt_bw_skip_offer_cb }
-				}
-				# Immediate post-condition verification: never silently fail if engine rejected create_relation!
-				if = {
-					limit = {
-						scope:mnt_bw_patron = {
-							giving_scripted_relation = {
-								type = relation_type:mnt_bank_patronage
-								target = scope:mnt_bw_bank
-							}
-						}
-					}
-					set_local_variable = { name = mnt_bw_src_code value = 3 }
-					if = {
-						limit = {
-							OR = {
-								has_variable = mnt_bank_recently_flipped
-								has_variable = mnt_bank_betrayal_flip_pending
-							}
-						}
-						set_local_variable = { name = mnt_bw_src_code value = 5 }
-						if = { limit = { has_variable = mnt_bank_recently_flipped } remove_variable = mnt_bank_recently_flipped }
-						if = { limit = { has_variable = mnt_bank_betrayal_flip_pending } remove_variable = mnt_bank_betrayal_flip_pending }
-					}
-					set_local_variable = { name = mnt_bw_log_score value = local_var:mnt_bw_best_score }
-					mnt_bank_on_patronage_formed = yes
-					change_local_variable = { name = mnt_bw_signed_this_pass add = 1 }
-				}
-				else_if = {
-					limit = { mnt_bank_war_debug_enabled = yes }
-					scope:mnt_bw_patron = { debug_log = "MNT-BankWar [GetCurrentYear] PATRON-CREATE-FAILED bank=[PREV.GetCountry.GetTag] patron=[THIS.GetCountry.GetTag] score=[SCOPE.GetLocalVariable('mnt_bw_best_score').GetValue|1] note=relation_not_present_after_create" }
-				}
-			}
-			else = {
-				change_local_variable = { name = mnt_bw_nomatch_this_pass add = 1 }
-				if = {
-					limit = { mnt_bank_war_debug_enabled = yes }
-					if = {
-						limit = {
-							local_var:mnt_bw_has_best = 1
-							exists = scope:mnt_bw_best_patron
-						}
-						scope:mnt_bw_best_patron = { debug_log = "MNT-BankWar [GetCurrentYear] PATRON-NO-MATCH bank=[PREV.GetCountry.GetTag] best=[THIS.GetCountry.GetTag] best_score=[SCOPE.GetLocalVariable('mnt_bw_best_score').GetValue|1] cands=[SCOPE.GetLocalVariable('mnt_bw_cand_count').GetValue|0] human_skips=[SCOPE.GetLocalVariable('mnt_bw_human_skips').GetValue|0]" }
-					}
-					else = {
-						debug_log = "MNT-BankWar [GetCurrentYear] PATRON-NO-MATCH bank=[THIS.GetCountry.GetTag] best=NONE cands=0 human_skips=[SCOPE.GetLocalVariable('mnt_bw_human_skips').GetValue|0]"
-					}
-				}
-			}
-		}
+		limit = { country_exists = this mnt_bank_is_private_bank = yes }
+		mnt_bw_match_eval_one_bank = yes
 	}
-
 	if = {
 		limit = { mnt_bank_war_debug_enabled = yes }
 		debug_log = "MNT-BankWar [GetCurrentYear] MATCH-PASS signed=[SCOPE.GetLocalVariable('mnt_bw_signed_this_pass').GetValue|0] nomatch=[SCOPE.GetLocalVariable('mnt_bw_nomatch_this_pass').GetValue|0] skipped=[SCOPE.GetLocalVariable('mnt_bw_skipped_this_pass').GetValue|0]"
 	}
 }
 
-# Core audit + sync effect (idempotent; safe on yearly pulse AND Stocks `Sync` button).
-# Expects local_var:mnt_bw_run_ai_match (1 = always run AI matching, 0 = only if 0 private patrons exist).
-mnt_bank_patronage_sync_core = {
-	set_local_variable = { name = mnt_bw_tot_banks value = 0 }
-	set_local_variable = { name = mnt_bw_priv_pat value = 0 }
-	set_local_variable = { name = mnt_bw_state_pat value = 0 }
-	set_local_variable = { name = mnt_bw_unaligned value = 0 }
-	set_local_variable = { name = mnt_bw_heals value = 0 }
-	set_local_variable = { name = mnt_bw_inv_errs value = 0 }
-	set_local_variable = { name = mnt_bw_gps_active value = 0 }
+# Scope: country (overlord with >= 2 state banks)
+# In/Out: keeps highest-capital State Bank and emancipates excess State Banks
+mnt_bw_sync_trim_dup_state_banks = {
+	save_temporary_scope_as = mnt_sb_overlord
+	ordered_subject = {
+		limit = { is_subject_type = state_bank }
+		order_by = mnt_bank_total_capital
+		max = 1
+		check_range_bounds = no
+		save_temporary_scope_as = mnt_sb_keep
+	}
+	clear_local_variable_list = mnt_sb_release_list
+	every_subject = {
+		limit = { is_subject_type = state_bank NOT = { this = scope:mnt_sb_keep } }
+		add_to_local_variable_list = { name = mnt_sb_release_list target = this }
+	}
+	every_in_local_list = {
+		variable = mnt_sb_release_list
+		scope:mnt_sb_overlord = { cancel_subject = prev }
+		mnt_bank_on_state_bank_emancipated = yes
+		change_local_variable = { name = mnt_bw_heals add = 1 }
+	}
+	clear_local_variable_list = mnt_sb_release_list
+}
 
-	# Pass A & B: Audit every banking country (State Bank locks + Private Bank parity & eclipse flips).
-	mnt_ensure_all_banks_list = yes
-
-	# Pass A0: Yearly backstop — (1) release any banking_country subject that is NOT state_bank (healing corrupted saves),
-	# then (2) enforce max 1 State Bank per overlord (keep highest-capital State Bank).
+# Scope: any (world)
+# In/Out: Pass A0 — releases non-state_bank subjects & enforces max 1 State Bank per overlord
+mnt_bw_sync_pass_a0_subjects = {
 	every_in_global_list = {
 		variable = mnt_all_banks
 		limit = {
@@ -351,335 +329,280 @@ mnt_bank_patronage_sync_core = {
 	}
 	every_in_global_list = {
 		variable = mnt_all_banks
-		limit = {
-			country_exists = this
-			is_subject_type = state_bank
-			exists = overlord
-		}
+		limit = { country_exists = this is_subject_type = state_bank exists = overlord }
 		overlord = {
 			if = {
-				limit = {
-					any_subject = {
-						is_subject_type = state_bank
-						count >= 2
-					}
-				}
-				save_temporary_scope_as = mnt_sb_overlord
-				ordered_subject = {
-					limit = { is_subject_type = state_bank }
-					order_by = mnt_bank_total_capital
-					max = 1
-					check_range_bounds = no
-					save_temporary_scope_as = mnt_sb_keep
-				}
-				clear_local_variable_list = mnt_sb_release_list
-				every_subject = {
-					limit = {
-						is_subject_type = state_bank
-						NOT = { this = scope:mnt_sb_keep }
-					}
-					add_to_local_variable_list = { name = mnt_sb_release_list target = this }
-				}
-				every_in_local_list = {
-					variable = mnt_sb_release_list
-					scope:mnt_sb_overlord = { cancel_subject = prev }
-					mnt_bank_on_state_bank_emancipated = yes
-					change_local_variable = { name = mnt_bw_heals add = 1 }
-				}
-				clear_local_variable_list = mnt_sb_release_list
+				limit = { mnt_bw_has_dup_state_banks = yes }
+				mnt_bw_sync_trim_dup_state_banks = yes
 			}
 		}
 	}
+}
 
-	every_in_global_list = {
-		variable = mnt_all_banks
-		limit = {
-			country_exists = this
-			has_reform = government_reform:banking_country
+# Scope: country (state bank)
+# In/Out: scope:mnt_bw_bank -> removes stray private patronage relations on a state bank
+mnt_bw_sync_strip_stray_state_patrons = {
+	clear_variable_list = mnt_bw_tmp_stray
+	every_related_country = {
+		type = mnt_bank_patronage
+		scope:mnt_bw_bank = { add_to_variable_list = { name = mnt_bw_tmp_stray target = prev } }
+	}
+	every_in_list = {
+		variable = mnt_bw_tmp_stray
+		save_temporary_scope_as = mnt_bw_stray_p
+		remove_relation = {
+			first = scope:mnt_bw_stray_p
+			second = scope:mnt_bw_bank
+			type = relation_type:mnt_bank_patronage
 		}
-		save_temporary_scope_as = mnt_bw_bank
-		mnt_bank_prune_patron_blacklist = yes
-		mnt_bank_war_prune_exclusions = yes
-
+		scope:mnt_bw_stray_p = {
+			if = {
+				limit = { country_exists = this }
+				mnt_bank_refresh_patron_slot_count = yes
+			}
+		}
+		change_local_variable = { name = mnt_bw_heals add = 1 }
 		if = {
-			limit = { mnt_bank_is_state_bank = yes }
-			overlord = { save_temporary_scope_as = mnt_bw_host }
-			# Strip any stray private patronage if a bank turned into a State Bank.
+			limit = { mnt_bank_war_debug_enabled = yes }
+			scope:mnt_bw_bank = {
+				scope:mnt_bw_stray_p = {
+					debug_log = "MNT-BankWar [GetCurrentYear] AUDIT-HEAL-STRAY-STATE-PATRON bank=[PREV.GetCountry.GetTag] removed=[THIS.GetCountry.GetTag]"
+				}
+			}
+		}
+	}
+	clear_variable_list = mnt_bw_tmp_stray
+}
+
+# Scope: country (state bank)
+# In/Out: scope:mnt_bw_bank -> strips stray private patronage & locks state bank to overlord
+mnt_bw_sync_audit_state_bank = {
+	overlord = { save_temporary_scope_as = mnt_bw_host }
+	if = {
+		limit = { mnt_bank_has_private_patron = yes }
+		mnt_bw_sync_strip_stray_state_patrons = yes
+	}
+	set_local_variable = { name = mnt_bw_state_new value = 0 }
+	if = {
+		limit = {
+			OR = {
+				NOT = { has_variable = mnt_bank_patron }
+				NOT = { var:mnt_bank_patron = scope:mnt_bw_host }
+				NOT = { has_variable = mnt_bank_patron_is_state }
+				NOT = { var:mnt_bank_patron_is_state = 1 }
+			}
+		}
+		set_local_variable = { name = mnt_bw_state_new value = 1 }
+	}
+	set_variable = { name = mnt_bank_patron value = scope:mnt_bw_host }
+	set_variable = { name = mnt_bank_patron_is_state value = 1 }
+	mnt_bw_abort_war_if_patron_differs = { EXPECTED = scope:mnt_bw_host }
+	if = {
+		limit = { NOT = { has_variable = mnt_bank_patron_since_year } }
+		set_variable = { name = mnt_bank_patron_since_year value = current_year }
+	}
+	scope:mnt_bw_host = { save_temporary_scope_as = mnt_bw_patron }
+	mnt_bank_ensure_charter_with_patron = yes
+	if = {
+		limit = { mnt_bank_war_debug_enabled = yes local_var:mnt_bw_state_new = 1 }
+		scope:mnt_bw_host = {
+			debug_log = "MNT-BankWar [GetCurrentYear] STATE-LOCK host=[THIS.GetCountry.GetTag] bank=[PREV.GetCountry.GetTag]"
+		}
+	}
+}
+
+# Scope: country (private bank)
+# In/Out: scope:mnt_bw_bank, scope:mnt_bw_live_patron -> notifies human patron of default/eclipse flip
+mnt_bw_sync_notify_eclipse_flip = {
+	if = {
+		limit = { scope:mnt_bw_live_patron = { country_exists = this is_ai = no } }
+		scope:mnt_bw_bank = { save_scope_as = mnt_bw_ev_bank }
+		scope:mnt_bw_live_patron = {
+			save_scope_as = mnt_bw_ev_patron
 			if = {
-				limit = { mnt_bank_has_private_patron = yes }
-				clear_variable_list = mnt_bw_tmp_stray
-				every_related_country = {
-					type = mnt_bank_patronage
-					scope:mnt_bw_bank = { add_to_variable_list = { name = mnt_bw_tmp_stray target = prev } }
-				}
-				every_in_list = {
-					variable = mnt_bw_tmp_stray
-					save_temporary_scope_as = mnt_bw_stray_p
-					remove_relation = {
-						first = scope:mnt_bw_stray_p
-						second = scope:mnt_bw_bank
-						type = relation_type:mnt_bank_patronage
-					}
-					scope:mnt_bw_stray_p = {
-						if = {
-							limit = { country_exists = this }
-							mnt_bank_refresh_patron_slot_count = yes
-						}
-					}
-					change_local_variable = { name = mnt_bw_heals add = 1 }
-					if = {
-						limit = { mnt_bank_war_debug_enabled = yes }
-						scope:mnt_bw_bank = { scope:mnt_bw_stray_p = { debug_log = "MNT-BankWar [GetCurrentYear] AUDIT-HEAL-STRAY-STATE-PATRON bank=[PREV.GetCountry.GetTag] removed=[THIS.GetCountry.GetTag]" } }
-					}
-				}
-				clear_variable_list = mnt_bw_tmp_stray
+				limit = { has_country_modifier = recently_defaulted }
+				save_scope_value_as = { name = mnt_bw_ev_break_reason value = 2 }
 			}
-			# Lock State Bank permanently to its overlord.
-			set_local_variable = { name = mnt_bw_state_new value = 0 }
-			if = {
-				limit = {
-					OR = {
-						NOT = { has_variable = mnt_bank_patron }
-						NOT = { var:mnt_bank_patron = scope:mnt_bw_host }
-						NOT = { has_variable = mnt_bank_patron_is_state }
-						NOT = { var:mnt_bank_patron_is_state = 1 }
-					}
+			else = {
+				save_scope_value_as = { name = mnt_bw_ev_break_reason value = 3 }
+			}
+			trigger_event_non_silently = { id = mnt_bank_war.18 }
+		}
+	}
+}
+
+# Scope: country (private bank)
+# In/Out: scope:mnt_bw_bank, scope:mnt_bw_live_patron -> checks default/eclipse flip & executes if triggered
+mnt_bw_sync_check_eclipse_flip = {
+	if = {
+		limit = {
+			is_human = no
+			at_war = no
+			local_var:mnt_bw_run_ai_match = 1
+			scope:mnt_bw_live_patron = { mnt_bw_patron_eclipse_or_default = yes }
+		}
+		scope:mnt_bw_live_patron = {
+			remove_relation = {
+				first = scope:mnt_bw_live_patron
+				second = scope:mnt_bw_bank
+				type = relation_type:mnt_bank_patronage
+			}
+		}
+		set_variable = { name = mnt_bank_recently_flipped value = 1 }
+		set_local_variable = { name = mnt_bw_reason_code value = 5 }
+		mnt_bank_on_patronage_ended = yes
+		mnt_bw_sync_notify_eclipse_flip = yes
+		if = {
+			limit = { mnt_bank_war_debug_enabled = yes }
+			scope:mnt_bw_live_patron = {
+				debug_log = "MNT-BankWar [GetCurrentYear] PATRON-FLIP-TRIGGER bank=[PREV.GetCountry.GetTag] old_patron=[THIS.GetCountry.GetTag] cause=default_or_eclipse"
+			}
+		}
+	}
+	else = {
+		change_local_variable = { name = mnt_bw_priv_pat add = 1 }
+	}
+}
+
+# Scope: country (private bank)
+# In/Out: scope:mnt_bw_bank -> removes excess mnt_bank_patronage relations from mnt_bw_tmp_extras
+mnt_bw_sync_trim_extra_patrons = {
+	change_local_variable = { name = mnt_bw_inv_errs add = 1 }
+	every_in_list = {
+		variable = mnt_bw_tmp_extras
+		save_temporary_scope_as = mnt_bw_ext_p
+		remove_relation = {
+			first = scope:mnt_bw_ext_p
+			second = scope:mnt_bw_bank
+			type = relation_type:mnt_bank_patronage
+		}
+		if = {
+			limit = { mnt_bank_war_debug_enabled = yes }
+			scope:mnt_bw_bank = {
+				scope:mnt_bw_ext_p = {
+					debug_log = "MNT-BankWar [GetCurrentYear] INVARIANT-ERR type=multi_patron_trimmed bank=[PREV.GetCountry.GetTag] dropped=[THIS.GetCountry.GetTag]"
 				}
-				set_local_variable = { name = mnt_bw_state_new value = 1 }
 			}
-			set_variable = { name = mnt_bank_patron value = scope:mnt_bw_host }
-			set_variable = { name = mnt_bank_patron_is_state value = 1 }
-			if = {
-				limit = {
-					has_variable = mnt_bank_war_tier
-					var:mnt_bank_war_tier = 1
-					has_variable = mnt_bank_active_war_patron
-					NOT = { var:mnt_bank_active_war_patron = scope:mnt_bw_host }
-				}
-				set_local_variable = { name = mnt_bw_clean_reason value = 3 }
-				mnt_bank_war_cleanup = yes
+		}
+	}
+}
+
+# Scope: country (private bank)
+# In/Out: scope:mnt_bw_bank, scope:mnt_bw_live_patron -> heals missing/stale patron var on live private bank
+mnt_bw_sync_heal_live_patron_var = {
+	if = {
+		limit = { mnt_bw_patron_var_needs_heal = yes }
+		set_variable = { name = mnt_bank_patron value = scope:mnt_bw_live_patron }
+		if = {
+			limit = { NOT = { has_variable = mnt_bank_patron_since_year } }
+			set_variable = { name = mnt_bank_patron_since_year value = current_year }
+		}
+		change_local_variable = { name = mnt_bw_heals add = 1 }
+		if = {
+			limit = { mnt_bank_war_debug_enabled = yes }
+			scope:mnt_bw_live_patron = {
+				debug_log = "MNT-BankWar [GetCurrentYear] AUDIT-HEAL-MISSING-VAR bank=[PREV.GetCountry.GetTag] patron=[THIS.GetCountry.GetTag]"
 			}
-			else_if = {
-				limit = {
-					has_variable = mnt_bank_war_tier
-					var:mnt_bank_war_tier >= 2
-					has_variable = mnt_bank_active_war_patron
-					NOT = { var:mnt_bank_active_war_patron = scope:mnt_bw_host }
-				}
-				mnt_bank_war_abort_foreign_tier2_support = yes
-			}
-			if = {
-				limit = { NOT = { has_variable = mnt_bank_patron_since_year } }
-				set_variable = { name = mnt_bank_patron_since_year value = current_year }
-			}
-			scope:mnt_bw_host = { save_temporary_scope_as = mnt_bw_patron }
-			mnt_bank_ensure_charter_with_patron = yes
-			if = {
-				limit = {
-					mnt_bank_war_debug_enabled = yes
-					local_var:mnt_bw_state_new = 1
-				}
-				scope:mnt_bw_host = { debug_log = "MNT-BankWar [GetCurrentYear] STATE-LOCK host=[THIS.GetCountry.GetTag] bank=[PREV.GetCountry.GetTag]" }
-			}
+		}
+	}
+}
+
+# Scope: country (private bank)
+# In/Out: scope:mnt_bw_bank -> enforces <= 1 live patron, heals vars, ensures charter & checks eclipse flip
+mnt_bw_sync_audit_private_bank = {
+	set_variable = { name = mnt_bank_patron_is_state value = 0 }
+	set_local_variable = { name = mnt_bw_rel_cnt value = 0 }
+	clear_variable_list = mnt_bw_tmp_extras
+	every_related_country = {
+		type = mnt_bank_patronage
+		limit = { country_exists = this }
+		change_local_variable = { name = mnt_bw_rel_cnt add = 1 }
+		if = {
+			limit = { local_var:mnt_bw_rel_cnt = 1 }
+			save_temporary_scope_as = mnt_bw_live_patron
 		}
 		else = {
-			# Private bank: enforce <= 1 live mnt_bank_patronage relation.
-			set_variable = { name = mnt_bank_patron_is_state value = 0 }
-			set_local_variable = { name = mnt_bw_rel_cnt value = 0 }
-			clear_variable_list = mnt_bw_tmp_extras
-			every_related_country = {
-				type = mnt_bank_patronage
-				limit = { country_exists = this }
-				change_local_variable = { name = mnt_bw_rel_cnt add = 1 }
-				if = {
-					limit = { local_var:mnt_bw_rel_cnt = 1 }
-					save_temporary_scope_as = mnt_bw_live_patron
-				}
-				else = {
-					scope:mnt_bw_bank = { add_to_variable_list = { name = mnt_bw_tmp_extras target = prev } }
-				}
-			}
-			if = {
-				limit = { local_var:mnt_bw_rel_cnt >= 2 }
-				change_local_variable = { name = mnt_bw_inv_errs add = 1 }
-				every_in_list = {
-					variable = mnt_bw_tmp_extras
-					save_temporary_scope_as = mnt_bw_ext_p
-					remove_relation = {
-						first = scope:mnt_bw_ext_p
-						second = scope:mnt_bw_bank
-						type = relation_type:mnt_bank_patronage
-					}
-					if = {
-						limit = { mnt_bank_war_debug_enabled = yes }
-						scope:mnt_bw_bank = { scope:mnt_bw_ext_p = { debug_log = "MNT-BankWar [GetCurrentYear] INVARIANT-ERR type=multi_patron_trimmed bank=[PREV.GetCountry.GetTag] dropped=[THIS.GetCountry.GetTag]" } }
-					}
-				}
-			}
-			clear_variable_list = mnt_bw_tmp_extras
-
-			if = {
-				limit = {
-					local_var:mnt_bw_rel_cnt >= 1
-					exists = scope:mnt_bw_live_patron
-				}
-				if = {
-					limit = {
-						OR = {
-							NOT = { has_variable = mnt_bank_patron }
-							NOT = { var:mnt_bank_patron = scope:mnt_bw_live_patron }
-						}
-					}
-					set_variable = { name = mnt_bank_patron value = scope:mnt_bw_live_patron }
-					if = {
-						limit = { NOT = { has_variable = mnt_bank_patron_since_year } }
-						set_variable = { name = mnt_bank_patron_since_year value = current_year }
-					}
-					change_local_variable = { name = mnt_bw_heals add = 1 }
-					if = {
-						limit = { mnt_bank_war_debug_enabled = yes }
-						scope:mnt_bw_live_patron = { debug_log = "MNT-BankWar [GetCurrentYear] AUDIT-HEAL-MISSING-VAR bank=[PREV.GetCountry.GetTag] patron=[THIS.GetCountry.GetTag]" }
-					}
-				}
-				scope:mnt_bw_live_patron = { save_temporary_scope_as = mnt_bw_patron }
-				mnt_bank_ensure_charter_with_patron = yes
-
-				# Check AI Private Bank eclipse / default flip (only at peace, not human bank).
-				if = {
-					limit = {
-						is_human = no
-						at_war = no
-						local_var:mnt_bw_run_ai_match = 1
-						scope:mnt_bw_live_patron = {
-							at_war = no
-							OR = {
-								has_country_modifier = recently_defaulted
-								AND = {
-									is_great_power = no
-									scope:mnt_bw_bank = {
-										opinion = { target = scope:mnt_bw_live_patron value < 0 }
-									}
-								}
-							}
-						}
-					}
-					scope:mnt_bw_live_patron = {
-						remove_relation = {
-							first = scope:mnt_bw_live_patron
-							second = scope:mnt_bw_bank
-							type = relation_type:mnt_bank_patronage
-						}
-					}
-					set_variable = { name = mnt_bank_recently_flipped value = 1 }
-					set_local_variable = { name = mnt_bw_reason_code value = 5 }
-					mnt_bank_on_patronage_ended = yes
-					if = {
-						limit = {
-							scope:mnt_bw_live_patron = {
-								country_exists = this
-								is_ai = no
-							}
-						}
-						scope:mnt_bw_bank = { save_scope_as = mnt_bw_ev_bank }
-						scope:mnt_bw_live_patron = {
-							save_scope_as = mnt_bw_ev_patron
-							if = {
-								limit = { has_country_modifier = recently_defaulted }
-								save_scope_value_as = { name = mnt_bw_ev_break_reason value = 2 }
-							}
-							else = {
-								save_scope_value_as = { name = mnt_bw_ev_break_reason value = 3 }
-							}
-							trigger_event_non_silently = { id = mnt_bank_war.18 }
-						}
-					}
-					if = {
-						limit = { mnt_bank_war_debug_enabled = yes }
-						scope:mnt_bw_live_patron = { debug_log = "MNT-BankWar [GetCurrentYear] PATRON-FLIP-TRIGGER bank=[PREV.GetCountry.GetTag] old_patron=[THIS.GetCountry.GetTag] cause=default_or_eclipse" }
-					}
-				}
-				else = {
-					change_local_variable = { name = mnt_bw_priv_pat add = 1 }
-				}
-			}
-			else_if = {
-				limit = { has_variable = mnt_bank_patron }
-				remove_variable = mnt_bank_patron
-				if = { limit = { has_variable = mnt_bank_patron_since_year } remove_variable = mnt_bank_patron_since_year }
-				change_local_variable = { name = mnt_bw_heals add = 1 }
-				if = {
-					limit = { mnt_bank_war_debug_enabled = yes }
-					debug_log = "MNT-BankWar [GetCurrentYear] AUDIT-HEAL-STALE-PATRON bank=[THIS.GetCountry.GetTag]"
-				}
-			}
+			scope:mnt_bw_bank = { add_to_variable_list = { name = mnt_bw_tmp_extras target = prev } }
 		}
 	}
-
-	# Pass B2: Refresh & enforce Patron slot caps (trim excess if a GP lost GP status while holding 2 banks).
-	every_country = {
-		limit = {
-			country_exists = this
-			NOT = { country_type = building }
-			NOT = { has_reform = government_reform:banking_country }
-			any_related_country = {
-				type = mnt_bank_patronage
-				count >= 1
-			}
-		}
-		save_temporary_scope_as = mnt_bw_chk_patron
-		set_local_variable = { name = mnt_bw_p_cap value = 1 }
-		if = {
-			limit = { is_great_power = yes }
-			set_local_variable = { name = mnt_bw_p_cap value = 2 }
-		}
-		else_if = {
-			limit = { country_rank_level < 3 }
-			set_local_variable = { name = mnt_bw_p_cap value = 0 }
-		}
-		set_local_variable = { name = mnt_bw_seen value = 0 }
-		clear_variable_list = mnt_bw_tmp_overcap
-		every_related_country = {
-			type = mnt_bank_patronage
-			limit = { country_exists = this }
-			change_local_variable = { name = mnt_bw_seen add = 1 }
-			if = {
-				limit = { local_var:mnt_bw_seen > local_var:mnt_bw_p_cap }
-				scope:mnt_bw_chk_patron = { add_to_variable_list = { name = mnt_bw_tmp_overcap target = prev } }
-			}
-		}
-		every_in_list = {
-			variable = mnt_bw_tmp_overcap
-			save_temporary_scope_as = mnt_bw_bank
-			scope:mnt_bw_chk_patron = {
-				save_temporary_scope_as = mnt_bw_patron
-				remove_relation = {
-					first = scope:mnt_bw_patron
-					second = scope:mnt_bw_bank
-					type = relation_type:mnt_bank_patronage
-				}
-			}
-			change_local_variable = { name = mnt_bw_heals add = 1 }
-			set_local_variable = { name = mnt_bw_reason_code value = 6 }
-			mnt_bank_on_patronage_ended = yes
-			if = {
-				limit = { mnt_bank_war_debug_enabled = yes }
-				scope:mnt_bw_patron = { scope:mnt_bw_bank = { debug_log = "MNT-BankWar [GetCurrentYear] AUDIT-TRIM-OVERCAP patron=[PREV.GetCountry.GetTag] bank=[THIS.GetCountry.GetTag] cap=[SCOPE.GetLocalVariable('mnt_bw_p_cap').GetValue|0]" } }
-			}
-		}
-		clear_variable_list = mnt_bw_tmp_overcap
-		mnt_bank_refresh_patron_slot_count = yes
-	}
-
-	# Pass D: Run AI matching strictly when requested (yearly pulse), never on paused UI Sync/tab clicks.
 	if = {
-		limit = { local_var:mnt_bw_run_ai_match = 1 }
-		mnt_bank_patronage_ai_match_cycle = yes
+		limit = { local_var:mnt_bw_rel_cnt >= 2 }
+		mnt_bw_sync_trim_extra_patrons = yes
 	}
+	clear_variable_list = mnt_bw_tmp_extras
+	if = {
+		limit = { local_var:mnt_bw_rel_cnt >= 1 exists = scope:mnt_bw_live_patron }
+		mnt_bw_sync_heal_live_patron_var = yes
+		scope:mnt_bw_live_patron = { save_temporary_scope_as = mnt_bw_patron }
+		mnt_bank_ensure_charter_with_patron = yes
+		mnt_bw_sync_check_eclipse_flip = yes
+	}
+	else_if = {
+		limit = { has_variable = mnt_bank_patron }
+		remove_variable = mnt_bank_patron
+		if = { limit = { has_variable = mnt_bank_patron_since_year } remove_variable = mnt_bank_patron_since_year }
+		change_local_variable = { name = mnt_bw_heals add = 1 }
+		if = {
+			limit = { mnt_bank_war_debug_enabled = yes }
+			debug_log = "MNT-BankWar [GetCurrentYear] AUDIT-HEAL-STALE-PATRON bank=[THIS.GetCountry.GetTag]"
+		}
+	}
+}
 
-	# Pass C: Cache Commercial Rivals after patronage settles (same-Patron banks are never rivals).
-	mnt_bank_cache_commercial_rivals = yes
+# Scope: country (patron)
+# In/Out: trims excess private banks if patron fell below GP/Kingdom slot cap
+mnt_bw_sync_trim_one_patron = {
+	save_temporary_scope_as = mnt_bw_chk_patron
+	set_local_variable = { name = mnt_bw_p_cap value = 1 }
+	if = {
+		limit = { is_great_power = yes }
+		set_local_variable = { name = mnt_bw_p_cap value = 2 }
+	}
+	else_if = {
+		limit = { country_rank_level < 3 }
+		set_local_variable = { name = mnt_bw_p_cap value = 0 }
+	}
+	set_local_variable = { name = mnt_bw_seen value = 0 }
+	clear_variable_list = mnt_bw_tmp_overcap
+	every_related_country = {
+		type = mnt_bank_patronage
+		limit = { country_exists = this }
+		change_local_variable = { name = mnt_bw_seen add = 1 }
+		if = {
+			limit = { local_var:mnt_bw_seen > local_var:mnt_bw_p_cap }
+			scope:mnt_bw_chk_patron = { add_to_variable_list = { name = mnt_bw_tmp_overcap target = prev } }
+		}
+	}
+	every_in_list = {
+		variable = mnt_bw_tmp_overcap
+		save_temporary_scope_as = mnt_bw_bank
+		scope:mnt_bw_chk_patron = {
+			save_temporary_scope_as = mnt_bw_patron
+			remove_relation = {
+				first = scope:mnt_bw_patron
+				second = scope:mnt_bw_bank
+				type = relation_type:mnt_bank_patronage
+			}
+		}
+		change_local_variable = { name = mnt_bw_heals add = 1 }
+		set_local_variable = { name = mnt_bw_reason_code value = 6 }
+		mnt_bank_on_patronage_ended = yes
+		if = {
+			limit = { mnt_bank_war_debug_enabled = yes }
+			scope:mnt_bw_patron = {
+				scope:mnt_bw_bank = {
+					debug_log = "MNT-BankWar [GetCurrentYear] AUDIT-TRIM-OVERCAP patron=[PREV.GetCountry.GetTag] bank=[THIS.GetCountry.GetTag] cap=[SCOPE.GetLocalVariable('mnt_bw_p_cap').GetValue|0]"
+				}
+			}
+		}
+	}
+	clear_variable_list = mnt_bw_tmp_overcap
+	mnt_bank_refresh_patron_slot_count = yes
+}
 
-	# Pass E: Re-count final authoritative totals for the HEARTBEAT log (debug-only).
+# Scope: any (world)
+# In/Out: Pass E — debug-only authoritative HEARTBEAT telemetry log
+mnt_bw_sync_heartbeat_log = {
 	if = {
 		limit = { mnt_bank_war_debug_enabled = yes }
 		set_local_variable = { name = mnt_bw_tot_banks value = 0 }
@@ -688,10 +611,7 @@ mnt_bank_patronage_sync_core = {
 		set_local_variable = { name = mnt_bw_unaligned value = 0 }
 		every_in_global_list = {
 			variable = mnt_all_banks
-			limit = {
-				country_exists = this
-				has_reform = government_reform:banking_country
-			}
+			limit = { country_exists = this has_reform = government_reform:banking_country }
 			change_local_variable = { name = mnt_bw_tot_banks add = 1 }
 			if = {
 				limit = { mnt_bank_is_state_bank = yes }
@@ -710,10 +630,7 @@ mnt_bank_patronage_sync_core = {
 				country_exists = this
 				NOT = { country_type = building }
 				NOT = { has_reform = government_reform:banking_country }
-				any_related_country = {
-					type = mnt_bank_patronage
-					count >= 1
-				}
+				any_related_country = { type = mnt_bank_patronage count >= 1 }
 			}
 			change_local_variable = { name = mnt_bw_gps_active add = 1 }
 		}
@@ -721,8 +638,51 @@ mnt_bank_patronage_sync_core = {
 	}
 }
 
-# Yearly entry point (called from MnT_bank_ai_yearly_heartbeat in MnT_pulse.txt).
-# Guarded with mnt_bank_war_last_sync_year so duplicate yearly triggers cannot double-run.
+# Scope: any (world)
+# In/Out: local_var:mnt_bw_run_ai_match (0|1) -> idempotent patronage audit, slot trim, AI matching & rival cache
+mnt_bank_patronage_sync_core = {
+	set_local_variable = { name = mnt_bw_tot_banks value = 0 }
+	set_local_variable = { name = mnt_bw_priv_pat value = 0 }
+	set_local_variable = { name = mnt_bw_state_pat value = 0 }
+	set_local_variable = { name = mnt_bw_unaligned value = 0 }
+	set_local_variable = { name = mnt_bw_heals value = 0 }
+	set_local_variable = { name = mnt_bw_inv_errs value = 0 }
+	set_local_variable = { name = mnt_bw_gps_active value = 0 }
+	mnt_ensure_all_banks_list = yes
+	mnt_bw_sync_pass_a0_subjects = yes
+	every_in_global_list = {
+		variable = mnt_all_banks
+		limit = { country_exists = this has_reform = government_reform:banking_country }
+		save_temporary_scope_as = mnt_bw_bank
+		mnt_bank_prune_patron_blacklist = yes
+		mnt_bank_war_prune_exclusions = yes
+		if = {
+			limit = { mnt_bank_is_state_bank = yes }
+			mnt_bw_sync_audit_state_bank = yes
+		}
+		else = {
+			mnt_bw_sync_audit_private_bank = yes
+		}
+	}
+	every_country = {
+		limit = {
+			country_exists = this
+			NOT = { country_type = building }
+			NOT = { has_reform = government_reform:banking_country }
+			any_related_country = { type = mnt_bank_patronage count >= 1 }
+		}
+		mnt_bw_sync_trim_one_patron = yes
+	}
+	if = {
+		limit = { local_var:mnt_bw_run_ai_match = 1 }
+		mnt_bank_patronage_ai_match_cycle = yes
+	}
+	mnt_bank_cache_commercial_rivals = yes
+	mnt_bw_sync_heartbeat_log = yes
+}
+
+# Scope: any (yearly heartbeat)
+# In/Out: runs patronage sync & burgher buyout yearly check once per calendar year
 mnt_bank_patronage_yearly_update = {
 	if = {
 		limit = {
@@ -738,7 +698,8 @@ mnt_bank_patronage_yearly_update = {
 	}
 }
 
-# Manual Sync entry point (called from Stocks tab `Sync` button for instant paused verification).
+# Scope: any (manual Stocks tab Sync button)
+# In/Out: runs patronage sync core immediately with AI matching enabled
 mnt_bank_patronage_sync_now = {
 	set_local_variable = { name = mnt_bw_run_ai_match value = 1 }
 	mnt_bank_patronage_sync_core = yes
