@@ -60,6 +60,118 @@ mnt_credit_subtract_previous_market_demand = {
 	}
 }
 
+# Scope: location (market center; expects local_var:mnt_cr_c_{sup,dem})
+# In/Out: computes depth, base rate adj, surplus flag and writes mnt_credit_mkt_cache_* vars
+mnt_credit_compute_mkt_cache_adj = {
+	set_local_variable = {
+		name = mnt_cr_c_q_den
+		value = { value = local_var:mnt_cr_c_sup add = 0.1 }
+	}
+	set_local_variable = {
+		name = mnt_cr_c_q
+		value = {
+			value = local_var:mnt_cr_c_dem
+			add = 0.1
+			divide = local_var:mnt_cr_c_q_den
+			min = 0.01
+		}
+	}
+	set_local_variable = {
+		name = mnt_cr_c_sup_pos
+		value = { value = local_var:mnt_cr_c_sup min = 0 }
+	}
+	set_local_variable = {
+		name = mnt_cr_c_depth_den
+		value = { value = local_var:mnt_cr_c_sup_pos add = 6 }
+	}
+	set_local_variable = {
+		name = mnt_cr_c_depth
+		value = {
+			value = local_var:mnt_cr_c_sup_pos
+			divide = local_var:mnt_cr_c_depth_den
+			min = 0
+			max = 1
+		}
+	}
+	set_local_variable = { name = mnt_cr_c_surplus value = 0 }
+	if = {
+		limit = { local_var:mnt_cr_c_q > 1 }
+		set_local_variable = {
+			name = mnt_cr_c_short_den
+			value = { value = local_var:mnt_cr_c_q add = 14 }
+		}
+		set_local_variable = {
+			name = mnt_cr_c_base_adj
+			value = {
+				value = local_var:mnt_cr_c_q
+				subtract = 1
+				divide = local_var:mnt_cr_c_short_den
+				multiply = 0.40
+				max = 0.40
+				min = -0.065
+			}
+		}
+	}
+	else_if = {
+		limit = { local_var:mnt_cr_c_sup > 0 }
+		set_local_variable = { name = mnt_cr_c_surplus value = 1 }
+		set_local_variable = {
+			name = mnt_cr_c_base_adj
+			value = {
+				value = local_var:mnt_cr_c_q
+				subtract = 1
+				multiply = 0.09
+				min = -0.05
+				multiply = local_var:mnt_cr_c_depth
+				min = -0.065
+			}
+		}
+	}
+	else = {
+		set_local_variable = { name = mnt_cr_c_base_adj value = 0 }
+	}
+	set_variable = { name = mnt_credit_mkt_cache_supply value = local_var:mnt_cr_c_sup }
+	set_variable = { name = mnt_credit_mkt_cache_demand value = local_var:mnt_cr_c_dem }
+	set_variable = { name = mnt_credit_mkt_cache_depth value = local_var:mnt_cr_c_depth }
+	set_variable = { name = mnt_credit_mkt_cache_base_adj value = local_var:mnt_cr_c_base_adj }
+	set_variable = { name = mnt_credit_mkt_cache_surplus value = local_var:mnt_cr_c_surplus }
+}
+
+# Scope: location (market center)
+# In/Out: caches market-level credit supply, demand, depth, base rate adj & surplus flag for Day-1 country reads
+mnt_credit_refresh_market_rate_cache = {
+	if = {
+		limit = { exists = market }
+		if = {
+			limit = { has_variable = mnt_bank_stake_mkt_native_supply }
+			set_local_variable = { name = mnt_cr_c_sup value = var:mnt_bank_stake_mkt_native_supply }
+		}
+		else = {
+			set_local_variable = { name = mnt_cr_c_sup value = "market.goods_supply_in_market(goods:credit)" }
+		}
+		if = {
+			limit = { has_variable = mnt_bank_stake_mkt_total_credit }
+			change_local_variable = { name = mnt_cr_c_sup add = var:mnt_bank_stake_mkt_total_credit }
+		}
+		if = {
+			limit = {
+				has_variable = mnt_credit_quote_other_demand
+				has_variable = mnt_credit_loan_final_scale
+			}
+			set_local_variable = { name = mnt_cr_c_dem value = var:mnt_credit_quote_other_demand }
+			change_local_variable = { name = mnt_cr_c_dem add = var:mnt_credit_loan_final_scale }
+		}
+		else = {
+			set_local_variable = { name = mnt_cr_c_dem value = "market.goods_demand_in_market(goods:credit)" }
+			if = {
+				limit = { mnt_credit_loc_market_has_active_neg_demand = yes }
+				change_local_variable = { name = mnt_cr_c_dem add = var:mnt_bank_stake_mkt_neg_dem }
+			}
+		}
+		mnt_credit_compute_mkt_cache_adj = yes
+	}
+}
+
 # Scope: country
 # In/Out: incrementally updates country loan demand in its capital market (and previous market if moved)
 mnt_update_credit_loan_demand_for_country = {
@@ -103,6 +215,7 @@ mnt_update_credit_loan_demand_for_country = {
 			limit = { exists = capital.market }
 			capital.market = {
 				mnt_prepare_credit_quote_market_base = yes
+				location = { mnt_credit_refresh_market_rate_cache = yes }
 				mnt_refresh_credit_interest_for_market_players = yes
 			}
 		}
@@ -233,6 +346,7 @@ mnt_apply_credit_loan_demand_for_market = {
 		limit = { local_var:mnt_cr_loan_dem_dirty = 1 }
 		mnt_credit_swap_loan_temp_demand = yes
 	}
+	location = { mnt_credit_refresh_market_rate_cache = yes }
 }
 
 # Scope: market
@@ -283,12 +397,16 @@ mnt_recompute_credit_loan_demand_world = {
 			limit = { location = { has_variable = mnt_credit_loan_work_debt } }
 			mnt_apply_credit_loan_demand_for_market = yes
 		}
+		else_if = {
+			limit = { exists = location }
+			location = { mnt_credit_refresh_market_rate_cache = yes }
+		}
 	}
 	every_country = { mnt_apply_yearly_credit_interest = yes }
 }
 
 # Scope: location (market center, expects local_var:mnt_credit_loan_month)
-# In/Out: resets monthly loan work totals for the first country reporting into this market
+# In/Out: resets monthly loan work totals and refreshes market credit rate cache once per market on Day 1
 mnt_credit_reset_market_work_if_new_month = {
 	mnt_init_credit_loan_demand_market_values = yes
 	if = {
@@ -302,6 +420,7 @@ mnt_credit_reset_market_work_if_new_month = {
 		clear_variable_list = mnt_credit_loan_borrowers
 		set_variable = { name = mnt_credit_loan_work_debt value = 0 }
 		set_variable = { name = mnt_credit_loan_work_value value = 0 }
+		mnt_credit_refresh_market_rate_cache = yes
 	}
 }
 
@@ -352,11 +471,14 @@ mnt_credit_monthly_country = {
 		debug_log = "MNT-Credit phase=monthly-before-engine-refresh"
 		mnt_log_credit_interest_snapshot = yes
 	}
+	if = {
+		limit = { exists = capital.market.location }
+		set_local_variable = { name = mnt_credit_loan_month value = mnt_wealth_months_since_campaign_start }
+		capital.market.location = { mnt_credit_reset_market_work_if_new_month = yes }
+	}
 	mnt_apply_yearly_credit_interest = yes
 	if = {
 		limit = { exists = capital.market }
-		set_local_variable = { name = mnt_credit_loan_month value = mnt_wealth_months_since_campaign_start }
-		capital.market.location = { mnt_credit_reset_market_work_if_new_month = yes }
 		if = {
 			limit = { total_debt > 0 }
 			mnt_accumulate_credit_loan_demand_for_country = yes
@@ -419,6 +541,432 @@ mnt_clear_credit_loan_country_cache = {
 # ==============================================================================
 # AI Borrowing & Reserve-Aware Repayment Helpers (called from MnT_credit_ai_borrowing.txt)
 # ==============================================================================
+
+# Scope: any
+# In/Out: ensures global AI cheap-borrow diagnostic funnel counters are initialized
+mnt_ai_borrow_init_diag = {
+	if = {
+		limit = { NOT = { has_global_variable = mnt_cb_diag_init } }
+		set_global_variable = { name = mnt_cb_diag_init value = 1 }
+		set_global_variable = { name = mnt_cb_diag_elig_peace value = 0 }
+		set_global_variable = { name = mnt_cb_diag_blk_gold value = 0 }
+		set_global_variable = { name = mnt_cb_diag_blk_bal value = 0 }
+		set_global_variable = { name = mnt_cb_diag_blk_cap value = 0 }
+		set_global_variable = { name = mnt_cb_diag_blk_debt value = 0 }
+		set_global_variable = { name = mnt_cb_diag_ok_peace value = 0 }
+		set_global_variable = { name = mnt_cb_diag_elig_war value = 0 }
+		set_global_variable = { name = mnt_cb_diag_w_blk_gold value = 0 }
+		set_global_variable = { name = mnt_cb_diag_w_blk_cap value = 0 }
+		set_global_variable = { name = mnt_cb_diag_w_blk_debt value = 0 }
+		set_global_variable = { name = mnt_cb_diag_ok_war value = 0 }
+	}
+}
+
+# Scope: country (AI borrower; expects scope:mnt_credit_ai_old_loan, local_var:mnt_credit_ai_{refinance_amount,old_rate,rate})
+# In/Out: pays off old lender or estates, cancels old loan, refreshes creditor cache, logs debug
+mnt_ai_borrow_finalize_refi_transfer = {
+	add_gold = { value = local_var:mnt_credit_ai_refinance_amount multiply = -1 }
+	set_local_variable = { name = mnt_credit_ai_had_bank_owner value = 0 }
+	if = {
+		limit = {
+			scope:mnt_credit_ai_old_loan = {
+				exists = owner
+				owner = { country_exists = this }
+			}
+		}
+		scope:mnt_credit_ai_old_loan.owner = {
+			save_temporary_scope_as = mnt_credit_ai_old_owner
+			add_gold = local_var:mnt_credit_ai_refinance_amount
+		}
+		set_local_variable = { name = mnt_credit_ai_had_bank_owner value = 1 }
+	}
+	else = {
+		distribute_gold_to_banking_estates = local_var:mnt_credit_ai_refinance_amount
+	}
+	cancel_loan = scope:mnt_credit_ai_old_loan
+	if = {
+		limit = {
+			local_var:mnt_credit_ai_had_bank_owner = 1
+			exists = scope:mnt_credit_ai_old_owner
+		}
+		scope:mnt_credit_ai_old_owner = { save_temporary_scope_as = mnt_creditor_bank }
+		mnt_bank_refresh_creditor_debt_cache = yes
+	}
+	if = {
+		limit = { mnt_bank_ai_debug_enabled = yes }
+		debug_log = "MNT-Credit [GetCurrentYear] AI-REFI country=[THIS.GetCountry.GetTag] old_rate=[SCOPE.GetLocalVariable('mnt_credit_ai_old_rate').GetValue|3] new_rate=[SCOPE.GetLocalVariable('mnt_credit_ai_rate').GetValue|3] amt=[SCOPE.GetLocalVariable('mnt_credit_ai_refinance_amount').GetValue|1] bank_owned=[SCOPE.GetLocalVariable('mnt_credit_ai_had_bank_owner').GetValue|0]"
+	}
+}
+
+# Scope: loan (selected expensive non-bond loan; expects scope:mnt_credit_ai_borrower, local_var:mnt_credit_ai_rate)
+# In/Out: creates cheaper replacement estate loan, verifies funding, pays off old loan & sets 180d cooldown
+mnt_ai_borrow_commit_refi_loan = {
+	save_temporary_scope_as = mnt_credit_ai_old_loan
+	set_local_variable = { name = mnt_credit_ai_refinance_amount value = loan_amount }
+	set_local_variable = { name = mnt_credit_ai_old_rate value = loan_interest }
+	scope:mnt_credit_ai_borrower = {
+		set_local_variable = { name = mnt_credit_ai_loans_before value = num_loans }
+		set_local_variable = { name = mnt_credit_ai_debt_before value = total_debt }
+		set_local_variable = { name = mnt_credit_ai_gold_before value = gold }
+		create_estate_loan = {
+			amount = local_var:mnt_credit_ai_refinance_amount
+			interest = local_var:mnt_credit_ai_rate
+		}
+		set_local_variable = {
+			name = mnt_refi_debt_floor
+			value = { value = local_var:mnt_credit_ai_debt_before add = local_var:mnt_credit_ai_refinance_amount subtract = 0.01 }
+		}
+		set_local_variable = {
+			name = mnt_refi_gold_floor
+			value = { value = local_var:mnt_credit_ai_gold_before add = local_var:mnt_credit_ai_refinance_amount subtract = 0.01 }
+		}
+		if = {
+			limit = {
+				gold >= local_var:mnt_refi_gold_floor
+				OR = {
+					num_loans > local_var:mnt_credit_ai_loans_before
+					total_debt >= local_var:mnt_refi_debt_floor
+				}
+			}
+			mnt_ai_borrow_finalize_refi_transfer = yes
+		}
+		set_variable = { name = mnt_credit_ai_debt_cooldown value = 1 days = 180 }
+	}
+}
+
+# Scope: country (AI borrower; expects scope:mnt_credit_ai_borrower, local_var:mnt_credit_ai_rate)
+# In/Out: replaces highest-interest eligible non-bond loan when live rates fell >= 0.5pp & >= 20%
+mnt_ai_borrow_try_refinance = {
+	if = {
+		limit = {
+			num_loans > 0
+			gold >= 0
+		}
+		ordered_loan = {
+			limit = {
+				mnt_ai_loan_is_refinanceable = {
+					BORROWER = scope:mnt_credit_ai_borrower
+					RATE = local_var:mnt_credit_ai_rate
+				}
+			}
+			order_by = loan_interest
+			max = 1
+			check_range_bounds = no
+			mnt_ai_borrow_commit_refi_loan = yes
+		}
+	}
+}
+
+# Scope: country (eligible peacetime AI borrower; expects local_var:mnt_credit_ai_rate)
+# In/Out: rolls probability and issues cheap peacetime bond/estate loan
+mnt_ai_borrow_roll_peace_loan = {
+	set_local_variable = { name = mnt_credit_cheap_prob value = 40 }
+	if = {
+		limit = { estate_loan_interest < 0.02 }
+		set_local_variable = { name = mnt_credit_cheap_prob value = 95 }
+	}
+	else_if = {
+		limit = { estate_loan_interest < 0.03 }
+		set_local_variable = { name = mnt_credit_cheap_prob value = 65 }
+	}
+	random = {
+		chance = { value = local_var:mnt_credit_cheap_prob }
+		set_local_variable = { name = mnt_credit_ai_cheap_size value = country_estate_loan_size }
+		mnt_ai_issue_bond_or_estate_loan = yes
+		set_variable = { name = mnt_credit_ai_debt_cooldown value = 1 days = 180 }
+		change_global_variable = { name = mnt_cb_diag_ok_peace add = 1 }
+		if = {
+			limit = { mnt_bank_ai_debug_enabled = yes }
+			set_local_variable = { name = mnt_credit_ai_cheap_debt_aft value = total_debt }
+			debug_log = "MNT-Credit [GetCurrentYear] AI-CHEAP-BORROW mode=peace country=[THIS.GetCountry.GetTag] rate=[SCOPE.GetLocalVariable('mnt_credit_ai_rate').GetValue|3] size=[SCOPE.GetLocalVariable('mnt_credit_ai_cheap_size').GetValue|1] debt_after=[SCOPE.GetLocalVariable('mnt_credit_ai_cheap_debt_aft').GetValue|1]"
+		}
+	}
+}
+
+# Scope: country (AI borrower; expects local_var:mnt_credit_ai_rate)
+# In/Out: Path 1 peacetime cheap investment borrowing (< 4% interest) with funnel diagnostics
+mnt_ai_borrow_try_peace = {
+	if = {
+		limit = {
+			NOT = { has_variable = mnt_credit_ai_debt_cooldown }
+			at_war = no
+			estate_loan_interest < 0.04
+			gold >= 0
+		}
+		change_global_variable = { name = mnt_cb_diag_elig_peace add = 1 }
+		if = {
+			limit = { gold >= { value = monthly_income_total multiply = 12 } }
+			change_global_variable = { name = mnt_cb_diag_blk_gold add = 1 }
+		}
+		else_if = {
+			limit = { monthly_balance <= 0 }
+			change_global_variable = { name = mnt_cb_diag_blk_bal add = 1 }
+		}
+		else_if = {
+			limit = {
+				OR = {
+					country_estate_loan_size <= 0
+					country_estate_loan_size > country_loan_capacity
+				}
+			}
+			change_global_variable = { name = mnt_cb_diag_blk_cap add = 1 }
+		}
+		else_if = {
+			limit = { total_debt >= { value = country_loan_capacity multiply = 0.50 } }
+			change_global_variable = { name = mnt_cb_diag_blk_debt add = 1 }
+		}
+		else = {
+			mnt_ai_borrow_roll_peace_loan = yes
+		}
+	}
+}
+
+# Scope: country (warring AI borrower)
+# In/Out: saves scope:mnt_war_opponent and computes mnt_war_{desperate,winning_easy,gold_cap_mult,debt_cap_frac} & mnt_ai_war_eff_bias
+mnt_ai_borrow_war_eval_caps = {
+	set_local_variable = { name = mnt_war_desperate value = 0 }
+	set_local_variable = { name = mnt_war_winning_easy value = 0 }
+	if = { limit = { exists = scope:mnt_war_opponent } clear_saved_scope = mnt_war_opponent }
+	ordered_country_at_war_with = {
+		order_by = military_strength
+		max = 1
+		check_range_bounds = no
+		save_temporary_scope_as = mnt_war_opponent
+	}
+	if = {
+		limit = { mnt_ai_war_borrower_desperate = yes }
+		set_local_variable = { name = mnt_war_desperate value = 1 }
+	}
+	if = {
+		limit = {
+			lowest_war_score >= 15
+			monthly_balance >= 0
+		}
+		set_local_variable = { name = mnt_war_winning_easy value = 1 }
+	}
+	mnt_compute_ai_war_debt_risk_bias = yes
+	set_local_variable = { name = mnt_ai_war_eff_bias value = local_var:mnt_ai_risk_bias }
+	if = {
+		limit = {
+			local_var:mnt_ai_pers_def_only = 1
+			local_var:mnt_ai_war_eff_bias < 0
+			mnt_bank_war_borrower_under_pressure = yes
+		}
+		set_local_variable = { name = mnt_ai_war_eff_bias value = 0 }
+	}
+	set_local_variable = { name = mnt_war_gold_cap_mult value = 10 }
+	set_local_variable = { name = mnt_war_debt_cap_frac value = 0.55 }
+	if = {
+		limit = { local_var:mnt_war_desperate = 1 }
+		set_local_variable = { name = mnt_war_gold_cap_mult value = 18 }
+		set_local_variable = { name = mnt_war_debt_cap_frac value = 0.80 }
+	}
+	else_if = {
+		limit = { mnt_bank_war_borrower_under_pressure = yes }
+		set_local_variable = { name = mnt_war_gold_cap_mult value = 15 }
+		set_local_variable = { name = mnt_war_debt_cap_frac value = 0.72 }
+	}
+	else_if = {
+		limit = { local_var:mnt_war_winning_easy = 1 }
+		set_local_variable = { name = mnt_war_gold_cap_mult value = 4 }
+		set_local_variable = { name = mnt_war_debt_cap_frac value = 0.35 }
+	}
+	set_local_variable = {
+		name = mnt_war_gold_cap_mult
+		value = {
+			value = local_var:mnt_ai_war_eff_bias
+			multiply = 6
+			add = local_var:mnt_war_gold_cap_mult
+			min = 3
+			max = 22
+		}
+	}
+	set_local_variable = {
+		name = mnt_war_debt_cap_frac
+		value = {
+			value = local_var:mnt_ai_war_eff_bias
+			multiply = 0.25
+			add = local_var:mnt_war_debt_cap_frac
+			min = 0.25
+			max = 0.85
+		}
+	}
+}
+
+# Scope: country (warring AI borrower after bank-first step found no lender)
+# In/Out: rolls probability and issues fallback bond/estate loan or sets 60d cooldown on blk_cap
+mnt_ai_borrow_war_fallback_loan = {
+	if = {
+		limit = {
+			NAND = {
+				modifier:can_sell_bonds = yes
+				bond_capacity > 0
+				modifier:bond_interest <= estate_loan_interest
+			}
+			OR = {
+				country_estate_loan_size <= 0
+				country_estate_loan_size > country_loan_capacity
+			}
+		}
+		change_global_variable = { name = mnt_cb_diag_w_blk_cap add = 1 }
+		set_variable = { name = mnt_credit_ai_debt_cooldown value = 1 days = 60 }
+	}
+	else = {
+		set_local_variable = { name = mnt_credit_war_prob value = 20 }
+		if = {
+			limit = { local_var:mnt_war_desperate = 1 }
+			set_local_variable = { name = mnt_credit_war_prob value = 75 }
+		}
+		else_if = {
+			limit = { mnt_bank_war_borrower_under_pressure = yes }
+			set_local_variable = { name = mnt_credit_war_prob value = 55 }
+		}
+		else_if = {
+			limit = { local_var:mnt_war_winning_easy = 1 }
+			set_local_variable = { name = mnt_credit_war_prob value = 10 }
+		}
+		if = {
+			limit = {
+				OR = {
+					monthly_balance < 0
+					war_exhaustion >= 3
+				}
+			}
+			change_local_variable = { name = mnt_credit_war_prob add = 20 }
+		}
+		if = {
+			limit = { estate_loan_interest < 0.06 }
+			change_local_variable = { name = mnt_credit_war_prob add = 20 }
+		}
+		else_if = {
+			limit = { estate_loan_interest < 0.09 }
+			change_local_variable = { name = mnt_credit_war_prob add = 10 }
+		}
+		else_if = {
+			limit = {
+				local_var:mnt_war_desperate = 0
+				estate_loan_interest >= 0.20
+			}
+			change_local_variable = { name = mnt_credit_war_prob subtract = 35 }
+		}
+		else_if = {
+			limit = {
+				local_var:mnt_war_desperate = 0
+				estate_loan_interest >= 0.15
+			}
+			change_local_variable = { name = mnt_credit_war_prob subtract = 20 }
+		}
+		set_local_variable = {
+			name = mnt_credit_war_prob
+			value = {
+				value = local_var:mnt_ai_war_eff_bias
+				multiply = 40
+				add = local_var:mnt_credit_war_prob
+			}
+		}
+		if = {
+			limit = { local_var:mnt_ai_pers_rate_sens = 1 }
+			if = {
+				limit = { estate_loan_interest < 0.06 }
+				change_local_variable = { name = mnt_credit_war_prob add = 12 }
+			}
+			else_if = {
+				limit = { estate_loan_interest >= 0.08 }
+				change_local_variable = { name = mnt_credit_war_prob subtract = 10 }
+			}
+		}
+		set_local_variable = {
+			name = mnt_credit_war_prob
+			value = { value = local_var:mnt_credit_war_prob min = 5 max = 95 }
+		}
+		random = {
+			chance = { value = local_var:mnt_credit_war_prob }
+			set_local_variable = { name = mnt_credit_ai_cheap_size value = country_estate_loan_size }
+			mnt_ai_issue_bond_or_estate_loan = yes
+			if = {
+				limit = { local_var:mnt_war_desperate = 1 }
+				set_variable = { name = mnt_credit_ai_debt_cooldown value = 1 days = 75 }
+			}
+			else = {
+				set_variable = { name = mnt_credit_ai_debt_cooldown value = 1 days = 120 }
+			}
+			change_global_variable = { name = mnt_cb_diag_ok_war add = 1 }
+			if = {
+				limit = { mnt_bank_ai_debug_enabled = yes }
+				set_local_variable = { name = mnt_credit_ai_cheap_debt_aft value = total_debt }
+				debug_log = "MNT-Credit [GetCurrentYear] AI-CHEAP-BORROW mode=war country=[THIS.GetCountry.GetTag] rate=[SCOPE.GetLocalVariable('mnt_credit_ai_rate').GetValue|3] size=[SCOPE.GetLocalVariable('mnt_credit_ai_cheap_size').GetValue|1] debt_after=[SCOPE.GetLocalVariable('mnt_credit_ai_cheap_debt_aft').GetValue|1]"
+			}
+		}
+	}
+}
+
+# Scope: country (warring AI borrower passing dynamic caps)
+# In/Out: attempts bank-first war-chest loan, else falls back to bonds/estate loans
+mnt_ai_borrow_war_exec_lending = {
+	mnt_ai_borrow_war_eval_caps = yes
+	if = {
+		limit = { gold >= { value = monthly_income_total multiply = local_var:mnt_war_gold_cap_mult } }
+		change_global_variable = { name = mnt_cb_diag_w_blk_gold add = 1 }
+		set_variable = { name = mnt_credit_ai_debt_cooldown value = 1 days = 60 }
+	}
+	else_if = {
+		limit = { total_debt >= { value = country_loan_capacity multiply = local_var:mnt_war_debt_cap_frac } }
+		change_global_variable = { name = mnt_cb_diag_w_blk_debt add = 1 }
+		set_variable = { name = mnt_credit_ai_debt_cooldown value = 1 days = 60 }
+	}
+	else = {
+		set_local_variable = { name = mnt_war_got_bank value = 0 }
+		set_local_variable = { name = mnt_war_bk_declined value = 0 }
+		if = {
+			limit = { mnt_ai_war_eligible_for_bank_first = yes }
+			set_local_variable = { name = mnt_war_loans_pre_bk value = num_loans }
+			mnt_bank_try_offer_war_chest_to_this = yes
+			if = {
+				limit = { num_loans > local_var:mnt_war_loans_pre_bk }
+				set_local_variable = { name = mnt_war_got_bank value = 1 }
+				set_variable = { name = mnt_credit_ai_debt_cooldown value = 1 days = 90 }
+				change_global_variable = { name = mnt_cb_diag_ok_war add = 1 }
+			}
+			else_if = {
+				limit = { local_var:mnt_war_bk_declined = 1 }
+				set_local_variable = { name = mnt_war_got_bank value = 1 }
+				set_variable = { name = mnt_credit_ai_debt_cooldown value = 1 days = 90 }
+			}
+		}
+		if = {
+			limit = { local_var:mnt_war_got_bank = 0 }
+			mnt_ai_borrow_war_fallback_loan = yes
+		}
+	}
+}
+
+# Scope: country (AI borrower)
+# In/Out: Path 2 bank-first wartime borrowing with 60d cooldown on blocked paths
+mnt_ai_borrow_try_war = {
+	if = {
+		limit = {
+			NOT = { has_variable = mnt_credit_ai_debt_cooldown }
+			at_war = yes
+			gold >= 0
+			estate_loan_interest < 0.25
+			num_loans < 16
+		}
+		change_global_variable = { name = mnt_cb_diag_elig_war add = 1 }
+		if = {
+			limit = { gold >= { value = monthly_income_total multiply = 22 } }
+			change_global_variable = { name = mnt_cb_diag_w_blk_gold add = 1 }
+			set_variable = { name = mnt_credit_ai_debt_cooldown value = 1 days = 60 }
+		}
+		else_if = {
+			limit = { total_debt >= { value = country_loan_capacity multiply = 0.85 } }
+			change_global_variable = { name = mnt_cb_diag_w_blk_debt add = 1 }
+			set_variable = { name = mnt_credit_ai_debt_cooldown value = 1 days = 60 }
+		}
+		else = {
+			mnt_ai_borrow_war_exec_lending = yes
+		}
+	}
+}
 
 # Scope: country (AI borrower)
 # In/Out: issues perpetual bonds when unlocked & cheaper than estate rate, else creates estate loan
