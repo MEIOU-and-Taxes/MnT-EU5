@@ -42,19 +42,26 @@ mnt_stock_rebuild_viewed_companies = {
 }
 
 # Scope: country (company)
-# In/Out: scope:mnt_sh_entry -> records live Crown/BBC holder's positive share count into mnt_sh_sort_qty
+# In/Out: scope:mnt_sh_entry, local_var:mnt_sh_full_view -> records live Crown/BBC holder (view map or inline top1) or queues leaving
 mnt_stock_pie_record_live_crown = {
 	if = {
-		limit = {
-			has_variable_map = mnt_stock_shares_map
-			is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_sh_entry }
-		}
+		limit = { mnt_stock_has_map_key = { MAP = mnt_stock_shares_map KEY = scope:mnt_sh_entry } }
 		set_local_variable = { name = mnt_sh_q value = "variable_map(mnt_stock_shares_map|scope:mnt_sh_entry)" }
 		if = {
 			limit = { local_var:mnt_sh_q > 0 }
-			add_to_local_variable_map = { name = mnt_sh_sort_qty key = scope:mnt_sh_entry value = local_var:mnt_sh_q }
+			if = {
+				limit = { local_var:mnt_sh_full_view = 1 }
+				add_to_local_variable_map = { name = mnt_sh_sort_qty key = scope:mnt_sh_entry value = local_var:mnt_sh_q }
+			}
+			else_if = {
+				limit = { local_var:mnt_sh_q > local_var:mnt_sh_top1_q }
+				set_local_variable = { name = mnt_sh_top1_q value = local_var:mnt_sh_q }
+				scope:mnt_sh_entry = { save_temporary_scope_as = mnt_sh_sorted }
+			}
 		}
+		else = { add_to_local_variable_list = { name = mnt_sh_leaving target = scope:mnt_sh_entry } }
 	}
+	else = { add_to_local_variable_list = { name = mnt_sh_leaving target = scope:mnt_sh_entry } }
 }
 
 # Scope: country (company). Assigns top-N holder & pct slot N (1..5).
@@ -69,10 +76,7 @@ mnt_stock_view_rank_crown_holder = {
 	add_to_local_variable_list = { name = mnt_sh_sorted_tmp target = scope:mnt_sh_sorted }
 	set_local_variable = { name = mnt_sh_this_pct value = 0 }
 	if = {
-		limit = {
-			has_variable = mnt_stock_total_shares
-			var:mnt_stock_total_shares > 0
-		}
+		limit = { mnt_stock_has_total_shares = yes }
 		set_local_variable = { name = mnt_sh_this_q value = "local_variable_map(mnt_sh_sort_qty|scope:mnt_sh_sorted)" }
 		set_local_variable = {
 			name = mnt_sh_this_pct
@@ -91,11 +95,61 @@ mnt_stock_view_rank_crown_holder = {
 	}
 }
 
+# Scope: country (holder). Removes holder from scope:mnt_stock_pie_co shareholders unless still live with >0 shares.
+mnt_stock_crown_prune_leaving_one = {
+	save_temporary_scope_as = mnt_sh_gone
+	if = {
+		limit = {
+			country_exists = this
+			scope:mnt_stock_pie_co = {
+				mnt_stock_has_map_key = { MAP = mnt_stock_shares_map KEY = scope:mnt_sh_gone }
+				"variable_map(mnt_stock_shares_map|scope:mnt_sh_gone)" > 0
+			}
+		}
+	}
+	else = {
+		scope:mnt_stock_pie_co = { remove_list_variable = { name = mnt_stock_shareholders target = scope:mnt_sh_gone } }
+	}
+}
+
+# Scope: country (company). Emits full descending Crown shareholder list & top-5 ranking from mnt_sh_sort_qty.
+mnt_stock_crown_emit_full_view = {
+	clear_local_variable_list = mnt_sh_sorted_tmp
+	set_local_variable = { name = mnt_sh_rank value = 0 }
+	ordered_in_list = {
+		variable = mnt_stock_shareholders
+		limit = {
+			country_exists = this
+			has_local_variable_map = mnt_sh_sort_qty
+			is_key_in_local_variable_map = { name = mnt_sh_sort_qty target = this }
+		}
+		order_by = { value = "local_variable_map(mnt_sh_sort_qty|this)" }
+		max = 9999
+		check_range_bounds = no
+		save_temporary_scope_as = mnt_sh_sorted
+		change_local_variable = { name = mnt_sh_rank add = 1 }
+		scope:mnt_stock_pie_co = { mnt_stock_view_rank_crown_holder = yes }
+	}
+	mnt_stock_inv_rebuild_list_from_local = {
+		LOCAL_LIST = mnt_sh_sorted_tmp
+		TARGET_LIST = mnt_stock_shareholders
+		TARGET_SCOPE = mnt_stock_pie_co
+	}
+	mnt_ops_clear_lmap = { MAP = mnt_sh_sort_qty }
+}
+
 # Scope: country (company)
-# In/Out: FULL_VIEW (yes/no), scope:mnt_stock_pie_co -> single-pass Crown prune + top1 (or full view sort)
+# In/Out: FULL_VIEW (yes/no), scope:mnt_stock_pie_co -> single-pass Crown prune + inline top1 (or full view sort)
 mnt_stock_sort_crown_core = {
 	clear_local_variable_list = mnt_sh_joining
-	mnt_ops_clear_lmap = { MAP = mnt_sh_sort_qty }
+	clear_local_variable_list = mnt_sh_leaving
+	set_local_variable = { name = mnt_sh_top1_q value = 0 }
+	if = {
+		limit = { always = $FULL_VIEW$ }
+		set_local_variable = { name = mnt_sh_full_view value = 1 }
+		mnt_ops_clear_lmap = { MAP = mnt_sh_sort_qty }
+	}
+	else = { set_local_variable = { name = mnt_sh_full_view value = 0 } }
 	every_in_list = {
 		variable = mnt_stock_shareholders
 		save_temporary_scope_as = mnt_sh_entry
@@ -104,12 +158,9 @@ mnt_stock_sort_crown_core = {
 			scope:mnt_stock_pie_co = { mnt_stock_pie_record_live_crown = yes }
 		}
 		else = {
+			add_to_local_variable_list = { name = mnt_sh_leaving target = this }
 			scope:mnt_stock_pie_co = {
-				mnt_stock_reclaim_dead_crown_core = {
-					HOLDER_SCOPE = mnt_sh_entry
-					DEFER_JOIN = yes
-					REMOVE_FROM_LIST = no
-				}
+				mnt_stock_reclaim_dead_crown_core = { HOLDER_SCOPE = mnt_sh_entry DEFER_JOIN = yes REMOVE_FROM_LIST = no }
 			}
 		}
 	}
@@ -118,86 +169,33 @@ mnt_stock_sort_crown_core = {
 		every_in_local_list = {
 			variable = mnt_sh_joining
 			save_temporary_scope_as = mnt_sh_joiner
-			scope:mnt_stock_pie_co = {
-				add_to_variable_list = { name = mnt_stock_shareholders target = scope:mnt_sh_joiner }
-			}
+			scope:mnt_stock_pie_co = { add_to_variable_list = { name = mnt_stock_shareholders target = scope:mnt_sh_joiner } }
 		}
 		clear_local_variable_list = mnt_sh_joining
 	}
-	clear_local_variable_list = mnt_sh_leaving
-	every_in_list = {
-		variable = mnt_stock_shareholders
-		limit = {
-			NAND = {
-				country_exists = this
-				has_local_variable_map = mnt_sh_sort_qty
-				is_key_in_local_variable_map = { name = mnt_sh_sort_qty target = this }
-			}
+	if = {
+		limit = { has_local_variable_list = mnt_sh_leaving }
+		every_in_local_list = {
+			variable = mnt_sh_leaving
+			mnt_stock_crown_prune_leaving_one = yes
 		}
-		add_to_local_variable_list = { name = mnt_sh_leaving target = this }
+		clear_local_variable_list = mnt_sh_leaving
 	}
-	every_in_local_list = {
-		variable = mnt_sh_leaving
-		save_temporary_scope_as = mnt_sh_gone
-		scope:mnt_stock_pie_co = { remove_list_variable = { name = mnt_stock_shareholders target = scope:mnt_sh_gone } }
-	}
-	clear_local_variable_list = mnt_sh_leaving
-	set_local_variable = { name = mnt_sh_top1_found value = 0 }
 	if = {
 		limit = { always = $FULL_VIEW$ }
-		clear_local_variable_list = mnt_sh_sorted_tmp
-		set_local_variable = { name = mnt_sh_rank value = 0 }
-		ordered_in_list = {
-			variable = mnt_stock_shareholders
-			limit = {
-				country_exists = this
-				has_local_variable_map = mnt_sh_sort_qty
-				is_key_in_local_variable_map = { name = mnt_sh_sort_qty target = this }
-			}
-			order_by = { value = "local_variable_map(mnt_sh_sort_qty|this)" }
-			max = 9999
-			check_range_bounds = no
-			save_temporary_scope_as = mnt_sh_sorted
-			change_local_variable = { name = mnt_sh_rank add = 1 }
-			scope:mnt_stock_pie_co = { mnt_stock_view_rank_crown_holder = yes }
-		}
-		mnt_stock_inv_rebuild_list_from_local = {
-			LOCAL_LIST = mnt_sh_sorted_tmp
-			TARGET_LIST = mnt_stock_shareholders
-			TARGET_SCOPE = mnt_stock_pie_co
-		}
+		mnt_stock_crown_emit_full_view = yes
 	}
-	else = {
-		ordered_in_list = {
-			variable = mnt_stock_shareholders
-			limit = {
-				country_exists = this
-				has_local_variable_map = mnt_sh_sort_qty
-				is_key_in_local_variable_map = { name = mnt_sh_sort_qty target = this }
-			}
-			order_by = { value = "local_variable_map(mnt_sh_sort_qty|this)" }
-			max = 1
-			check_range_bounds = no
-			save_temporary_scope_as = mnt_sh_sorted
-			set_local_variable = { name = mnt_sh_top1_found value = 1 }
-		}
-	}
-	if = {
-		limit = { local_var:mnt_sh_top1_found = 1 }
+	else_if = {
+		limit = { local_var:mnt_sh_top1_q > 0 }
 		set_variable = { name = mnt_stock_top1_holder value = scope:mnt_sh_sorted }
 		if = {
-			limit = { has_variable = mnt_stock_total_shares var:mnt_stock_total_shares > 0 }
+			limit = { mnt_stock_has_total_shares = yes }
 			set_variable = {
 				name = mnt_stock_top1_pct
-				value = {
-					value = "local_variable_map(mnt_sh_sort_qty|scope:mnt_sh_sorted)"
-					divide = var:mnt_stock_total_shares
-					multiply = 100
-				}
+				value = { value = local_var:mnt_sh_top1_q divide = var:mnt_stock_total_shares multiply = 100 }
 			}
 		}
 	}
-	mnt_ops_clear_lmap = { MAP = mnt_sh_sort_qty }
 }
 
 # Scope: country (company)
@@ -235,7 +233,7 @@ mnt_stock_build_shareholder_view = {
 	set_local_variable = { name = mnt_sh_full_view value = 1 }
 	mnt_stock_est_for_all_3_pfx = { EFFECT = mnt_stock_sort_estate_core }
 	if = {
-		limit = { has_variable = mnt_stock_total_shares var:mnt_stock_total_shares > 0 }
+		limit = { mnt_stock_has_total_shares = yes }
 		if = {
 			limit = { var:mnt_stock_sh_crown_tot > 0 }
 			set_variable = {
@@ -245,11 +243,7 @@ mnt_stock_build_shareholder_view = {
 		}
 		set_local_variable = {
 			name = mnt_pie_est_tot_sh
-			value = {
-				value = var:mnt_stock_sh_burgher_tot
-				add = var:mnt_stock_sh_noble_tot
-				add = var:mnt_stock_sh_commoner_tot
-			}
+			value = { value = var:mnt_stock_sh_burgher_tot add = var:mnt_stock_sh_noble_tot add = var:mnt_stock_sh_commoner_tot }
 		}
 		if = {
 			limit = { local_var:mnt_pie_est_tot_sh > 0 }
@@ -265,7 +259,13 @@ mnt_stock_build_shareholder_view = {
 			}
 		}
 		if = {
-			limit = { has_variable = mnt_stock_public_float var:mnt_stock_public_float > 0 }
+			limit = {
+				mnt_stock_var_cmp = {
+					VAR = mnt_stock_public_float
+					OP = >
+					VAL = 0
+				}
+			}
 			set_variable = {
 				name = mnt_stock_float_pie_pct
 				value = { value = var:mnt_stock_public_float divide = var:mnt_stock_total_shares multiply = 100 }
@@ -394,8 +394,7 @@ mnt_stock_update_top1_holder = {
 	set_variable = { name = mnt_stock_top1_pct value = 0 }
 	if = {
 		limit = {
-			has_variable = mnt_stock_total_shares
-			var:mnt_stock_total_shares > 0
+			mnt_stock_has_total_shares = yes
 			has_variable_map = mnt_stock_shares_map
 			has_variable_list = mnt_stock_shareholders
 		}
@@ -411,11 +410,7 @@ mnt_stock_update_top1_holder = {
 			set_variable = { name = mnt_stock_top1_holder value = scope:mnt_top1_best }
 			set_variable = {
 				name = mnt_stock_top1_pct
-				value = {
-					value = local_var:mnt_top1_best_q
-					divide = var:mnt_stock_total_shares
-					multiply = 100
-				}
+				value = { value = local_var:mnt_top1_best_q divide = var:mnt_stock_total_shares multiply = 100 }
 			}
 		}
 	}
