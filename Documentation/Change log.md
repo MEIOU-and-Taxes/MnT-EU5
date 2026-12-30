@@ -14,6 +14,7 @@
   - Exempted Yuan in Age 1 and active Red Turban Rebellions contenders from generic Decline of Empire, added Mongolian language to the Warring State reform, lowered China restoration (`CHI_f`) to 60% of China Proper (for Chinese, Jurchen, and Mongolian cultures), and exiled rump Yuan on RTR timeout so the Mandate can be restored
 #### Bugfixes
 - Fixed a bug where foreign buildings could drain the local population into banks and companies; corporate BBNs now use regional zero-pop corporate cultures
+- Fixed allies breaking alliances with large countries in Age 4+ over "Disarmed Standing Army": standing-army penalties for alliances, guarantees, and defensive leagues now scale proportionally against the evaluating ally's own regular army (adjusted for smaller realms by relative tax base) instead of vanilla expected army size
 
 
 ### Initial test-release v0.1
