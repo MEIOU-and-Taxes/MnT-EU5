@@ -6,6 +6,66 @@
 # Crash Contagion Helpers (Leverage, Burgher, Estate Stress, Hub, Bank Domino)
 # ==============================================================================
 
+# Scope: country (listed company)
+# In/Out: DROP_LOCAL, FLOOR, PREV_LOCAL, NEW_LOCAL -> applies floored sentiment drop & records prev/new locals
+mnt_stock_crash_apply_sent_drop = {
+	set_local_variable = { name = $PREV_LOCAL$ value = 1.0 }
+	if = {
+		limit = { has_variable = mnt_stock_sentiment }
+		set_local_variable = { name = $PREV_LOCAL$ value = var:mnt_stock_sentiment }
+	}
+	set_variable = {
+		name = mnt_stock_sentiment
+		value = {
+			value = local_var:$PREV_LOCAL$
+			subtract = local_var:$DROP_LOCAL$
+			min = $FLOOR$
+		}
+	}
+	set_local_variable = { name = $NEW_LOCAL$ value = var:mnt_stock_sentiment }
+}
+
+# Scope: country (holder)
+# In/Out: raises post-crash liquidity stress window to at least 6 months
+mnt_stock_crash_set_stress_floor = {
+	if = {
+		limit = {
+			OR = {
+				NOT = { has_variable = mnt_stock_liquidity_stress_months }
+				var:mnt_stock_liquidity_stress_months < 6
+			}
+		}
+		set_variable = { name = mnt_stock_liquidity_stress_months value = 6 }
+	}
+}
+
+# Scope: country (holder or hub owner)
+# In/Out: KIND (1=burgher, 2=hub), LOSS_LOCAL, scope:mnt_sw_crash_co -> fires human crash alert if shock >= threshold
+mnt_stock_crash_notify_human = {
+	set_local_variable = {
+		name = mnt_sw_alert_thresh
+		value = {
+			value = monthly_income_total
+			multiply = 2
+			min = 50
+		}
+	}
+	if = {
+		limit = {
+			is_ai = no
+			NOT = { has_variable = mnt_ev_crash_cd }
+			NOT = { has_variable = mnt_ev_crash_kind }
+			NOT = { has_variable = mnt_stock_mute_minor_alerts }
+			local_var:$LOSS_LOCAL$ >= local_var:mnt_sw_alert_thresh
+		}
+		scope:mnt_sw_crash_co = { save_scope_as = mnt_ev_co }
+		set_variable = { name = mnt_ev_crash_cd value = 1 days = 365 }
+		set_variable = { name = mnt_ev_crash_kind value = $KIND$ }
+		set_variable = { name = mnt_ev_crash_loss value = local_var:$LOSS_LOCAL$ }
+		trigger_event_non_silently = { id = mnt_stock_ev.10 }
+	}
+}
+
 # Scope: country (company). Computes leverage multiplier and safe share/float locals.
 mnt_stock_crash_compute_leverage = {
 	if = {
@@ -154,40 +214,11 @@ mnt_stock_crash_burgher_apply_holder = {
 		mnt_stock_crash_burgher_hit_city = yes
 	}
 	# Trigger 6 months of post-crash liquidity stress selling (Step 3a).
-	if = {
-		limit = {
-			OR = {
-				NOT = { has_variable = mnt_stock_liquidity_stress_months }
-				var:mnt_stock_liquidity_stress_months < 6
-			}
-		}
-		set_variable = { name = mnt_stock_liquidity_stress_months value = 6 }
-	}
+	mnt_stock_crash_set_stress_floor = yes
 	set_local_variable = { name = mnt_sw_new_stress value = var:mnt_stock_liquidity_stress_months }
 	change_local_variable = { name = mnt_sw_burgher_holders_hit add = 1 }
 	change_local_variable = { name = mnt_sw_burgher_grand_total add = local_var:mnt_sw_holder_shock }
-	set_local_variable = {
-		name = mnt_sw_alert_thresh
-		value = {
-			value = monthly_income_total
-			multiply = 2
-			min = 50
-		}
-	}
-	if = {
-		limit = {
-			is_ai = no
-			NOT = { has_variable = mnt_ev_crash_cd }
-			NOT = { has_variable = mnt_ev_crash_kind }
-			NOT = { has_variable = mnt_stock_mute_minor_alerts }
-			local_var:mnt_sw_holder_shock >= local_var:mnt_sw_alert_thresh
-		}
-		scope:mnt_sw_crash_co = { save_scope_as = mnt_ev_co }
-		set_variable = { name = mnt_ev_crash_cd value = 1 days = 365 }
-		set_variable = { name = mnt_ev_crash_kind value = 1 }
-		set_variable = { name = mnt_ev_crash_loss value = local_var:mnt_sw_holder_shock }
-		trigger_event_non_silently = { id = mnt_stock_ev.10 }
-	}
+	mnt_stock_crash_notify_human = { KIND = 1 LOSS_LOCAL = mnt_sw_holder_shock }
 	if = {
 		limit = { mnt_stock_market_debug_logging = yes }
 		scope:mnt_sw_crash_co = {
@@ -288,19 +319,6 @@ mnt_stock_crash_burgher_eval_holder = {
 	}
 }
 
-# Scope: country (holder). Evaluates one burgher shareholder for crash contagion.
-mnt_stock_crash_burgher_one_holder = {
-	save_temporary_scope_as = mnt_sw_holder
-	if = {
-		limit = {
-			country_exists = this
-			NOT = { country_type = building }
-			country_has_estate = estate_type:burghers_estate
-		}
-		mnt_stock_crash_burgher_eval_holder = yes
-	}
-}
-
 # Scope: country (company). Runs Burgher Shareholder Shock pass.
 mnt_stock_crash_burgher_pass = {
 	set_local_variable = { name = mnt_sw_burgher_holders_hit value = 0 }
@@ -309,28 +327,24 @@ mnt_stock_crash_burgher_pass = {
 		limit = { has_variable_map = mnt_stock_burgher_shares_map }
 		every_in_list = {
 			variable = mnt_stock_burgher_holders
-			mnt_stock_crash_burgher_one_holder = yes
+			limit = {
+				country_exists = this
+				NOT = { country_type = building }
+				country_has_estate = estate_type:burghers_estate
+			}
+			save_temporary_scope_as = mnt_sw_holder
+			mnt_stock_crash_burgher_eval_holder = yes
 		}
 	}
-	else = {
-		if = {
-			limit = { mnt_stock_market_debug_logging = yes }
-			debug_log = "MNT-StockWealth [GetCurrentYear] CRASH-GUARD-WARN company=[THIS.GetCountry.GetTag] reason=no_burgher_map"
-		}
+	else_if = {
+		limit = { mnt_stock_market_debug_logging = yes }
+		debug_log = "MNT-StockWealth [GetCurrentYear] CRASH-GUARD-WARN company=[THIS.GetCountry.GetTag] reason=no_burgher_map"
 	}
 }
 
 # Scope: country (holder). Applies estate liquidity stress and capped gold drain to one holder.
 mnt_stock_crash_estate_stress_apply = {
-	if = {
-		limit = {
-			OR = {
-				NOT = { has_variable = mnt_stock_liquidity_stress_months }
-				var:mnt_stock_liquidity_stress_months < 6
-			}
-		}
-		set_variable = { name = mnt_stock_liquidity_stress_months value = 6 }
-	}
+	mnt_stock_crash_set_stress_floor = yes
 	"estate(local_var:mnt_sw_est_key)" = {
 		set_local_variable = {
 			name = mnt_sw_ecap
@@ -358,35 +372,31 @@ mnt_stock_crash_estate_stress_apply = {
 	}
 }
 
-# Scope: country (company). Computes shock and dispatches estate stress drain when shares > 0.
-mnt_stock_crash_estate_stress_calc = {
-	set_local_variable = {
-		name = mnt_sw_eh_shock
-		value = {
-			value = local_var:mnt_sw_loss_per_share
-			multiply = local_var:mnt_sw_lev_mult
-			multiply = local_var:mnt_stock_est_shares
-			multiply = 0.25
-			min = 0
-			max = 5000
+# Scope: country (company). Evaluates one Noble or Commoner estate holder for liquidity stress shock.
+mnt_stock_crash_estate_stress_one = {
+	set_local_variable = { name = mnt_sw_eh_shock value = 0 }
+	if = {
+		limit = { is_key_in_variable_map = { name = mnt_stock_$PREFIX$_shares_map target = scope:mnt_stock_est_target } }
+		$GETTER$ = yes
+		if = {
+			limit = { local_var:mnt_stock_est_shares > 0 }
+			set_local_variable = {
+				name = mnt_sw_eh_shock
+				value = {
+					value = local_var:mnt_sw_loss_per_share
+					multiply = local_var:mnt_sw_lev_mult
+					multiply = local_var:mnt_stock_est_shares
+					multiply = 0.25
+					min = 0
+					max = 5000
+				}
+			}
 		}
 	}
 	if = {
 		limit = { local_var:mnt_sw_eh_shock >= 1 }
 		scope:mnt_stock_est_target = {
 			mnt_stock_crash_estate_stress_apply = { ESTATE = $ESTATE$ }
-		}
-	}
-}
-
-# Scope: country (company). Evaluates one Noble or Commoner estate holder for liquidity stress shock.
-mnt_stock_crash_estate_stress_one = {
-	if = {
-		limit = { is_key_in_variable_map = { name = mnt_stock_$PREFIX$_shares_map target = scope:mnt_stock_est_target } }
-		$GETTER$ = yes
-		if = {
-			limit = { local_var:mnt_stock_est_shares > 0 }
-			mnt_stock_crash_estate_stress_calc = { ESTATE = $ESTATE$ }
 		}
 	}
 }
@@ -418,32 +428,6 @@ mnt_stock_crash_estate_stress_pass = {
 	}
 }
 
-# Scope: country (hub location owner). Fires human exchange-hub crash alert when eligible.
-mnt_stock_crash_hub_notify_owner = {
-	set_local_variable = {
-		name = mnt_sw_hub_thresh
-		value = {
-			value = monthly_income_total
-			multiply = 2
-			min = 50
-		}
-	}
-	if = {
-		limit = {
-			is_ai = no
-			NOT = { has_variable = mnt_ev_crash_cd }
-			NOT = { has_variable = mnt_ev_crash_kind }
-			NOT = { has_variable = mnt_stock_mute_minor_alerts }
-			local_var:mnt_sw_hub_shock >= local_var:mnt_sw_hub_thresh
-		}
-		scope:mnt_sw_crash_co = { save_scope_as = mnt_ev_co }
-		set_variable = { name = mnt_ev_crash_cd value = 1 days = 365 }
-		set_variable = { name = mnt_ev_crash_kind value = 2 }
-		set_variable = { name = mnt_ev_crash_loss value = local_var:mnt_sw_hub_shock }
-		trigger_event_non_silently = { id = mnt_stock_ev.10 }
-	}
-}
-
 # Scope: location (exchange clearing hub). Applies burgher wealth shock to hub location.
 mnt_stock_crash_hub_apply_hit = {
 	mnt_wealth_update_location = yes
@@ -461,7 +445,9 @@ mnt_stock_crash_hub_apply_hit = {
 	set_local_variable = { name = mnt_wealth_estate_key value = estate_type:burghers_estate }
 	set_local_variable = { name = mnt_sw_hw_after value = mnt_wealth_get_estate_wealth }
 	set_local_variable = { name = mnt_sw_hinv_after value = mnt_wealth_get_invested_wealth }
-	owner = { mnt_stock_crash_hub_notify_owner = yes }
+	owner = {
+		mnt_stock_crash_notify_human = { KIND = 2 LOSS_LOCAL = mnt_sw_hub_shock }
+	}
 	if = {
 		limit = { mnt_stock_market_debug_logging = yes }
 		scope:mnt_sw_crash_co = {
@@ -540,11 +526,6 @@ mnt_stock_crash_hub_shock = {
 
 # Scope: country (listed shareholder bank). Applies sentiment drop from bank-to-bank domino contagion.
 mnt_stock_crash_bank_domino_apply = {
-	set_local_variable = { name = mnt_sw_b_prev_sent value = 1.0 }
-	if = {
-		limit = { has_variable = mnt_stock_sentiment }
-		set_local_variable = { name = mnt_sw_b_prev_sent value = var:mnt_stock_sentiment }
-	}
 	set_local_variable = {
 		name = mnt_sw_b_sent_drop
 		value = {
@@ -554,15 +535,12 @@ mnt_stock_crash_bank_domino_apply = {
 			max = 0.25
 		}
 	}
-	set_variable = {
-		name = mnt_stock_sentiment
-		value = {
-			value = local_var:mnt_sw_b_prev_sent
-			subtract = local_var:mnt_sw_b_sent_drop
-			min = 0.50
-		}
+	mnt_stock_crash_apply_sent_drop = {
+		DROP_LOCAL = mnt_sw_b_sent_drop
+		FLOOR = 0.50
+		PREV_LOCAL = mnt_sw_b_prev_sent
+		NEW_LOCAL = mnt_sw_b_new_sent
 	}
-	set_local_variable = { name = mnt_sw_b_new_sent value = var:mnt_stock_sentiment }
 	change_local_variable = { name = mnt_sw_domino_cnt add = 1 }
 	if = {
 		limit = { mnt_stock_market_debug_logging = yes }
@@ -620,20 +598,6 @@ mnt_stock_crash_bank_domino_eval = {
 	}
 }
 
-# Scope: country (shareholder). Evaluates one listed shareholder bank for domino contagion.
-mnt_stock_crash_bank_domino_one = {
-	save_temporary_scope_as = mnt_sw_domino_bank
-	if = {
-		limit = {
-			country_exists = this
-			NOT = { this = scope:mnt_sw_crash_co }
-			has_variable = mnt_stock_is_listed
-			var:mnt_stock_is_listed = 1
-		}
-		mnt_stock_crash_bank_domino_eval = yes
-	}
-}
-
 # Scope: country (company). Runs non-recursive Bank-to-Bank Domino Contagion pass.
 mnt_stock_crash_bank_domino_pass = {
 	set_local_variable = { name = mnt_sw_domino_cnt value = 0 }
@@ -641,7 +605,14 @@ mnt_stock_crash_bank_domino_pass = {
 		limit = { has_variable_map = mnt_stock_shares_map }
 		every_in_list = {
 			variable = mnt_stock_shareholders
-			mnt_stock_crash_bank_domino_one = yes
+			limit = {
+				country_exists = this
+				NOT = { this = scope:mnt_sw_crash_co }
+				has_variable = mnt_stock_is_listed
+				var:mnt_stock_is_listed = 1
+			}
+			save_temporary_scope_as = mnt_sw_domino_bank
+			mnt_stock_crash_bank_domino_eval = yes
 		}
 	}
 }
@@ -739,27 +710,19 @@ mnt_stock_sd_set_hangover_floor = {
 	}
 }
 
-# Scope: country (bank). Applies severe sovereign default price shock & contagion.
-mnt_stock_sd_apply_severe_reprice = {
+# Scope: country (company). Applies 50%-capped loss per share shock, contagion, and repricing.
+# In: RAW_LOSS_LOCAL, SOURCE_CODE.
+mnt_stock_crash_apply_capped_reprice = {
 	set_local_variable = { name = mnt_sw_pre_price value = mnt_stock_current_share_price }
-	set_local_variable = { name = mnt_sw_sd_shares value = 100 }
-	if = {
-		limit = {
-			has_variable = mnt_stock_total_shares
-			var:mnt_stock_total_shares > 0
-		}
-		set_local_variable = { name = mnt_sw_sd_shares value = var:mnt_stock_total_shares }
-	}
 	set_local_variable = {
-		name = mnt_sw_sd_max_loss
+		name = mnt_sw_max_loss
 		value = { value = local_var:mnt_sw_pre_price multiply = 0.50 }
 	}
 	set_local_variable = {
 		name = mnt_sw_loss_per_share
 		value = {
-			value = local_var:mnt_exposed_debt
-			divide = local_var:mnt_sw_sd_shares
-			max = local_var:mnt_sw_sd_max_loss
+			value = local_var:$RAW_LOSS_LOCAL$
+			max = local_var:mnt_sw_max_loss
 		}
 	}
 	set_local_variable = {
@@ -770,7 +733,7 @@ mnt_stock_sd_apply_severe_reprice = {
 			min = 0.5
 		}
 	}
-	mnt_stock_crash_reprice_after_shock = { SOURCE_CODE = 3 }
+	mnt_stock_crash_reprice_after_shock = { SOURCE_CODE = $SOURCE_CODE$ }
 }
 
 # Bank scope. Called from mnt_bank_apply_default_consequences on sovereign bankruptcy.
@@ -782,35 +745,24 @@ mnt_stock_on_sovereign_default_crash = {
 			has_variable = mnt_stock_is_listed
 			var:mnt_stock_is_listed = 1
 		}
-		set_local_variable = { name = mnt_sw_sd_prev_sent value = 1.0 }
-		if = {
-			limit = { has_variable = mnt_stock_sentiment }
-			set_local_variable = { name = mnt_sw_sd_prev_sent value = var:mnt_stock_sentiment }
-		}
 		if = {
 			limit = { local_var:mnt_sw_default_severe = 1 }
 			set_local_variable = { name = mnt_sw_sd_drop value = 0.32 }
 			# Multi-year post-default skepticism hangover so sentiment doesn't snap back in a few months.
 			mnt_stock_sd_set_hangover_floor = { MONTHS = 48 }
+			# Track worst default severity across all exposed creditor banks so regional exchange bear-market
+			# contagion runs ONCE after the exposed-bank loop (independent of arbitrary creditor list order).
+			set_local_variable = { name = mnt_sw_max_severe value = 1 }
 		}
 		else = {
 			set_local_variable = { name = mnt_sw_sd_drop value = 0.14 }
 			mnt_stock_sd_set_hangover_floor = { MONTHS = 24 }
 		}
-		set_variable = {
-			name = mnt_stock_sentiment
-			value = {
-				value = local_var:mnt_sw_sd_prev_sent
-				subtract = local_var:mnt_sw_sd_drop
-				min = 0.50
-			}
-		}
-		set_local_variable = { name = mnt_sw_sd_new_sent value = var:mnt_stock_sentiment }
-		# Track worst default severity across all exposed creditor banks so regional exchange bear-market
-		# contagion runs ONCE after the exposed-bank loop (independent of arbitrary creditor list order).
-		if = {
-			limit = { local_var:mnt_sw_default_severe = 1 }
-			set_local_variable = { name = mnt_sw_max_severe value = 1 }
+		mnt_stock_crash_apply_sent_drop = {
+			DROP_LOCAL = mnt_sw_sd_drop
+			FLOOR = 0.50
+			PREV_LOCAL = mnt_sw_sd_prev_sent
+			NEW_LOCAL = mnt_sw_sd_new_sent
 		}
 		if = {
 			limit = { mnt_stock_market_debug_logging = yes }
@@ -820,7 +772,19 @@ mnt_stock_on_sovereign_default_crash = {
 		}
 		if = {
 			limit = { local_var:mnt_sw_default_severe = 1 }
-			mnt_stock_sd_apply_severe_reprice = yes
+			set_local_variable = { name = mnt_sw_sd_shares value = 100 }
+			if = {
+				limit = {
+					has_variable = mnt_stock_total_shares
+					var:mnt_stock_total_shares > 0
+				}
+				set_local_variable = { name = mnt_sw_sd_shares value = var:mnt_stock_total_shares }
+			}
+			set_local_variable = {
+				name = mnt_sw_sd_raw_loss
+				value = { value = local_var:mnt_exposed_debt divide = local_var:mnt_sw_sd_shares }
+			}
+			mnt_stock_crash_apply_capped_reprice = { RAW_LOSS_LOCAL = mnt_sw_sd_raw_loss SOURCE_CODE = 3 }
 		}
 	}
 }
@@ -940,27 +904,8 @@ mnt_stock_flush_pending_loot_crash = {
 			has_variable = mnt_stock_pending_loot_crash_loss
 			var:mnt_stock_pending_loot_crash_loss > 0
 		}
-		set_local_variable = { name = mnt_sw_pre_price value = mnt_stock_current_share_price }
-		set_local_variable = {
-			name = mnt_sw_loot_max_loss
-			value = { value = local_var:mnt_sw_pre_price multiply = 0.50 }
-		}
-		set_local_variable = {
-			name = mnt_sw_loss_per_share
-			value = {
-				value = var:mnt_stock_pending_loot_crash_loss
-				max = local_var:mnt_sw_loot_max_loss
-			}
-		}
-		set_local_variable = {
-			name = mnt_sw_post_price
-			value = {
-				value = local_var:mnt_sw_pre_price
-				subtract = local_var:mnt_sw_loss_per_share
-				min = 0.5
-			}
-		}
+		set_local_variable = { name = mnt_sw_loot_raw_loss value = var:mnt_stock_pending_loot_crash_loss }
 		set_variable = { name = mnt_stock_pending_loot_crash_loss value = 0 }
-		mnt_stock_crash_reprice_after_shock = { SOURCE_CODE = 5 }
+		mnt_stock_crash_apply_capped_reprice = { RAW_LOSS_LOCAL = mnt_sw_loot_raw_loss SOURCE_CODE = 5 }
 	}
 }
