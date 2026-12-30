@@ -21,13 +21,19 @@ mnt_bank_register_active_creditor = {
 }
 
 # Scope: country (borrower)
-# In/Out: expects scope:mnt_creditor_bank -> recomputes cached principal or removes paid-off creditor
+# In/Out: expects scope:mnt_creditor_bank and optional scope:mnt_exclude_loan -> recomputes cached principal or removes paid-off creditor
 mnt_bank_refresh_creditor_debt_cache = {
 	if = {
 		limit = { exists = scope:mnt_creditor_bank }
 		set_local_variable = { name = mnt_ref_debt_sum value = 0 }
 		every_loan = {
-			limit = { owner ?= scope:mnt_creditor_bank }
+			limit = {
+				owner ?= scope:mnt_creditor_bank
+				NAND = {
+					exists = scope:mnt_exclude_loan
+					this = scope:mnt_exclude_loan
+				}
+			}
 			change_local_variable = { name = mnt_ref_debt_sum add = remaining_debt }
 		}
 		if = {
@@ -235,28 +241,6 @@ mnt_bank_repaid_apply_early_rebate = {
 	}
 }
 
-# Scope: country (borrower on loan repayment)
-# In/Out: expects scope:target (repaid loan), scope:owner (bank) -> refreshes active creditor cache excluding scope:target
-mnt_bank_repaid_refresh_creditor_cache = {
-	set_local_variable = { name = mnt_rem_debt_after_repay value = 0 }
-	every_loan = {
-		limit = {
-			NOT = { this = scope:target }
-			owner ?= scope:owner
-		}
-		change_local_variable = { name = mnt_rem_debt_after_repay add = remaining_debt }
-	}
-	if = {
-		limit = { local_var:mnt_rem_debt_after_repay <= 0 }
-		remove_list_variable = { name = mnt_bank_active_creditors target = scope:owner }
-		scope:owner = { save_temporary_scope_as = mnt_creditor_bank }
-		mnt_bank_clear_creditor_debt_key = yes
-	}
-	else = {
-		add_to_variable_map = { name = mnt_bank_creditor_debt_map key = scope:owner value = local_var:mnt_rem_debt_after_repay }
-	}
-}
-
 # Scope: country (borrower, hooked on on_loan_repaid)
 # In/Out: expects scope:target (loan), scope:owner (lender) -> rebate, reputation, creditor cache refresh
 mnt_bank_on_loan_repaid = {
@@ -296,7 +280,16 @@ mnt_bank_on_loan_repaid = {
 				add_trust_equilibrium = { target = scope:mnt_repaid_borrower modifier = trust_mnt_bank_loan_repaid }
 			}
 		}
-		mnt_bank_repaid_refresh_creditor_cache = yes
+		scope:owner = { save_temporary_scope_as = mnt_creditor_bank }
+		if = {
+			limit = { exists = scope:target }
+			scope:target = { save_temporary_scope_as = mnt_exclude_loan }
+		}
+		mnt_bank_refresh_creditor_debt_cache = yes
+		if = {
+			limit = { exists = scope:mnt_exclude_loan }
+			clear_saved_scope = mnt_exclude_loan
+		}
 		if = {
 			limit = { mnt_bank_ai_debug_enabled = yes }
 			debug_log = "MNT-BankAI [GetCurrentYear] LOAN-REPAID borrower=[THIS.GetCountry.GetTag] bank=[SCOPE.sCountry('owner').GetTag]"
@@ -305,8 +298,9 @@ mnt_bank_on_loan_repaid = {
 }
 
 # Scope: any
-# In/Out: yearly mid-war financing sweep across active war participants
+# In/Out: yearly mid-war financing sweep across active war participants (deduplicated per country)
 mnt_bank_midwar_financing_check = {
+	clear_local_variable_list = mnt_mw_seen
 	every_war = {
 		every_war_participant = {
 			limit = {
@@ -321,6 +315,7 @@ mnt_bank_midwar_financing_check = {
 				country_tax_base >= 8
 				mnt_bank_midwar_needs_cash = yes
 			}
+			add_to_local_variable_list = { name = mnt_mw_seen target = this }
 			save_temporary_scope_as = mnt_war_borrower
 			if = {
 				limit = { exists = scope:mnt_war_opponent }
@@ -335,6 +330,7 @@ mnt_bank_midwar_financing_check = {
 			mnt_bank_try_offer_war_chest_to_this = yes
 		}
 	}
+	clear_local_variable_list = mnt_mw_seen
 }
 
 # Scope: country (belligerent entering a war)
@@ -379,7 +375,6 @@ mnt_bank_war_roll_principal = {
 		22 = { set_local_variable = { name = mnt_war_months_mult value = 11.5 } }
 		12 = { set_local_variable = { name = mnt_war_months_mult value = 14.0 } }
 	}
-	set_local_variable = { name = mnt_war_cap_frac value = 0.30 }
 	if = {
 		limit = {
 			scope:mnt_war_lender = {
@@ -390,7 +385,6 @@ mnt_bank_war_roll_principal = {
 			}
 		}
 		change_local_variable = { name = mnt_war_months_mult multiply = 1.15 }
-		set_local_variable = { name = mnt_war_cap_frac value = 0.35 }
 	}
 	else_if = {
 		limit = {
@@ -402,17 +396,14 @@ mnt_bank_war_roll_principal = {
 			}
 		}
 		change_local_variable = { name = mnt_war_months_mult multiply = 1.05 }
-		set_local_variable = { name = mnt_war_cap_frac value = 0.30 }
 	}
 	else_if = {
 		limit = { scope:mnt_war_lender = { mnt_pers_is_vault = yes } }
 		change_local_variable = { name = mnt_war_months_mult multiply = 0.85 }
-		set_local_variable = { name = mnt_war_cap_frac value = 0.20 }
 	}
 	else_if = {
 		limit = { scope:mnt_war_lender = { mnt_pers_is_guild = yes } }
 		change_local_variable = { name = mnt_war_months_mult multiply = 0.75 }
-		set_local_variable = { name = mnt_war_cap_frac value = 0.15 }
 	}
 	if = {
 		limit = { scope:mnt_war_borrower = { mnt_bank_war_borrower_ai_under_pressure = yes } }
@@ -423,15 +414,13 @@ mnt_bank_war_roll_principal = {
 		limit = { local_var:mnt_war_inc_base <= 0 }
 		set_local_variable = { name = mnt_war_inc_base value = scope:mnt_war_borrower.monthly_income_total }
 	}
-	set_local_variable = { name = mnt_war_cap_gold value = scope:mnt_war_lender.mnt_bank_total_capital }
-	change_local_variable = { name = mnt_war_cap_gold multiply = local_var:mnt_war_cap_frac }
 	set_local_variable = {
 		name = mnt_war_loan_amt
 		value = {
 			value = local_var:mnt_war_inc_base
 			multiply = local_var:mnt_war_months_mult
 			min = 50
-			max = local_var:mnt_war_cap_gold
+			max = scope:mnt_war_lender.mnt_bank_offer_capital_cap
 			max = 1000000
 			min = 25
 			round = yes
@@ -663,6 +652,15 @@ mnt_bank_accept_war_loan_offer = {
 			}
 		}
 	}
+}
+
+# Scope: country (borrower in mnt_bank_ai.10)
+# In/Out: $SLOT$ (1..4) -> selects slot lender/terms and accepts war-loan offer
+mnt_bank_accept_war_offer_slot = {
+	scope:mnt_war_lender_$SLOT$ = { save_temporary_scope_as = mnt_selected_lender }
+	set_local_variable = { name = mnt_selected_amt value = var:mnt_pending_war_loan_amt_$SLOT$ }
+	set_local_variable = { name = mnt_selected_rate value = var:mnt_pending_war_loan_rate_$SLOT$ }
+	mnt_bank_accept_war_loan_offer = yes
 }
 
 # Scope: country (bidding bank)

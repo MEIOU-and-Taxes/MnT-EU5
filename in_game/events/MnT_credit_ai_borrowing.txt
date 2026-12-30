@@ -20,20 +20,38 @@ mnt_credit_ai_borrowing.1 = {
 		is_during_bankruptcy = no
 		gold >= 0
 		NOT = { has_variable = mnt_credit_ai_debt_cooldown }
+		exists = capital.market
+		monthly_income_total > 0
 		OR = {
-			num_loans > 0
+			AND = {
+				num_loans > 0
+				any_loan = {
+					is_bond = no
+					loan_amount > 0
+					months_left >= 12
+					loan_interest >= { value = root.estate_loan_interest add = @mnt_credit_ai_rate_gap }
+					loan_interest >= { value = root.estate_loan_interest divide = 0.8 }
+					loan_amount <= root.country_loan_capacity
+					loan_amount <= { value = root.monthly_income_total multiply = 12 }
+				}
+			}
 			AND = {
 				at_war = no
 				estate_loan_interest < @mnt_credit_ai_cheap_rate
 				monthly_balance > 0
+				gold < { value = monthly_income_total multiply = 12 }
+				country_estate_loan_size > 0
+				country_estate_loan_size <= country_loan_capacity
+				total_debt < { value = country_loan_capacity multiply = 0.50 }
 			}
 			AND = {
 				at_war = yes
 				estate_loan_interest < 0.25
+				num_loans < 16
+				gold < { value = monthly_income_total multiply = 22 }
+				total_debt < { value = country_loan_capacity multiply = 0.85 }
 			}
 		}
-		exists = capital.market
-		monthly_income_total > 0
 	}
 	immediate = {
 		if = {
@@ -175,17 +193,7 @@ mnt_credit_ai_borrowing.1 = {
 					set_local_variable = { name = mnt_credit_ai_cheap_size value = country_estate_loan_size }
 					# Only issue perpetual government bonds if unlocked, capacity > 0, AND bond_interest is actually <= estate_loan_interest
 					# (otherwise peacetime <4% borrowers would overpay ~5% bond interest instead of their cheap <4% estate rate).
-					if = {
-						limit = {
-							modifier:can_sell_bonds = yes
-							bond_capacity > 0
-							modifier:bond_interest <= estate_loan_interest
-						}
-						sell_bonds = { }
-					}
-					else = {
-						create_estate_loan = { }
-					}
+					mnt_ai_issue_bond_or_estate_loan = yes
 					set_variable = { name = mnt_credit_ai_debt_cooldown value = 1 days = @mnt_credit_ai_cooldown_days }
 					change_global_variable = { name = mnt_cb_diag_ok_peace add = 1 }
 					if = {
@@ -219,7 +227,6 @@ mnt_credit_ai_borrowing.1 = {
 				change_global_variable = { name = mnt_cb_diag_w_blk_debt add = 1 }
 			}
 			else = {
-				set_local_variable = { name = mnt_war_outnumbered value = 0 }
 				set_local_variable = { name = mnt_war_desperate value = 0 }
 				set_local_variable = { name = mnt_war_winning_easy value = 0 }
 
@@ -232,15 +239,6 @@ mnt_credit_ai_borrowing.1 = {
 				}
 				# Gate 1v1 strength checks on non-subjects & non-winning wars so vassals/minor allies
 				# in winning Great Power wars do not falsely escalate into desperate borrowing.
-				if = {
-					limit = {
-						is_subject = no
-						lowest_war_score < 10
-						exists = scope:mnt_war_opponent
-						relative_military_strength = { target = scope:mnt_war_opponent value < 0.48 }
-					}
-					set_local_variable = { name = mnt_war_outnumbered value = 1 }
-				}
 				if = {
 					limit = {
 						OR = {
@@ -262,7 +260,6 @@ mnt_credit_ai_borrowing.1 = {
 				}
 				if = {
 					limit = {
-						local_var:mnt_war_outnumbered = 0
 						lowest_war_score >= 15
 						monthly_balance >= 0
 					}
@@ -277,11 +274,7 @@ mnt_credit_ai_borrowing.1 = {
 					limit = {
 						local_var:mnt_ai_pers_def_only = 1
 						local_var:mnt_ai_war_eff_bias < 0
-						OR = {
-							local_var:mnt_war_desperate = 1
-							local_var:mnt_war_outnumbered = 1
-							lowest_war_score < -5
-						}
+						mnt_bank_war_borrower_under_pressure = yes
 					}
 					set_local_variable = { name = mnt_ai_war_eff_bias value = 0 }
 				}
@@ -295,12 +288,7 @@ mnt_credit_ai_borrowing.1 = {
 					set_local_variable = { name = mnt_war_debt_cap_frac value = 0.80 }
 				}
 				else_if = {
-					limit = {
-						OR = {
-							local_var:mnt_war_outnumbered = 1
-							lowest_war_score < -5
-						}
-					}
+					limit = { mnt_bank_war_borrower_under_pressure = yes }
 					set_local_variable = { name = mnt_war_gold_cap_mult value = 15 }
 					set_local_variable = { name = mnt_war_debt_cap_frac value = 0.72 }
 				}
@@ -347,9 +335,7 @@ mnt_credit_ai_borrowing.1 = {
 							NOT = { has_variable = mnt_bank_war_offer_cooldown }
 							country_tax_base >= 8
 							OR = {
-								local_var:mnt_war_outnumbered = 1
-								local_var:mnt_war_desperate = 1
-								lowest_war_score < -5
+								mnt_bank_war_borrower_under_pressure = yes
 								monthly_balance < 0
 								gold < { value = monthly_income_total multiply = 6 }
 							}
@@ -374,18 +360,13 @@ mnt_credit_ai_borrowing.1 = {
 					# Step 2 (Fallback to bonds / estate loans if no bank lent this cycle).
 					if = {
 						limit = { local_var:mnt_war_got_bank = 0 }
-						set_local_variable = { name = mnt_war_can_bond value = 0 }
 						if = {
 							limit = {
-								modifier:can_sell_bonds = yes
-								bond_capacity > 0
-								modifier:bond_interest <= estate_loan_interest
-							}
-							set_local_variable = { name = mnt_war_can_bond value = 1 }
-						}
-						if = {
-							limit = {
-								local_var:mnt_war_can_bond = 0
+								NAND = {
+									modifier:can_sell_bonds = yes
+									bond_capacity > 0
+									modifier:bond_interest <= estate_loan_interest
+								}
 								OR = {
 									country_estate_loan_size <= 0
 									country_estate_loan_size > country_loan_capacity
@@ -400,12 +381,7 @@ mnt_credit_ai_borrowing.1 = {
 								set_local_variable = { name = mnt_credit_war_prob value = 75 }
 							}
 							else_if = {
-								limit = {
-									OR = {
-										local_var:mnt_war_outnumbered = 1
-										lowest_war_score < -5
-									}
-								}
+								limit = { mnt_bank_war_borrower_under_pressure = yes }
 								set_local_variable = { name = mnt_credit_war_prob value = 55 }
 							}
 							else_if = {
@@ -470,13 +446,7 @@ mnt_credit_ai_borrowing.1 = {
 							random = {
 								chance = { value = local_var:mnt_credit_war_prob }
 								set_local_variable = { name = mnt_credit_ai_cheap_size value = country_estate_loan_size }
-								if = {
-									limit = { local_var:mnt_war_can_bond = 1 }
-									sell_bonds = { }
-								}
-								else = {
-									create_estate_loan = { }
-								}
+								mnt_ai_issue_bond_or_estate_loan = yes
 								if = {
 									limit = { local_var:mnt_war_desperate = 1 }
 									set_variable = { name = mnt_credit_ai_debt_cooldown value = 1 days = 75 }
@@ -525,6 +495,7 @@ mnt_credit_ai_borrowing.2 = {
 		in_civil_war = no
 		monthly_balance > 0
 		gold > 50
+		gold > { value = mnt_credit_ai_economic_scale multiply = 5 }
 		NOT = { has_variable = mnt_credit_ai_repay_cooldown }
 	}
 	immediate = {
@@ -540,11 +511,7 @@ mnt_credit_ai_borrowing.2 = {
 		save_temporary_scope_as = mnt_ai_repay_borrower
 
 		# Economic scale: larger of monthly_income_total and country_tax_base (handles both states & BBCs).
-		set_local_variable = { name = mnt_ai_repay_scale value = monthly_income_total }
-		if = {
-			limit = { country_tax_base > local_var:mnt_ai_repay_scale }
-			set_local_variable = { name = mnt_ai_repay_scale value = country_tax_base }
-		}
+		set_local_variable = { name = mnt_ai_repay_scale value = mnt_credit_ai_economic_scale }
 
 		# Normal reserve: max(50, (5..7) * scale) tilted by personality (cautious pay down faster, aggressive keep bigger war chest).
 		# Hoard reserve (for cheap <4% / fresh loans): max(200, 18 * scale).
@@ -584,6 +551,7 @@ mnt_credit_ai_borrowing.2 = {
 		}
 		else = {
 			set_local_variable = { name = mnt_ai_repay_done value = 0 }
+			set_local_variable = { name = mnt_ai_repay_req_res value = local_var:mnt_ai_repay_res_norm }
 
 			# Tier 1A: Expensive (>=4%) non-bond loans, highest interest rate first (up to 3 per cycle; no months_left lockout).
 			ordered_loan = {
@@ -596,94 +564,7 @@ mnt_credit_ai_borrowing.2 = {
 				order_by = loan_interest
 				max = 3
 				check_range_bounds = no
-
-				save_temporary_scope_as = mnt_ai_repay_loan
-				set_local_variable = { name = mnt_ai_repay_principal value = loan_amount }
-				set_local_variable = { name = mnt_ai_repay_rate value = loan_interest }
-				set_local_variable = { name = mnt_ai_repay_months value = { value = months_left min = 0 } }
-				set_local_variable = { name = mnt_ai_repay_is_owned value = 0 }
-				set_local_variable = { name = mnt_ai_repay_is_bank value = 0 }
-				set_local_variable = { name = mnt_ai_repay_req_res value = local_var:mnt_ai_repay_res_norm }
-
-				# Compute payoff: bank/country loans include 10% unearned-interest breakup fee; estate loans repay at par.
-				set_local_variable = { name = mnt_ai_repay_cost value = local_var:mnt_ai_repay_principal }
-				if = {
-					limit = {
-						exists = owner
-						owner = { country_exists = this }
-					}
-					set_local_variable = { name = mnt_ai_repay_is_owned value = 1 }
-					if = {
-						limit = {
-							local_var:mnt_ai_repay_months > 1
-							local_var:mnt_ai_repay_rate > 0
-						}
-						set_local_variable = {
-							name = mnt_ai_repay_fee
-							value = {
-								value = local_var:mnt_ai_repay_principal
-								multiply = local_var:mnt_ai_repay_rate
-								multiply = local_var:mnt_ai_repay_months
-								divide = 12
-								multiply = 0.10
-								min = 0
-							}
-						}
-						change_local_variable = { name = mnt_ai_repay_cost add = local_var:mnt_ai_repay_fee }
-					}
-				}
-
-				# Execute only if borrower still keeps its full reserve after payoff.
-				if = {
-					limit = {
-						scope:mnt_ai_repay_borrower = {
-							gold >= { value = local_var:mnt_ai_repay_req_res add = local_var:mnt_ai_repay_cost }
-						}
-					}
-					if = {
-						limit = { local_var:mnt_ai_repay_is_owned = 1 }
-						owner = {
-							save_temporary_scope_as = mnt_ai_repay_owner
-							add_gold = local_var:mnt_ai_repay_cost
-							if = {
-								limit = { has_reform = government_reform:banking_country }
-								set_local_variable = { name = mnt_ai_repay_is_bank value = 1 }
-								add_opinion = { target = scope:mnt_ai_repay_borrower modifier = opinion_mnt_bank_loan_repaid }
-								add_trust_equilibrium = { target = scope:mnt_ai_repay_borrower modifier = trust_mnt_bank_loan_repaid }
-							}
-						}
-					}
-					scope:mnt_ai_repay_borrower = {
-						add_gold = { value = local_var:mnt_ai_repay_cost multiply = -1 }
-						if = {
-							limit = { local_var:mnt_ai_repay_is_owned = 0 }
-							distribute_gold_to_banking_estates = local_var:mnt_ai_repay_cost
-							change_creditworthiness = 0.015
-							change_global_variable = { name = mnt_repay_diag_estate add = 1 }
-						}
-						else = {
-							if = {
-								limit = { local_var:mnt_ai_repay_is_bank = 1 }
-								change_creditworthiness = 0.02
-								change_global_variable = { name = mnt_repay_diag_bank add = 1 }
-							}
-						}
-						cancel_loan = scope:mnt_ai_repay_loan
-						if = {
-							limit = {
-								local_var:mnt_ai_repay_is_bank = 1
-								exists = scope:mnt_ai_repay_owner
-							}
-							scope:mnt_ai_repay_owner = { save_temporary_scope_as = mnt_creditor_bank }
-							mnt_bank_refresh_creditor_debt_cache = yes
-						}
-						set_local_variable = { name = mnt_ai_repay_done value = 1 }
-						if = {
-							limit = { mnt_bank_ai_debug_enabled = yes }
-							debug_log = "MNT-Credit [GetCurrentYear] AI-REPAY-SMART country=[THIS.GetCountry.GetTag] owned=[SCOPE.GetLocalVariable('mnt_ai_repay_is_owned').GetValue|0] rate=[SCOPE.GetLocalVariable('mnt_ai_repay_rate').GetValue|3] cost=[SCOPE.GetLocalVariable('mnt_ai_repay_cost').GetValue|1] mleft=[SCOPE.GetLocalVariable('mnt_ai_repay_months').GetValue|0]"
-						}
-					}
-				}
+				mnt_ai_repay_one_non_bond_loan = yes
 			}
 
 			# Tier 1B: Expensive (>=4%) perpetual bonds BEFORE any cheap (<4%) hoard payoff (up to 3 tranches per cycle, live reserve re-checked).
@@ -699,34 +580,12 @@ mnt_credit_ai_borrowing.2 = {
 					order_by = loan_interest
 					max = 3
 					check_range_bounds = no
-
-					save_temporary_scope_as = mnt_ai_repay_bond
-					set_local_variable = { name = mnt_ai_repay_bond_amt value = loan_amount }
-					set_local_variable = { name = mnt_ai_repay_bond_rate value = loan_interest }
-					scope:mnt_ai_repay_borrower = {
-						if = {
-							limit = {
-								local_var:mnt_ai_repay_bond_amt > 0
-								local_var:mnt_ai_repay_bond_rate >= 0
-								gold >= { value = local_var:mnt_ai_repay_res_norm add = local_var:mnt_ai_repay_bond_amt }
-							}
-							set_local_variable = { name = mnt_ai_repay_pre_bonds value = num_loans }
-							redeem_bonds = scope:mnt_ai_repay_bond
-							if = {
-								limit = { num_loans < local_var:mnt_ai_repay_pre_bonds }
-								change_global_variable = { name = mnt_repay_diag_bond add = 1 }
-								set_local_variable = { name = mnt_ai_repay_done value = 1 }
-								if = {
-									limit = { mnt_bank_ai_debug_enabled = yes }
-									debug_log = "MNT-Credit [GetCurrentYear] AI-REPAY-BOND country=[THIS.GetCountry.GetTag] rate=[SCOPE.GetLocalVariable('mnt_ai_repay_bond_rate').GetValue|3] amt=[SCOPE.GetLocalVariable('mnt_ai_repay_bond_amt').GetValue|1]"
-								}
-							}
-						}
-					}
+					mnt_ai_redeem_one_bond = yes
 				}
 			}
 
 			# Tier 2A: Cheap (<4%) non-bond loans only when holding an excess cash hoard (>= 18x scale) & months_left <= 54.
+			set_local_variable = { name = mnt_ai_repay_req_res value = local_var:mnt_ai_repay_res_hoard }
 			if = {
 				limit = {
 					local_var:mnt_ai_repay_done = 0
@@ -743,92 +602,7 @@ mnt_credit_ai_borrowing.2 = {
 					order_by = loan_interest
 					max = 3
 					check_range_bounds = no
-
-					save_temporary_scope_as = mnt_ai_repay_loan
-					set_local_variable = { name = mnt_ai_repay_principal value = loan_amount }
-					set_local_variable = { name = mnt_ai_repay_rate value = loan_interest }
-					set_local_variable = { name = mnt_ai_repay_months value = { value = months_left min = 0 } }
-					set_local_variable = { name = mnt_ai_repay_is_owned value = 0 }
-					set_local_variable = { name = mnt_ai_repay_is_bank value = 0 }
-					set_local_variable = { name = mnt_ai_repay_req_res value = local_var:mnt_ai_repay_res_hoard }
-
-					set_local_variable = { name = mnt_ai_repay_cost value = local_var:mnt_ai_repay_principal }
-					if = {
-						limit = {
-							exists = owner
-							owner = { country_exists = this }
-						}
-						set_local_variable = { name = mnt_ai_repay_is_owned value = 1 }
-						if = {
-							limit = {
-								local_var:mnt_ai_repay_months > 1
-								local_var:mnt_ai_repay_rate > 0
-							}
-							set_local_variable = {
-								name = mnt_ai_repay_fee
-								value = {
-									value = local_var:mnt_ai_repay_principal
-									multiply = local_var:mnt_ai_repay_rate
-									multiply = local_var:mnt_ai_repay_months
-									divide = 12
-									multiply = 0.10
-									min = 0
-								}
-							}
-							change_local_variable = { name = mnt_ai_repay_cost add = local_var:mnt_ai_repay_fee }
-						}
-					}
-
-					if = {
-						limit = {
-							scope:mnt_ai_repay_borrower = {
-								gold >= { value = local_var:mnt_ai_repay_req_res add = local_var:mnt_ai_repay_cost }
-							}
-						}
-						if = {
-							limit = { local_var:mnt_ai_repay_is_owned = 1 }
-							owner = {
-								save_temporary_scope_as = mnt_ai_repay_owner
-								add_gold = local_var:mnt_ai_repay_cost
-								if = {
-									limit = { has_reform = government_reform:banking_country }
-									set_local_variable = { name = mnt_ai_repay_is_bank value = 1 }
-									add_opinion = { target = scope:mnt_ai_repay_borrower modifier = opinion_mnt_bank_loan_repaid }
-									add_trust_equilibrium = { target = scope:mnt_ai_repay_borrower modifier = trust_mnt_bank_loan_repaid }
-								}
-							}
-						}
-						scope:mnt_ai_repay_borrower = {
-							add_gold = { value = local_var:mnt_ai_repay_cost multiply = -1 }
-							if = {
-								limit = { local_var:mnt_ai_repay_is_owned = 0 }
-								distribute_gold_to_banking_estates = local_var:mnt_ai_repay_cost
-								change_creditworthiness = 0.015
-								change_global_variable = { name = mnt_repay_diag_estate add = 1 }
-							}
-							else = {
-								if = {
-									limit = { local_var:mnt_ai_repay_is_bank = 1 }
-									change_creditworthiness = 0.02
-									change_global_variable = { name = mnt_repay_diag_bank add = 1 }
-								}
-							}
-							cancel_loan = scope:mnt_ai_repay_loan
-							if = {
-								limit = {
-									local_var:mnt_ai_repay_is_bank = 1
-									exists = scope:mnt_ai_repay_owner
-								}
-								scope:mnt_ai_repay_owner = { save_temporary_scope_as = mnt_creditor_bank }
-								mnt_bank_refresh_creditor_debt_cache = yes
-							}
-							set_local_variable = { name = mnt_ai_repay_done value = 1 }
-							if = {
-								limit = { mnt_bank_ai_debug_enabled = yes }
-								debug_log = "MNT-Credit [GetCurrentYear] AI-REPAY-SMART country=[THIS.GetCountry.GetTag] owned=[SCOPE.GetLocalVariable('mnt_ai_repay_is_owned').GetValue|0] rate=[SCOPE.GetLocalVariable('mnt_ai_repay_rate').GetValue|3] cost=[SCOPE.GetLocalVariable('mnt_ai_repay_cost').GetValue|1] mleft=[SCOPE.GetLocalVariable('mnt_ai_repay_months').GetValue|0]"
-							}
-						}
-					}
+					mnt_ai_repay_one_non_bond_loan = yes
 				}
 			}
 
@@ -848,30 +622,7 @@ mnt_credit_ai_borrowing.2 = {
 					order_by = loan_interest
 					max = 3
 					check_range_bounds = no
-
-					save_temporary_scope_as = mnt_ai_repay_bond
-					set_local_variable = { name = mnt_ai_repay_bond_amt value = loan_amount }
-					set_local_variable = { name = mnt_ai_repay_bond_rate value = loan_interest }
-					scope:mnt_ai_repay_borrower = {
-						if = {
-							limit = {
-								local_var:mnt_ai_repay_bond_amt > 0
-								local_var:mnt_ai_repay_bond_rate >= 0
-								gold >= { value = local_var:mnt_ai_repay_res_hoard add = local_var:mnt_ai_repay_bond_amt }
-							}
-							set_local_variable = { name = mnt_ai_repay_pre_bonds value = num_loans }
-							redeem_bonds = scope:mnt_ai_repay_bond
-							if = {
-								limit = { num_loans < local_var:mnt_ai_repay_pre_bonds }
-								change_global_variable = { name = mnt_repay_diag_bond add = 1 }
-								set_local_variable = { name = mnt_ai_repay_done value = 1 }
-								if = {
-									limit = { mnt_bank_ai_debug_enabled = yes }
-									debug_log = "MNT-Credit [GetCurrentYear] AI-REPAY-BOND country=[THIS.GetCountry.GetTag] rate=[SCOPE.GetLocalVariable('mnt_ai_repay_bond_rate').GetValue|3] amt=[SCOPE.GetLocalVariable('mnt_ai_repay_bond_amt').GetValue|1]"
-								}
-							}
-						}
-					}
+					mnt_ai_redeem_one_bond = yes
 				}
 			}
 
@@ -912,11 +663,7 @@ mnt_credit_ai_borrowing.3 = {
 			limit = { NOT = { has_global_variable = mnt_repay_diag_bkr } }
 			set_global_variable = { name = mnt_repay_diag_bkr value = 0 }
 		}
-		set_local_variable = { name = mnt_bkr_scale value = monthly_income_total }
-		if = {
-			limit = { country_tax_base > local_var:mnt_bkr_scale }
-			set_local_variable = { name = mnt_bkr_scale value = country_tax_base }
-		}
+		set_local_variable = { name = mnt_bkr_scale value = mnt_credit_ai_economic_scale }
 		set_local_variable = {
 			name = mnt_bkr_debt_thr
 			value = { value = local_var:mnt_bkr_scale multiply = 15 min = 100 }
@@ -939,11 +686,9 @@ mnt_credit_ai_borrowing.3 = {
 					AND = {
 						num_loans >= 25
 						gold < local_var:mnt_bkr_low_gold_thr
-						NOT = {
-							AND = {
-								has_variable = mnt_bank_staked_capital
-								var:mnt_bank_staked_capital > total_debt
-							}
+						NAND = {
+							has_variable = mnt_bank_staked_capital
+							var:mnt_bank_staked_capital > total_debt
 						}
 					}
 					# Exhausted loan runway (landed non-bank states only): peacetime from 8 loans, or mid-war from 18 loans.

@@ -353,12 +353,23 @@ mnt_credit_monthly_country = {
 		mnt_log_credit_interest_snapshot = yes
 	}
 	mnt_apply_yearly_credit_interest = yes
-	mnt_clear_credit_loan_country_cache = yes
 	if = {
 		limit = { exists = capital.market }
 		set_local_variable = { name = mnt_credit_loan_month value = mnt_wealth_months_since_campaign_start }
 		capital.market.location = { mnt_credit_reset_market_work_if_new_month = yes }
-		mnt_accumulate_credit_loan_demand_for_country = yes
+		if = {
+			limit = { total_debt > 0 }
+			mnt_accumulate_credit_loan_demand_for_country = yes
+		}
+		else_if = {
+			limit = { has_variable = mnt_credit_loan_previous_market }
+			mnt_clear_credit_loan_country_cache = yes
+			set_variable = { name = total_credit_loan_debt value = 0 }
+			set_variable = { name = mnt_credit_loan_country_value value = 0 }
+		}
+	}
+	else = {
+		mnt_clear_credit_loan_country_cache = yes
 	}
 	if = {
 		limit = { is_human = yes }
@@ -403,4 +414,155 @@ mnt_clear_credit_loan_country_cache = {
 	set_variable = { name = mnt_credit_loan_previous_debt value = 0 }
 	set_variable = { name = mnt_credit_loan_previous_value value = 0 }
 	remove_variable = mnt_credit_loan_previous_market
+}
+
+# ==============================================================================
+# AI Borrowing & Reserve-Aware Repayment Helpers (called from MnT_credit_ai_borrowing.txt)
+# ==============================================================================
+
+# Scope: country (AI borrower)
+# In/Out: issues perpetual bonds when unlocked & cheaper than estate rate, else creates estate loan
+mnt_ai_issue_bond_or_estate_loan = {
+	if = {
+		limit = {
+			modifier:can_sell_bonds = yes
+			bond_capacity > 0
+			modifier:bond_interest <= estate_loan_interest
+		}
+		sell_bonds = { }
+	}
+	else = {
+		create_estate_loan = { }
+	}
+}
+
+# Scope: loan (non-bond; expects scope:mnt_ai_repay_borrower, local_var:mnt_ai_repay_{cost,is_owned,months,rate})
+# In/Out: pays lender or estates, cancels loan, refreshes creditor cache, logs debug
+mnt_ai_repay_commit_non_bond_loan = {
+	if = {
+		limit = { local_var:mnt_ai_repay_is_owned = 1 }
+		owner = {
+			save_temporary_scope_as = mnt_ai_repay_owner
+			add_gold = local_var:mnt_ai_repay_cost
+			if = {
+				limit = { has_reform = government_reform:banking_country }
+				set_local_variable = { name = mnt_ai_repay_is_bank value = 1 }
+				add_opinion = { target = scope:mnt_ai_repay_borrower modifier = opinion_mnt_bank_loan_repaid }
+				add_trust_equilibrium = { target = scope:mnt_ai_repay_borrower modifier = trust_mnt_bank_loan_repaid }
+			}
+		}
+	}
+	scope:mnt_ai_repay_borrower = {
+		add_gold = { value = local_var:mnt_ai_repay_cost multiply = -1 }
+		if = {
+			limit = { local_var:mnt_ai_repay_is_owned = 0 }
+			distribute_gold_to_banking_estates = local_var:mnt_ai_repay_cost
+			change_creditworthiness = 0.015
+			change_global_variable = { name = mnt_repay_diag_estate add = 1 }
+		}
+		else_if = {
+			limit = { local_var:mnt_ai_repay_is_bank = 1 }
+			change_creditworthiness = 0.02
+			change_global_variable = { name = mnt_repay_diag_bank add = 1 }
+		}
+		cancel_loan = scope:mnt_ai_repay_loan
+		if = {
+			limit = {
+				local_var:mnt_ai_repay_is_bank = 1
+				exists = scope:mnt_ai_repay_owner
+			}
+			scope:mnt_ai_repay_owner = { save_temporary_scope_as = mnt_creditor_bank }
+			mnt_bank_refresh_creditor_debt_cache = yes
+		}
+		set_local_variable = { name = mnt_ai_repay_done value = 1 }
+		if = {
+			limit = { mnt_bank_ai_debug_enabled = yes }
+			debug_log = "MNT-Credit [GetCurrentYear] AI-REPAY-SMART country=[THIS.GetCountry.GetTag] owned=[SCOPE.GetLocalVariable('mnt_ai_repay_is_owned').GetValue|0] rate=[SCOPE.GetLocalVariable('mnt_ai_repay_rate').GetValue|3] cost=[SCOPE.GetLocalVariable('mnt_ai_repay_cost').GetValue|1] mleft=[SCOPE.GetLocalVariable('mnt_ai_repay_months').GetValue|0]"
+		}
+	}
+}
+
+# Scope: loan (non-bond; expects scope:mnt_ai_repay_borrower, local_var:mnt_ai_repay_req_res)
+# In/Out: computes payoff (+10% unearned-interest fee on owned loans) and executes if reserve stays intact
+mnt_ai_repay_one_non_bond_loan = {
+	save_temporary_scope_as = mnt_ai_repay_loan
+	set_local_variable = { name = mnt_ai_repay_principal value = loan_amount }
+	set_local_variable = { name = mnt_ai_repay_rate value = loan_interest }
+	set_local_variable = {
+		name = mnt_ai_repay_months
+		value = { value = months_left min = 0 }
+	}
+	set_local_variable = { name = mnt_ai_repay_is_owned value = 0 }
+	set_local_variable = { name = mnt_ai_repay_is_bank value = 0 }
+	set_local_variable = { name = mnt_ai_repay_cost value = local_var:mnt_ai_repay_principal }
+	if = {
+		limit = {
+			exists = owner
+			owner = { country_exists = this }
+		}
+		set_local_variable = { name = mnt_ai_repay_is_owned value = 1 }
+		if = {
+			limit = {
+				local_var:mnt_ai_repay_months > 1
+				local_var:mnt_ai_repay_rate > 0
+			}
+			set_local_variable = {
+				name = mnt_ai_repay_fee
+				value = {
+					value = local_var:mnt_ai_repay_principal
+					multiply = local_var:mnt_ai_repay_rate
+					multiply = local_var:mnt_ai_repay_months
+					divide = 12
+					multiply = 0.10
+					min = 0
+				}
+			}
+			change_local_variable = { name = mnt_ai_repay_cost add = local_var:mnt_ai_repay_fee }
+		}
+	}
+	if = {
+		limit = {
+			scope:mnt_ai_repay_borrower = {
+				gold >= { value = local_var:mnt_ai_repay_req_res add = local_var:mnt_ai_repay_cost }
+			}
+		}
+		mnt_ai_repay_commit_non_bond_loan = yes
+	}
+}
+
+# Scope: loan (bond; expects scope:mnt_ai_repay_borrower, local_var:mnt_ai_repay_req_res)
+# In/Out: redeems bond if borrower retains full reserve; sets local_var:mnt_ai_repay_done = 1
+mnt_ai_redeem_one_bond = {
+	save_temporary_scope_as = mnt_ai_repay_bond
+	set_local_variable = { name = mnt_ai_repay_bond_amt value = loan_amount }
+	set_local_variable = { name = mnt_ai_repay_bond_rate value = loan_interest }
+	set_local_variable = { name = mnt_ai_repay_bond_ok value = 0 }
+	if = {
+		limit = {
+			local_var:mnt_ai_repay_bond_amt > 0
+			local_var:mnt_ai_repay_bond_rate >= 0
+			scope:mnt_ai_repay_borrower = {
+				gold >= { value = local_var:mnt_ai_repay_req_res add = local_var:mnt_ai_repay_bond_amt }
+			}
+		}
+		scope:mnt_ai_repay_borrower = {
+			set_local_variable = { name = mnt_ai_repay_pre_bonds value = num_loans }
+			redeem_bonds = scope:mnt_ai_repay_bond
+			if = {
+				limit = { num_loans < local_var:mnt_ai_repay_pre_bonds }
+				change_global_variable = { name = mnt_repay_diag_bond add = 1 }
+				set_local_variable = { name = mnt_ai_repay_done value = 1 }
+				set_local_variable = { name = mnt_ai_repay_bond_ok value = 1 }
+			}
+		}
+	}
+	if = {
+		limit = {
+			local_var:mnt_ai_repay_bond_ok = 1
+			mnt_bank_ai_debug_enabled = yes
+		}
+		scope:mnt_ai_repay_borrower = {
+			debug_log = "MNT-Credit [GetCurrentYear] AI-REPAY-BOND country=[THIS.GetCountry.GetTag] rate=[SCOPE.GetLocalVariable('mnt_ai_repay_bond_rate').GetValue|3] amt=[SCOPE.GetLocalVariable('mnt_ai_repay_bond_amt').GetValue|1]"
+		}
+	}
 }
