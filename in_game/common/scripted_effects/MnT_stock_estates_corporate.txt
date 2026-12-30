@@ -1,0 +1,629 @@
+﻿# MnT Stock Market Estates — Corporate Actions (Buyout, Delist, Float Trades, Splits, Tenders & Mergers)
+
+# ==============================================================================
+# Shared Pro-Rata Payout & Share-Counting Loops
+# ==============================================================================
+
+# Scope: country (company). Pays buyout, delist, or merger cash proceeds for one holder (scope:mnt_stock_est_target).
+mnt_stock_est_pay_pro_rata_one = {
+	$GETTER$ = yes
+	if = {
+		limit = { local_var:mnt_stock_est_shares > 0 }
+		set_local_variable = {
+			name = mnt_se_pay_amt
+			value = {
+				value = local_var:mnt_stock_est_shares
+				multiply = local_var:$PPS_VAR$
+				min = 0
+			}
+		}
+		if = {
+			limit = { local_var:mnt_se_pay_amt > 0 }
+			change_local_variable = { name = $PAID_VAR$ add = local_var:mnt_se_pay_amt }
+			scope:mnt_stock_est_target = {
+				add_gold_to_estate = { estate_type = $ESTATE$ value = local_var:mnt_se_pay_amt }
+			}
+		}
+	}
+}
+
+# Scope: country (company). Shared loop paying pro-rata cash proceeds to all live estate holders.
+mnt_stock_est_pay_pro_rata_loop = {
+	if = {
+		limit = {
+			has_variable_map = mnt_stock_$PREFIX$_shares_map
+			has_variable_list = mnt_stock_$PREFIX$_holders
+		}
+		every_in_list = {
+			variable = mnt_stock_$PREFIX$_holders
+			limit = {
+				country_exists = this
+				country_has_estate = $ESTATE$
+			}
+			save_temporary_scope_as = mnt_stock_est_target
+			scope:$CO_SCOPE$ = {
+				mnt_stock_est_pay_pro_rata_one = {
+					ESTATE = $ESTATE$
+					GETTER = $GETTER$
+					PPS_VAR = $PPS_VAR$
+					PAID_VAR = $PAID_VAR$
+				}
+			}
+		}
+	}
+}
+
+# Scope: country (company). Adds one holder's shares to $SUM_VAR$.
+mnt_stock_est_count_shares_one = {
+	$GETTER$ = yes
+	if = {
+		limit = { local_var:mnt_stock_est_shares > 0 }
+		change_local_variable = { name = $SUM_VAR$ add = local_var:mnt_stock_est_shares }
+	}
+}
+
+# Scope: country (company). Shared loop summing live estate holder shares into $SUM_VAR$.
+mnt_stock_est_count_shares_loop = {
+	if = {
+		limit = {
+			has_variable_map = mnt_stock_$PREFIX$_shares_map
+			has_variable_list = mnt_stock_$PREFIX$_holders
+		}
+		every_in_list = {
+			variable = mnt_stock_$PREFIX$_holders
+			limit = {
+				country_exists = this
+				country_has_estate = $ESTATE$
+			}
+			save_temporary_scope_as = mnt_stock_est_target
+			scope:$CO_SCOPE$ = {
+				mnt_stock_est_count_shares_one = { GETTER = $GETTER$ SUM_VAR = $SUM_VAR$ }
+			}
+		}
+	}
+}
+
+# Scope: country (company, expects scope:mnt_stock_buyout_co, local_var:mnt_stock_buyout_pps, local_var:mnt_stock_buyout_paid).
+mnt_stock_distribute_estate_buyout = {
+	mnt_stock_est_pay_pro_rata_loop = {
+		PREFIX = $PREFIX$
+		ESTATE = $ESTATE$
+		GETTER = $GETTER$
+		CO_SCOPE = mnt_stock_buyout_co
+		PPS_VAR = mnt_stock_buyout_pps
+		PAID_VAR = mnt_stock_buyout_paid
+	}
+}
+
+# Scope: country (company, expects scope:mnt_stock_inelig_co, local_var:mnt_stock_delist_ext_sh).
+mnt_stock_inelig_estate_count_shares = {
+	mnt_stock_est_count_shares_loop = {
+		PREFIX = $PREFIX$
+		ESTATE = $ESTATE$
+		GETTER = $GETTER$
+		CO_SCOPE = mnt_stock_inelig_co
+		SUM_VAR = mnt_stock_delist_ext_sh
+	}
+}
+
+# Scope: country (company, expects scope:mnt_stock_inelig_co, local_var:mnt_stock_delist_pps, local_var:mnt_stock_delist_paid).
+mnt_stock_inelig_estate_pay_shares = {
+	mnt_stock_est_pay_pro_rata_loop = {
+		PREFIX = $PREFIX$
+		ESTATE = $ESTATE$
+		GETTER = $GETTER$
+		CO_SCOPE = mnt_stock_inelig_co
+		PPS_VAR = mnt_stock_delist_pps
+		PAID_VAR = mnt_stock_delist_paid
+	}
+}
+
+# ==============================================================================
+# Estate Float Buy & Sell (Order Book Case B / Case C)
+# ==============================================================================
+
+# Scope: country (company). Executes validated estate float buy (Case B).
+mnt_stock_est_buy_on_company = {
+	set_local_variable = { name = mnt_stock_est_key value = $ESTATE$ }
+	set_local_variable = { name = mnt_stock_est_code value = $CODE$ }
+	set_local_variable = { name = mnt_stock_dbg_price value = mnt_stock_current_share_price }
+	set_local_variable = {
+		name = mnt_stock_base_val
+		value = {
+			value = local_var:mnt_stock_dbg_price
+			multiply = local_var:mnt_stock_trade_qty
+		}
+	}
+	set_local_variable = {
+		name = mnt_stock_fee
+		value = {
+			value = local_var:mnt_stock_base_val
+			multiply = mnt_stock_brokerage_fee_rate
+		}
+	}
+	set_local_variable = {
+		name = mnt_stock_total_cost
+		value = {
+			value = local_var:mnt_stock_base_val
+			add = local_var:mnt_stock_fee
+		}
+	}
+	if = {
+		limit = {
+			scope:mnt_stock_buyer = {
+				"estate(local_var:mnt_stock_est_key)" = { estate_gold >= local_var:mnt_stock_total_cost }
+			}
+		}
+		set_local_variable = { name = mnt_stock_buy_ok value = 1 }
+		set_local_variable = {
+			name = mnt_se_neg_cost
+			value = {
+				value = local_var:mnt_stock_total_cost
+				multiply = -1
+			}
+		}
+		scope:mnt_stock_buyer = { add_gold_to_estate = { estate_type = $ESTATE$ value = local_var:mnt_se_neg_cost } }
+		add_gold = local_var:mnt_stock_base_val
+		if = {
+			limit = { exists = capital.market.owner }
+			capital.market.owner = { add_gold = local_var:mnt_stock_fee }
+		}
+		change_variable = { name = mnt_stock_public_float subtract = local_var:mnt_stock_trade_qty }
+		scope:mnt_stock_buyer = { save_temporary_scope_as = mnt_stock_est_target }
+		$GETTER$ = yes
+		set_local_variable = {
+			name = mnt_stock_new_shares
+			value = {
+				value = local_var:mnt_stock_est_shares
+				add = local_var:mnt_stock_trade_qty
+			}
+		}
+		scope:mnt_stock_buyer = { save_temporary_scope_as = mnt_stock_investor }
+		$SETTER$ = yes
+		mnt_stock_apply_float_buy_slippage = yes
+		if = {
+			limit = { NOT = { has_local_variable = mnt_stock_defer_inv_refresh } }
+			scope:mnt_stock_buyer = { mnt_stock_refresh_investor_summary = yes }
+		}
+		if = {
+			limit = { mnt_stock_market_debug_logging = yes }
+			set_local_variable = { name = mnt_stock_dbg_float value = var:mnt_stock_public_float }
+			scope:mnt_stock_buyer = {
+				debug_log = "MNT-Stock [GetCurrentYear] ESTATE-BUY estate=[SCOPE.GetLocalVariable('mnt_stock_est_code').GetValue|0] buyer=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_trade_qty').GetValue] price=[SCOPE.GetLocalVariable('mnt_stock_dbg_price').GetValue] cost=[SCOPE.GetLocalVariable('mnt_stock_total_cost').GetValue] new_shares=[SCOPE.GetLocalVariable('mnt_stock_new_shares').GetValue] float_after=[SCOPE.GetLocalVariable('mnt_stock_dbg_float').GetValue]"
+			}
+		}
+	}
+}
+
+# Buy shares from public float on behalf of a Noble or Commoner Estate (Case B Order Book fill).
+# Expects scope:mnt_stock_buyer, scope:mnt_stock_company, local_var:mnt_stock_trade_qty.
+mnt_stock_execute_estate_buy_shares = {
+	scope:mnt_stock_company = {
+		if = {
+			limit = {
+				country_exists = this
+				has_variable = mnt_stock_is_listed
+				var:mnt_stock_is_listed = 1
+				has_variable = mnt_stock_public_float
+				var:mnt_stock_public_float >= local_var:mnt_stock_trade_qty
+				scope:mnt_stock_buyer = {
+					country_exists = this
+					country_has_estate = $ESTATE$
+				}
+			}
+			mnt_stock_est_buy_on_company = {
+				ESTATE = $ESTATE$
+				GETTER = $GETTER$
+				SETTER = $SETTER$
+				CODE = $CODE$
+			}
+		}
+	}
+}
+
+# Scope: country (company). Executes validated estate float sell (Case C).
+mnt_stock_est_sell_on_company = {
+	set_local_variable = { name = mnt_stock_est_code value = $CODE$ }
+	set_local_variable = { name = mnt_stock_dbg_price value = mnt_stock_current_share_price }
+	set_local_variable = {
+		name = mnt_stock_base_val
+		value = {
+			value = local_var:mnt_stock_dbg_price
+			multiply = local_var:mnt_stock_trade_qty
+		}
+	}
+	set_local_variable = {
+		name = mnt_stock_fee
+		value = {
+			value = local_var:mnt_stock_base_val
+			multiply = mnt_stock_brokerage_fee_rate
+		}
+	}
+	set_local_variable = {
+		name = mnt_stock_net_proceeds
+		value = {
+			value = local_var:mnt_stock_base_val
+			subtract = local_var:mnt_stock_fee
+			min = 0
+		}
+	}
+	set_local_variable = {
+		name = mnt_se_min_co_gold
+		value = {
+			value = local_var:mnt_stock_base_val
+			add = 150
+		}
+	}
+	if = {
+		limit = { gold >= local_var:mnt_se_min_co_gold }
+		set_local_variable = { name = mnt_stock_sell_ok value = 1 }
+		add_gold = { value = local_var:mnt_stock_base_val multiply = -1 }
+		scope:mnt_stock_seller = {
+			if = {
+				limit = { country_has_estate = $ESTATE$ }
+				add_gold_to_estate = { estate_type = $ESTATE$ value = local_var:mnt_stock_net_proceeds }
+			}
+			else = {
+				add_gold = local_var:mnt_stock_net_proceeds
+			}
+		}
+		if = {
+			limit = { exists = capital.market.owner }
+			capital.market.owner = { add_gold = local_var:mnt_stock_fee }
+		}
+		change_variable = { name = mnt_stock_public_float add = local_var:mnt_stock_trade_qty }
+		set_local_variable = {
+			name = mnt_stock_new_shares
+			value = {
+				value = local_var:mnt_stock_est_shares
+				subtract = local_var:mnt_stock_trade_qty
+			}
+		}
+		scope:mnt_stock_seller = { save_temporary_scope_as = mnt_stock_investor }
+		$SETTER$ = yes
+		change_variable = {
+			name = mnt_stock_demand_pressure
+			subtract = { value = local_var:mnt_stock_trade_qty multiply = 0.012 max = 0.15 }
+		}
+		if = {
+			limit = { var:mnt_stock_demand_pressure < -0.25 }
+			set_variable = { name = mnt_stock_demand_pressure value = -0.25 }
+		}
+		if = {
+			limit = { NOT = { has_local_variable = mnt_stock_defer_inv_refresh } }
+			scope:mnt_stock_seller = { mnt_stock_refresh_investor_summary = yes }
+		}
+		if = {
+			limit = { mnt_stock_market_debug_logging = yes }
+			set_local_variable = { name = mnt_stock_dbg_float value = var:mnt_stock_public_float }
+			scope:mnt_stock_seller = {
+				debug_log = "MNT-Stock [GetCurrentYear] ESTATE-SELL estate=[SCOPE.GetLocalVariable('mnt_stock_est_code').GetValue|0] seller=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_trade_qty').GetValue] price=[SCOPE.GetLocalVariable('mnt_stock_dbg_price').GetValue] proceeds=[SCOPE.GetLocalVariable('mnt_stock_net_proceeds').GetValue] new_shares=[SCOPE.GetLocalVariable('mnt_stock_new_shares').GetValue] float_after=[SCOPE.GetLocalVariable('mnt_stock_dbg_float').GetValue]"
+			}
+		}
+	}
+}
+
+# Sell shares into public float on behalf of a Noble or Commoner Estate (Case C Order Book fire-sale absorb).
+# Expects scope:mnt_stock_seller, scope:mnt_stock_company, local_var:mnt_stock_trade_qty.
+mnt_stock_execute_estate_sell_shares = {
+	set_local_variable = { name = mnt_stock_sell_ok value = 0 }
+	scope:mnt_stock_company = {
+		if = {
+			limit = {
+				country_exists = this
+				has_variable = mnt_stock_is_listed
+				var:mnt_stock_is_listed = 1
+				has_variable_map = mnt_stock_$PREFIX$_shares_map
+				is_key_in_variable_map = { name = mnt_stock_$PREFIX$_shares_map target = scope:mnt_stock_seller }
+			}
+			scope:mnt_stock_seller = { save_temporary_scope_as = mnt_stock_est_target }
+			$GETTER$ = yes
+			if = {
+				limit = { local_var:mnt_stock_est_shares >= local_var:mnt_stock_trade_qty }
+				mnt_stock_est_sell_on_company = {
+					ESTATE = $ESTATE$
+					SETTER = $SETTER$
+					CODE = $CODE$
+				}
+			}
+		}
+	}
+}
+
+# ==============================================================================
+# Splits, Hostile Tenders & Mergers
+# ==============================================================================
+
+# Scope: country (company). Scales one holder's shares by local_var:mnt_stock_split_ratio.
+mnt_stock_est_scale_split_one = {
+	if = {
+		limit = {
+			has_variable_map = mnt_stock_$PREFIX$_shares_map
+			is_key_in_variable_map = { name = mnt_stock_$PREFIX$_shares_map target = scope:mnt_stock_est_target }
+		}
+		$GETTER$ = yes
+		set_local_variable = {
+			name = mnt_split_new_eqty
+			value = {
+				value = local_var:mnt_stock_est_shares
+				multiply = local_var:mnt_stock_split_ratio
+			}
+		}
+		remove_from_variable_map = { name = mnt_stock_$PREFIX$_shares_map key = scope:mnt_stock_est_target }
+		add_to_variable_map = { name = mnt_stock_$PREFIX$_shares_map key = scope:mnt_stock_est_target value = local_var:mnt_split_new_eqty }
+	}
+}
+
+# Scope: country (company, expects scope:mnt_split_co, local_var:mnt_stock_split_ratio).
+mnt_stock_scale_estate_split = {
+	if = {
+		limit = { has_variable_list = mnt_stock_$PREFIX$_holders }
+		every_in_list = {
+			variable = mnt_stock_$PREFIX$_holders
+			save_temporary_scope_as = mnt_stock_est_target
+			scope:mnt_split_co = {
+				mnt_stock_est_scale_split_one = { PREFIX = $PREFIX$ GETTER = $GETTER$ }
+			}
+		}
+	}
+}
+
+# Scope: country (company). Executes accepted hostile tender from one estate holder (scope:mnt_stock_est_target).
+mnt_stock_est_tender_settle = {
+	random_list = {
+		35 = { set_local_variable = { name = mnt_ht_frac value = 0.10 } }
+		35 = { set_local_variable = { name = mnt_ht_frac value = 0.18 } }
+		30 = { set_local_variable = { name = mnt_ht_frac value = 0.25 } }
+	}
+	set_local_variable = {
+		name = mnt_ht_aff
+		value = {
+			value = local_var:mnt_ht_rem_budget
+			divide = local_var:mnt_ht_one_cost
+			floor = yes
+			min = 0
+		}
+	}
+	set_local_variable = {
+		name = mnt_ht_cap_rm
+		value = {
+			value = local_var:mnt_ht_cap_shares
+			subtract = local_var:mnt_ht_tot_qty
+			min = 0
+		}
+	}
+	set_local_variable = {
+		name = mnt_ht_qty
+		value = {
+			value = local_var:mnt_ht_s_sh
+			multiply = local_var:mnt_ht_frac
+			floor = yes
+			min = 1
+			max = local_var:mnt_ht_s_sh
+			max = local_var:mnt_ht_aff
+			max = local_var:mnt_ht_cap_rm
+			min = 0
+		}
+	}
+	if = {
+		limit = { local_var:mnt_ht_qty >= 1 }
+		set_local_variable = {
+			name = mnt_ht_base
+			value = {
+				value = local_var:mnt_ht_tender_px
+				multiply = local_var:mnt_ht_qty
+			}
+		}
+		set_local_variable = { name = mnt_ht_fee value = 0 }
+		if = {
+			limit = { exists = capital.market.owner }
+			set_local_variable = {
+				name = mnt_ht_fee
+				value = {
+					value = local_var:mnt_ht_base
+					multiply = 0.02
+				}
+			}
+		}
+		set_local_variable = {
+			name = mnt_ht_cost
+			value = {
+				value = local_var:mnt_ht_base
+				add = local_var:mnt_ht_fee
+			}
+		}
+		if = {
+			limit = {
+				local_var:mnt_ht_cost <= local_var:mnt_ht_rem_budget
+				scope:mnt_stock_ai_actor = { gold >= local_var:mnt_ht_cost }
+			}
+			scope:mnt_stock_ai_actor = { add_gold = { value = local_var:mnt_ht_cost multiply = -1 } }
+			scope:mnt_stock_est_target = { add_gold_to_estate = { estate_type = $ESTATE$ value = local_var:mnt_ht_base } }
+			if = {
+				limit = {
+					local_var:mnt_ht_fee > 0
+					exists = capital.market.owner
+				}
+				capital.market.owner = { add_gold = local_var:mnt_ht_fee }
+			}
+			set_local_variable = {
+				name = mnt_stock_new_shares
+				value = {
+					value = local_var:mnt_ht_s_sh
+					subtract = local_var:mnt_ht_qty
+					min = 0
+				}
+			}
+			scope:mnt_stock_est_target = { save_temporary_scope_as = mnt_stock_investor }
+			$SETTER$ = yes
+			change_local_variable = { name = mnt_ht_tot_qty add = local_var:mnt_ht_qty }
+			change_local_variable = { name = mnt_ht_tot_gold add = local_var:mnt_ht_base }
+			change_local_variable = { name = mnt_ht_tot_fee add = local_var:mnt_ht_fee }
+			change_local_variable = { name = mnt_ht_rem_budget subtract = local_var:mnt_ht_cost }
+		}
+	}
+}
+
+# Scope: country (company). Rolls 45% tender acceptance for one estate holder (scope:mnt_stock_est_target).
+mnt_stock_est_tender_one = {
+	if = {
+		limit = {
+			local_var:mnt_ht_rem_budget >= local_var:mnt_ht_one_cost
+			local_var:mnt_ht_tot_qty < local_var:mnt_ht_cap_shares
+			has_variable_map = mnt_stock_$PREFIX$_shares_map
+			is_key_in_variable_map = { name = mnt_stock_$PREFIX$_shares_map target = scope:mnt_stock_est_target }
+		}
+		random = {
+			chance = 45
+			$GETTER$ = yes
+			set_local_variable = { name = mnt_ht_s_sh value = local_var:mnt_stock_est_shares }
+			if = {
+				limit = { local_var:mnt_ht_s_sh >= 1 }
+				mnt_stock_est_tender_settle = { ESTATE = $ESTATE$ SETTER = $SETTER$ }
+			}
+		}
+	}
+}
+
+# Scope: country (company). Collects non-hostile, non-embargoed estate sellers into mnt_ht_e_sellers.
+mnt_stock_est_tender_collect_sellers = {
+	clear_local_variable_list = mnt_ht_e_sellers
+	every_in_list = {
+		variable = mnt_stock_$PREFIX$_holders
+		limit = {
+			country_exists = this
+			country_has_estate = $ESTATE$
+			NOT = { is_at_war_with = scope:mnt_stock_ai_actor }
+			NOT = { is_embargoing = scope:mnt_stock_ai_actor }
+			NOT = { scope:mnt_stock_ai_actor = { is_embargoing = prev } }
+		}
+		add_to_local_variable_list = { name = mnt_ht_e_sellers target = this }
+	}
+}
+
+# Scope: country (company, expects hostile tender locals + scope:mnt_ht_co + scope:mnt_stock_ai_actor).
+mnt_stock_hostile_tender_estate_pass = {
+	if = {
+		limit = {
+			local_var:mnt_ht_rem_budget >= local_var:mnt_ht_one_cost
+			local_var:mnt_ht_tot_qty < local_var:mnt_ht_cap_shares
+			has_variable_list = mnt_stock_$PREFIX$_holders
+			has_variable_map = mnt_stock_$PREFIX$_shares_map
+		}
+		mnt_stock_est_tender_collect_sellers = { PREFIX = $PREFIX$ ESTATE = $ESTATE$ }
+		every_in_local_list = {
+			variable = mnt_ht_e_sellers
+			save_temporary_scope_as = mnt_stock_est_target
+			scope:mnt_ht_co = {
+				mnt_stock_est_tender_one = {
+					PREFIX = $PREFIX$
+					ESTATE = $ESTATE$
+					GETTER = $GETTER$
+					SETTER = $SETTER$
+				}
+			}
+		}
+		clear_local_variable_list = mnt_ht_e_sellers
+	}
+}
+
+# Merger helpers (called inside mnt_company_execute_merger_absorption).
+# SUM_VAR = mnt_merge_min_shares (Mode 2) or mnt_eq_tgt_ext (Mode 1 equity swap).
+mnt_stock_merger_estate_count_shares = {
+	mnt_stock_est_count_shares_loop = {
+		PREFIX = $PREFIX$
+		ESTATE = $ESTATE$
+		GETTER = $GETTER$
+		CO_SCOPE = mnt_merge_target
+		SUM_VAR = $SUM_VAR$
+	}
+}
+
+# Scope: country (merge target). Pays cash merger proceeds to Noble/Commoner estate holders.
+mnt_stock_merger_estate_pay_shares = {
+	mnt_stock_est_pay_pro_rata_loop = {
+		PREFIX = $PREFIX$
+		ESTATE = $ESTATE$
+		GETTER = $GETTER$
+		CO_SCOPE = mnt_merge_target
+		PPS_VAR = mnt_merge_pps
+		PAID_VAR = mnt_merge_paid_out
+	}
+}
+
+# Scope: country (merge target). Applies positive local_var:mnt_eq_grant equity-swap grant to scope:mnt_stock_est_target.
+mnt_stock_est_merger_eqswap_grant = {
+	change_local_variable = { name = mnt_merge_eq_minted add = local_var:mnt_eq_grant }
+	scope:mnt_merge_acquirer = {
+		$GETTER$ = yes
+		save_temporary_scope_as = mnt_stock_company
+		scope:mnt_stock_est_target = { save_temporary_scope_as = mnt_stock_investor }
+		set_local_variable = {
+			name = mnt_stock_new_shares
+			value = {
+				value = local_var:mnt_stock_est_shares
+				add = local_var:mnt_eq_grant
+			}
+		}
+		$SETTER$ = yes
+	}
+	if = {
+		limit = {
+			scope:mnt_stock_est_target = { is_human = yes }
+			NAND = {
+				has_local_variable_list = mnt_merge_eq_refresh_list
+				is_target_in_local_variable_list = { name = mnt_merge_eq_refresh_list target = scope:mnt_stock_est_target }
+			}
+		}
+		add_to_local_variable_list = { name = mnt_merge_eq_refresh_list target = scope:mnt_stock_est_target }
+	}
+}
+
+# Scope: country (merge target). Grants equity-swap shares in scope:mnt_merge_acquirer to one holder.
+mnt_stock_est_merger_eqswap_one = {
+	if = {
+		limit = {
+			has_variable = mnt_stock_total_shares
+			var:mnt_stock_total_shares > 0
+		}
+		$GETTER$ = yes
+		if = {
+			limit = { local_var:mnt_stock_est_shares > 0 }
+			set_local_variable = {
+				name = mnt_eq_grant
+				value = {
+					value = local_var:mnt_stock_est_shares
+					multiply = local_var:mnt_eq_pool_sh
+					divide = var:mnt_stock_total_shares
+					floor = yes
+					min = 0
+				}
+			}
+			if = {
+				limit = { local_var:mnt_eq_grant >= 1 }
+				mnt_stock_est_merger_eqswap_grant = { GETTER = $GETTER$ SETTER = $SETTER$ }
+			}
+		}
+	}
+}
+
+# Scope: country (merge target). Runs equity swap across Noble/Commoner estate holders.
+mnt_stock_merger_estate_eqswap = {
+	if = {
+		limit = {
+			has_variable_map = mnt_stock_$PREFIX$_shares_map
+			has_variable_list = mnt_stock_$PREFIX$_holders
+		}
+		every_in_list = {
+			variable = mnt_stock_$PREFIX$_holders
+			limit = {
+				country_exists = this
+				country_has_estate = $ESTATE$
+			}
+			save_temporary_scope_as = mnt_stock_est_target
+			scope:mnt_merge_target = {
+				mnt_stock_est_merger_eqswap_one = { GETTER = $GETTER$ SETTER = $SETTER$ }
+			}
+		}
+	}
+}

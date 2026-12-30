@@ -1,382 +1,513 @@
 ﻿# MnT Stock Market Estates — AI Investing Pass & Buy/Sell Order Wrappers
 
-# Country scope: one country's Nobles (Age 5 Stock Exchange+) or Commoners (Age 6 Industrialization/Enlightenment+)
-# trade on its investor day (mnt_stock_world_daily_step).
-# Runs with ~0ms cost in Ages 1-4 because the country limit short-circuits immediately when the trigger & portfolio are false.
-# Parameters: PREFIX, ESTATE, IS_NOBLE, GETTER, CAN_BUY_TRIGGER, UNDER_CAP_TRIGGER, BID_WRAPPER, ASK_WRAPPER, MIN_GOLD, ALLOC_PCT, MAX_QTY.
-mnt_stock_ai_estate_investing_pass = {
-	set_local_variable = { name = mnt_stock_est_key value = $ESTATE$ }
-	set_local_variable = { name = mnt_stock_est_is_noble value = $IS_NOBLE$ }
+# ==============================================================================
+# Estate Investing Pass Helpers (Lazy Range Cache, Rejection Sampling & Bidding)
+# ==============================================================================
+
+# Scope: country (listed company). Reads or populates lazy per-country diplomatic-range cache.
+# In/Out: scope:mnt_stock_ai_actor -> local_var:mnt_ai_dr_ok (0 or 1).
+mnt_stock_est_ai_check_dr_cache = {
+	set_local_variable = { name = mnt_ai_dr_ok value = 0 }
 	if = {
 		limit = {
-			NOT = { country_type = building }
-			country_has_estate = $ESTATE$
-			OR = {
-				AND = {
-					$CAN_BUY_TRIGGER$ = yes
-					"estate(local_var:mnt_stock_est_key)" = { estate_gold >= $MIN_GOLD$ }
-				}
-				AND = {
-					has_variable = mnt_stock_$PREFIX$_portfolio_count
-					var:mnt_stock_$PREFIX$_portfolio_count > 0
-				}
-			}
+			local_var:mnt_ai_dr_cache_dirty = 1
+			is_key_in_local_variable_map = { name = mnt_ai_dr_cache target = this }
 		}
-		save_temporary_scope_as = mnt_stock_ai_actor
-		"estate(local_var:mnt_stock_est_key)" = {
-			set_local_variable = { name = mnt_sw_egold value = estate_gold }
-			set_local_variable = { name = mnt_sw_esavings_goal value = mnt_wealth_estate_savings_goal }
-		}
+		set_local_variable = { name = mnt_ai_dr_ok value = "local_variable_map(mnt_ai_dr_cache|this)" }
+	}
+	else = {
 		if = {
-			limit = { local_var:mnt_sw_esavings_goal <= 0 }
-			set_local_variable = { name = mnt_sw_esavings_goal value = $MIN_GOLD$ }
+			limit = { scope:mnt_stock_ai_actor = { within_diplomatic_range = prev } }
+			set_local_variable = { name = mnt_ai_dr_ok value = 1 }
 		}
-		set_local_variable = { name = mnt_sw_estress_mo value = 0 }
-		if = {
-			limit = { has_variable = mnt_stock_liquidity_stress_months var:mnt_stock_liquidity_stress_months > 0 }
-			set_local_variable = { name = mnt_sw_estress_mo value = var:mnt_stock_liquidity_stress_months }
-			change_local_variable = { name = mnt_sw_esavings_goal multiply = 1.5 }
-		}
+		add_to_local_variable_map = { name = mnt_ai_dr_cache key = this value = local_var:mnt_ai_dr_ok }
+		set_local_variable = { name = mnt_ai_dr_cache_dirty value = 1 }
+	}
+}
 
-		# The estate's sell mode and any unspent buy budget from last month expire here, so each month decides afresh.
-		if = { limit = { has_variable = mnt_stock_$PREFIX$_sell_mode } remove_variable = mnt_stock_$PREFIX$_sell_mode }
-		if = { limit = { has_variable = mnt_stock_$PREFIX$_buy_budget } remove_variable = mnt_stock_$PREFIX$_buy_budget }
-		# 1. Liquidity / War / Stress Liquidation (always allowed even if buy gate is inactive)
-		# The estate stores a forced sale (sell mode 1). An AI country's sell action then chooses the company.
+# Scope: country (investor). Collects affordable in-range listed companies into mnt_ai_ebuy_cands.
+mnt_stock_est_ai_collect_buy_cands = {
+	clear_local_variable_list = mnt_ai_ebuy_cands
+	set_local_variable = { name = mnt_ecands_any_inrange value = 0 }
+	every_in_global_list = {
+		variable = mnt_stock_listed_companies
+		limit = {
+			var:mnt_stock_share_price <= local_var:mnt_sw_emax_price
+			NOT = { this = scope:mnt_stock_ai_actor }
+			country_exists = this
+			has_variable = mnt_stock_is_listed
+			var:mnt_stock_is_listed = 1
+		}
+		mnt_stock_est_ai_check_dr_cache = yes
+		if = {
+			limit = { local_var:mnt_ai_dr_ok = 1 }
+			set_local_variable = { name = mnt_ecands_any_inrange value = 1 }
+		}
 		if = {
 			limit = {
-				has_variable = mnt_stock_$PREFIX$_portfolio_count
-				var:mnt_stock_$PREFIX$_portfolio_count > 0
-				OR = {
-					local_var:mnt_sw_estress_mo > 0
-					local_var:mnt_sw_egold < local_var:mnt_sw_esavings_goal
-					AND = {
-						at_war = yes
-						local_var:mnt_sw_egold < { value = local_var:mnt_sw_esavings_goal multiply = 1.25 }
-					}
+				local_var:mnt_ai_dr_ok = 1
+				NAND = {
+					local_var:mnt_est_sold_flag = 1
+					this = scope:mnt_est_sold_co
 				}
 			}
-			random_list = {
-				30 = { set_variable = { name = mnt_stock_$PREFIX$_sell_mode value = 1 days = 31 } }
-				70 = { }
-			}
-			if = {
-				limit = { is_ai = no has_variable = mnt_stock_$PREFIX$_sell_mode }
-				mnt_stock_sell_by_script = { KIND = $PREFIX$ }
-			}
-		}
-		else = {
-			# 2. Estate rebalancing (sell mode 3): mnt_stock_estate_sell_candidate names the companies the estate may trim.
-			#    Nobles rotate out of weak yielders; commoners sell dips and take profits on rallies.
-			set_local_variable = { name = mnt_est_sold_flag value = 0 }
-			if = {
-				limit = {
-					has_variable = mnt_stock_$PREFIX$_portfolio_count
-					var:mnt_stock_$PREFIX$_portfolio_count > 0
-				}
-				random_list = {
-					45 = { set_variable = { name = mnt_stock_$PREFIX$_sell_mode value = 3 days = 31 } }
-					55 = { }
-				}
-				if = {
-					limit = { is_ai = no has_variable = mnt_stock_$PREFIX$_sell_mode }
-					mnt_stock_sell_by_script = { KIND = $PREFIX$ }
-				}
-			}
-
-			# 3. Surplus buying strictly above savings_goal (gated on Age 5 Nobles / Age 6 Commoners trigger)
-			if = {
-				limit = {
-					$CAN_BUY_TRIGGER$ = yes
-					at_war = no
-					local_var:mnt_sw_estress_mo = 0
-					local_var:mnt_sw_egold > local_var:mnt_sw_esavings_goal
-				}
-				set_local_variable = {
-					name = mnt_sw_estock_budget
-					value = {
-						value = local_var:mnt_sw_egold
-						subtract = local_var:mnt_sw_esavings_goal
-						multiply = $ALLOC_PCT$
-						min = 0
-					}
-				}
-				# An AI country hands the budget to its noble or commoner buy action, which chooses the company.
-				if = {
-					limit = {
-						is_ai = yes
-						local_var:mnt_sw_estock_budget >= 8
-					}
-					set_variable = { name = mnt_stock_$PREFIX$_buy_budget value = local_var:mnt_sw_estock_budget days = 31 }
-				}
-				else_if = {
-					limit = {
-						local_var:mnt_sw_estock_budget >= 8
-						NOT = { has_variable = mnt_stock_no_inrange_co_cd }
-					}
-					scope:mnt_stock_ai_actor = { save_temporary_scope_as = mnt_stock_check_buyer }
-					set_local_variable = {
-						name = mnt_sw_emax_price
-						value = { value = local_var:mnt_sw_estock_budget divide = 1.12 }
-					}
-					set_local_variable = { name = mnt_sw_ehas_mkt value = 0 }
-					if = {
-						limit = { exists = capital.market }
-						set_local_variable = { name = mnt_sw_ehas_mkt value = 1 }
-						capital.market = { save_temporary_scope_as = mnt_stock_ai_actor_market }
-					}
-					random_list = {
-						55 = {
-							# Perf Pack 12: Defer per-actor bid/ask/share variable_map probes out of every_in_global_list
-							# into the existing 5-try rejection loop on mnt_ai_ebuy_cands (~95% Try-1 accept rate).
-							clear_local_variable_list = mnt_ai_ebuy_cands
-							set_local_variable = { name = mnt_ecands_any_inrange value = 0 }
-							every_in_global_list = {
-								variable = mnt_stock_listed_companies
-								limit = {
-									var:mnt_stock_share_price <= local_var:mnt_sw_emax_price
-									NOT = { this = scope:mnt_stock_ai_actor }
-									country_exists = this
-									has_variable = mnt_stock_is_listed
-									var:mnt_stock_is_listed = 1
-								}
-								# Lazy per-country diplomatic-range cache (shared across Burghers -> Nobles -> Commoners).
-								set_local_variable = { name = mnt_ai_dr_ok value = 0 }
-								if = {
-									limit = {
-										local_var:mnt_ai_dr_cache_dirty = 1
-										trigger_if = {
-											limit = { local_var:mnt_ai_dr_cache_dirty = 1 }
-											is_key_in_local_variable_map = { name = mnt_ai_dr_cache target = this }
-										}
-									}
-									set_local_variable = { name = mnt_ai_dr_ok value = "local_variable_map(mnt_ai_dr_cache|this)" }
-								}
-								else = {
-									if = {
-										limit = { scope:mnt_stock_ai_actor = { within_diplomatic_range = prev } }
-										set_local_variable = { name = mnt_ai_dr_ok value = 1 }
-									}
-									add_to_local_variable_map = { name = mnt_ai_dr_cache key = this value = local_var:mnt_ai_dr_ok }
-									set_local_variable = { name = mnt_ai_dr_cache_dirty value = 1 }
-								}
-								if = {
-									limit = { local_var:mnt_ai_dr_ok = 1 }
-									set_local_variable = { name = mnt_ecands_any_inrange value = 1 }
-									if = {
-										limit = {
-											NOT = {
-												AND = {
-													local_var:mnt_est_sold_flag = 1
-													this = scope:mnt_est_sold_co
-												}
-											}
-										}
-										add_to_local_variable_list = { name = mnt_ai_ebuy_cands target = this }
-									}
-								}
-							}
-							set_local_variable = { name = mnt_erej_picked value = 0 }
-							if = {
-								limit = { has_local_variable_list = mnt_ai_ebuy_cands }
-								if = { limit = { has_local_variable_map = mnt_erej_seen } clear_local_variable_map = mnt_erej_seen }
-								set_local_variable = { name = mnt_erej_tries value = 0 }
-								set_local_variable = { name = mnt_erej_has_seen value = 0 }
-								set_local_variable = { name = mnt_erej_exhausted value = 0 }
-								while = {
-									limit = {
-										local_var:mnt_erej_picked = 0
-										local_var:mnt_erej_exhausted = 0
-										local_var:mnt_erej_tries < 5
-									}
-									change_local_variable = { name = mnt_erej_tries add = 1 }
-									set_local_variable = { name = mnt_erej_hit value = 0 }
-									random_in_local_list = {
-										variable = mnt_ai_ebuy_cands
-										limit = {
-											OR = {
-												local_var:mnt_erej_has_seen = 0
-												NOT = { is_key_in_local_variable_map = { name = mnt_erej_seen target = this } }
-											}
-										}
-										weight = {
-											base = 10
-											modifier = {
-												add = 24
-												local_var:mnt_sw_ehas_mkt = 1
-												exists = capital.market
-												capital.market = scope:mnt_stock_ai_actor_market
-											}
-											modifier = {
-												add = var:mnt_est_n_wbase
-												local_var:mnt_stock_est_is_noble = 1
-											}
-											modifier = {
-												factor = var:mnt_est_n_wfac
-												local_var:mnt_stock_est_is_noble = 1
-											}
-											modifier = {
-												add = var:mnt_est_c_wbase
-												local_var:mnt_stock_est_is_noble = 0
-											}
-											modifier = {
-												factor = var:mnt_est_c_wfac
-												local_var:mnt_stock_est_is_noble = 0
-											}
-										}
-										set_local_variable = { name = mnt_erej_hit value = 1 }
-										if = {
-											limit = {
-												NOT = {
-													AND = {
-														has_variable_map = mnt_stock_bid_qty_map
-														is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = scope:mnt_stock_ai_actor }
-													}
-												}
-												NOT = {
-													AND = {
-														has_variable_map = mnt_stock_ask_qty_map
-														is_key_in_variable_map = { name = mnt_stock_ask_qty_map target = scope:mnt_stock_ai_actor }
-													}
-												}
-												$UNDER_CAP_TRIGGER$ = yes
-												mnt_stock_is_embargoed_pair_fast = no
-											}
-											save_temporary_scope_as = mnt_est_picked_co
-											set_local_variable = { name = mnt_erej_picked value = 1 }
-										}
-										else = {
-											add_to_local_variable_map = { name = mnt_erej_seen key = this value = 1 }
-											set_local_variable = { name = mnt_erej_has_seen value = 1 }
-										}
-									}
-									if = {
-										limit = { local_var:mnt_erej_hit = 0 }
-										set_local_variable = { name = mnt_erej_exhausted value = 1 }
-									}
-								}
-								if = {
-									limit = {
-										local_var:mnt_erej_picked = 0
-										local_var:mnt_erej_exhausted = 0
-									}
-									random_in_local_list = {
-										variable = mnt_ai_ebuy_cands
-										limit = {
-											OR = {
-												local_var:mnt_erej_has_seen = 0
-												NOT = { is_key_in_local_variable_map = { name = mnt_erej_seen target = this } }
-											}
-											NOT = {
-												AND = {
-													has_variable_map = mnt_stock_bid_qty_map
-													is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = scope:mnt_stock_ai_actor }
-												}
-											}
-											NOT = {
-												AND = {
-													has_variable_map = mnt_stock_ask_qty_map
-													is_key_in_variable_map = { name = mnt_stock_ask_qty_map target = scope:mnt_stock_ai_actor }
-												}
-											}
-											$UNDER_CAP_TRIGGER$ = yes
-											mnt_stock_is_embargoed_pair_fast = no
-										}
-										weight = {
-											base = 10
-											modifier = {
-												add = 24
-												local_var:mnt_sw_ehas_mkt = 1
-												exists = capital.market
-												capital.market = scope:mnt_stock_ai_actor_market
-											}
-											modifier = {
-												add = var:mnt_est_n_wbase
-												local_var:mnt_stock_est_is_noble = 1
-											}
-											modifier = {
-												factor = var:mnt_est_n_wfac
-												local_var:mnt_stock_est_is_noble = 1
-											}
-											modifier = {
-												add = var:mnt_est_c_wbase
-												local_var:mnt_stock_est_is_noble = 0
-											}
-											modifier = {
-												factor = var:mnt_est_c_wfac
-												local_var:mnt_stock_est_is_noble = 0
-											}
-										}
-										save_temporary_scope_as = mnt_est_picked_co
-										set_local_variable = { name = mnt_erej_picked value = 1 }
-									}
-								}
-								if = { limit = { local_var:mnt_erej_has_seen = 1 } clear_local_variable_map = mnt_erej_seen }
-								clear_local_variable_list = mnt_ai_ebuy_cands
-							}
-							else_if = {
-								limit = {
-									local_var:mnt_ecands_any_inrange = 0
-									NOT = {
-										any_in_global_list = {
-											variable = mnt_stock_listed_companies
-											country_exists = this
-											NOT = { this = scope:mnt_stock_ai_actor }
-											trigger_if = {
-												limit = {
-													local_var:mnt_ai_dr_cache_dirty = 1
-													trigger_if = {
-														limit = { local_var:mnt_ai_dr_cache_dirty = 1 }
-														is_key_in_local_variable_map = { name = mnt_ai_dr_cache target = this }
-													}
-												}
-												"local_variable_map(mnt_ai_dr_cache|this)" = 1
-											}
-											trigger_else = {
-												scope:mnt_stock_ai_actor = { within_diplomatic_range = prev }
-											}
-										}
-									}
-								}
-								scope:mnt_stock_ai_actor = { set_variable = { name = mnt_stock_no_inrange_co_cd value = 1 months = 6 } }
-							}
-							if = {
-								limit = { local_var:mnt_erej_picked = 1 }
-								scope:mnt_est_picked_co = {
-									scope:mnt_stock_ai_actor = { save_temporary_scope_as = mnt_stock_order_actor }
-									set_local_variable = {
-										name = mnt_stock_order_qty
-										value = {
-											value = local_var:mnt_sw_estock_budget
-											divide = { value = var:mnt_stock_share_price multiply = 1.08 min = 1 }
-											floor = yes
-											min = 1
-											max = $MAX_QTY$
-										}
-									}
-									set_local_variable = { name = mnt_stock_order_mode value = 2 }
-									if = {
-										limit = {
-											has_variable = mnt_stock_public_float
-											var:mnt_stock_public_float >= 5
-										}
-										set_local_variable = { name = mnt_stock_order_mode value = 1 }
-									}
-									mnt_stock_compute_personal_bid_price = yes
-									$BID_WRAPPER$ = yes
-								}
-							}
-						}
-						45 = { }
-					}
-				}
-			}
+			add_to_local_variable_list = { name = mnt_ai_ebuy_cands target = this }
 		}
 	}
 }
 
-# Company scope, with scope:actor as an AI country. The noble or commoner buy action chose this company.
-# The estate spends its monthly buy budget once, with the same order sizing as the human path.
+# Scope: country (candidate company). Accepts or rejects one rejection-sampling draw.
+mnt_stock_est_ai_rej_try_pick = {
+	set_local_variable = { name = mnt_erej_hit value = 1 }
+	if = {
+		limit = {
+			NAND = {
+				has_variable_map = mnt_stock_bid_qty_map
+				is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = scope:mnt_stock_ai_actor }
+			}
+			NAND = {
+				has_variable_map = mnt_stock_ask_qty_map
+				is_key_in_variable_map = { name = mnt_stock_ask_qty_map target = scope:mnt_stock_ai_actor }
+			}
+			$UNDER_CAP_TRIGGER$ = yes
+			mnt_stock_is_embargoed_pair_fast = no
+		}
+		save_temporary_scope_as = mnt_est_picked_co
+		set_local_variable = { name = mnt_erej_picked value = 1 }
+	}
+	else = {
+		add_to_local_variable_map = { name = mnt_erej_seen key = this value = 1 }
+		set_local_variable = { name = mnt_erej_has_seen value = 1 }
+	}
+}
+
+# Scope: country (investor). Runs one weighted rejection-sampling draw from mnt_ai_ebuy_cands.
+mnt_stock_est_ai_rej_draw_one = {
+	change_local_variable = { name = mnt_erej_tries add = 1 }
+	set_local_variable = { name = mnt_erej_hit value = 0 }
+	random_in_local_list = {
+		variable = mnt_ai_ebuy_cands
+		limit = {
+			NAND = {
+				local_var:mnt_erej_has_seen = 1
+				is_key_in_local_variable_map = { name = mnt_erej_seen target = this }
+			}
+		}
+		weight = {
+			base = 10
+			modifier = {
+				add = 24
+				local_var:mnt_sw_ehas_mkt = 1
+				exists = capital.market
+				capital.market = scope:mnt_stock_ai_actor_market
+			}
+			modifier = {
+				add = var:mnt_est_n_wbase
+				local_var:mnt_stock_est_is_noble = 1
+			}
+			modifier = {
+				factor = var:mnt_est_n_wfac
+				local_var:mnt_stock_est_is_noble = 1
+			}
+			modifier = {
+				add = var:mnt_est_c_wbase
+				local_var:mnt_stock_est_is_noble = 0
+			}
+			modifier = {
+				factor = var:mnt_est_c_wfac
+				local_var:mnt_stock_est_is_noble = 0
+			}
+		}
+		mnt_stock_est_ai_rej_try_pick = { UNDER_CAP_TRIGGER = $UNDER_CAP_TRIGGER$ }
+	}
+	if = {
+		limit = { local_var:mnt_erej_hit = 0 }
+		set_local_variable = { name = mnt_erej_exhausted value = 1 }
+	}
+}
+
+# Scope: country (investor). Exact fallback weighted pick when 5 rejection draws miss.
+mnt_stock_est_ai_rej_fallback = {
+	random_in_local_list = {
+		variable = mnt_ai_ebuy_cands
+		limit = {
+			NAND = {
+				local_var:mnt_erej_has_seen = 1
+				is_key_in_local_variable_map = { name = mnt_erej_seen target = this }
+			}
+			NAND = {
+				has_variable_map = mnt_stock_bid_qty_map
+				is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = scope:mnt_stock_ai_actor }
+			}
+			NAND = {
+				has_variable_map = mnt_stock_ask_qty_map
+				is_key_in_variable_map = { name = mnt_stock_ask_qty_map target = scope:mnt_stock_ai_actor }
+			}
+			$UNDER_CAP_TRIGGER$ = yes
+			mnt_stock_is_embargoed_pair_fast = no
+		}
+		weight = {
+			base = 10
+			modifier = {
+				add = 24
+				local_var:mnt_sw_ehas_mkt = 1
+				exists = capital.market
+				capital.market = scope:mnt_stock_ai_actor_market
+			}
+			modifier = {
+				add = var:mnt_est_n_wbase
+				local_var:mnt_stock_est_is_noble = 1
+			}
+			modifier = {
+				factor = var:mnt_est_n_wfac
+				local_var:mnt_stock_est_is_noble = 1
+			}
+			modifier = {
+				add = var:mnt_est_c_wbase
+				local_var:mnt_stock_est_is_noble = 0
+			}
+			modifier = {
+				factor = var:mnt_est_c_wfac
+				local_var:mnt_stock_est_is_noble = 0
+			}
+		}
+		save_temporary_scope_as = mnt_est_picked_co
+		set_local_variable = { name = mnt_erej_picked value = 1 }
+	}
+}
+
+# Scope: country (investor). Sets 6-month cooldown when no listed company is within diplomatic range.
+mnt_stock_est_ai_check_no_inrange = {
+	set_local_variable = { name = mnt_est_found_any_dr value = 0 }
+	every_in_global_list = {
+		variable = mnt_stock_listed_companies
+		limit = {
+			local_var:mnt_est_found_any_dr = 0
+			country_exists = this
+			NOT = { this = scope:mnt_stock_ai_actor }
+		}
+		if = {
+			limit = {
+				local_var:mnt_ai_dr_cache_dirty = 1
+				is_key_in_local_variable_map = { name = mnt_ai_dr_cache target = this }
+			}
+			if = {
+				limit = { "local_variable_map(mnt_ai_dr_cache|this)" = 1 }
+				set_local_variable = { name = mnt_est_found_any_dr value = 1 }
+			}
+		}
+		else_if = {
+			limit = { scope:mnt_stock_ai_actor = { within_diplomatic_range = prev } }
+			set_local_variable = { name = mnt_est_found_any_dr value = 1 }
+		}
+	}
+	if = {
+		limit = { local_var:mnt_est_found_any_dr = 0 }
+		scope:mnt_stock_ai_actor = {
+			set_variable = { name = mnt_stock_no_inrange_co_cd value = 1 months = 6 }
+		}
+	}
+}
+
+# Scope: country (investor). Runs human estate buy selection and places bid on picked company.
+mnt_stock_est_ai_human_buy_roll = {
+	mnt_stock_est_ai_collect_buy_cands = yes
+	set_local_variable = { name = mnt_erej_picked value = 0 }
+	if = {
+		limit = { has_local_variable_list = mnt_ai_ebuy_cands }
+		if = {
+			limit = { has_local_variable_map = mnt_erej_seen }
+			clear_local_variable_map = mnt_erej_seen
+		}
+		set_local_variable = { name = mnt_erej_tries value = 0 }
+		set_local_variable = { name = mnt_erej_has_seen value = 0 }
+		set_local_variable = { name = mnt_erej_exhausted value = 0 }
+		while = {
+			limit = {
+				local_var:mnt_erej_picked = 0
+				local_var:mnt_erej_exhausted = 0
+				local_var:mnt_erej_tries < 5
+			}
+			mnt_stock_est_ai_rej_draw_one = { UNDER_CAP_TRIGGER = $UNDER_CAP_TRIGGER$ }
+		}
+		if = {
+			limit = {
+				local_var:mnt_erej_picked = 0
+				local_var:mnt_erej_exhausted = 0
+			}
+			mnt_stock_est_ai_rej_fallback = { UNDER_CAP_TRIGGER = $UNDER_CAP_TRIGGER$ }
+		}
+		if = {
+			limit = { local_var:mnt_erej_has_seen = 1 }
+			clear_local_variable_map = mnt_erej_seen
+		}
+		clear_local_variable_list = mnt_ai_ebuy_cands
+	}
+	else_if = {
+		limit = { local_var:mnt_ecands_any_inrange = 0 }
+		mnt_stock_est_ai_check_no_inrange = yes
+	}
+	if = {
+		limit = { local_var:mnt_erej_picked = 1 }
+		scope:mnt_est_picked_co = {
+			scope:mnt_stock_ai_actor = { save_temporary_scope_as = mnt_stock_order_actor }
+			set_local_variable = {
+				name = mnt_est_bid_div
+				value = {
+					value = var:mnt_stock_share_price
+					multiply = 1.08
+					min = 1
+				}
+			}
+			set_local_variable = {
+				name = mnt_stock_order_qty
+				value = {
+					value = local_var:mnt_sw_estock_budget
+					divide = local_var:mnt_est_bid_div
+					floor = yes
+					min = 1
+					max = $MAX_QTY$
+				}
+			}
+			set_local_variable = { name = mnt_stock_order_mode value = 2 }
+			if = {
+				limit = {
+					has_variable = mnt_stock_public_float
+					var:mnt_stock_public_float >= 5
+				}
+				set_local_variable = { name = mnt_stock_order_mode value = 1 }
+			}
+			mnt_stock_compute_personal_bid_price = yes
+			$BID_WRAPPER$ = yes
+		}
+	}
+}
+
+# Scope: country (investor). Allocates estate surplus gold into AI buy budget or human buy roll.
+mnt_stock_est_ai_buy_surplus = {
+	set_local_variable = {
+		name = mnt_sw_estock_budget
+		value = {
+			value = local_var:mnt_sw_egold
+			subtract = local_var:mnt_sw_esavings_goal
+			multiply = $ALLOC_PCT$
+			min = 0
+		}
+	}
+	if = {
+		limit = {
+			is_ai = yes
+			local_var:mnt_sw_estock_budget >= 8
+		}
+		set_variable = { name = mnt_stock_$PREFIX$_buy_budget value = local_var:mnt_sw_estock_budget days = 31 }
+	}
+	else_if = {
+		limit = {
+			local_var:mnt_sw_estock_budget >= 8
+			NOT = { has_variable = mnt_stock_no_inrange_co_cd }
+		}
+		scope:mnt_stock_ai_actor = { save_temporary_scope_as = mnt_stock_check_buyer }
+		set_local_variable = {
+			name = mnt_sw_emax_price
+			value = {
+				value = local_var:mnt_sw_estock_budget
+				divide = 1.12
+			}
+		}
+		set_local_variable = { name = mnt_sw_ehas_mkt value = 0 }
+		if = {
+			limit = { exists = capital.market }
+			set_local_variable = { name = mnt_sw_ehas_mkt value = 1 }
+			capital.market = { save_temporary_scope_as = mnt_stock_ai_actor_market }
+		}
+		random_list = {
+			55 = {
+				mnt_stock_est_ai_human_buy_roll = {
+					UNDER_CAP_TRIGGER = $UNDER_CAP_TRIGGER$
+					BID_WRAPPER = $BID_WRAPPER$
+					MAX_QTY = $MAX_QTY$
+				}
+			}
+			45 = { }
+		}
+	}
+}
+
+# Scope: country (investor). Handles non-stress rebalancing sell mode + surplus buying.
+mnt_stock_est_ai_rebalance_and_buy = {
+	set_local_variable = { name = mnt_est_sold_flag value = 0 }
+	if = {
+		limit = {
+			has_variable = mnt_stock_$PREFIX$_portfolio_count
+			var:mnt_stock_$PREFIX$_portfolio_count > 0
+		}
+		random_list = {
+			45 = {
+				set_variable = { name = mnt_stock_$PREFIX$_sell_mode value = 3 days = 31 }
+			}
+			55 = { }
+		}
+		if = {
+			limit = {
+				is_ai = no
+				has_variable = mnt_stock_$PREFIX$_sell_mode
+			}
+			mnt_stock_sell_by_script = { KIND = $PREFIX$ }
+		}
+	}
+	if = {
+		limit = {
+			$CAN_BUY_TRIGGER$ = yes
+			at_war = no
+			local_var:mnt_sw_estress_mo = 0
+			local_var:mnt_sw_egold > local_var:mnt_sw_esavings_goal
+		}
+		mnt_stock_est_ai_buy_surplus = {
+			PREFIX = $PREFIX$
+			UNDER_CAP_TRIGGER = $UNDER_CAP_TRIGGER$
+			BID_WRAPPER = $BID_WRAPPER$
+			ALLOC_PCT = $ALLOC_PCT$
+			MAX_QTY = $MAX_QTY$
+		}
+	}
+}
+
+# Scope: country (investor). Checks whether estate is in stress/war liquidation -> local_var:mnt_se_force_liq.
+mnt_stock_est_ai_check_liquidation = {
+	set_local_variable = { name = mnt_se_force_liq value = 0 }
+	if = {
+		limit = {
+			has_variable = mnt_stock_$PREFIX$_portfolio_count
+			var:mnt_stock_$PREFIX$_portfolio_count > 0
+		}
+		set_local_variable = {
+			name = mnt_se_war_goal
+			value = {
+				value = local_var:mnt_sw_esavings_goal
+				multiply = 1.25
+			}
+		}
+		if = {
+			limit = {
+				OR = {
+					local_var:mnt_sw_estress_mo > 0
+					local_var:mnt_sw_egold < local_var:mnt_sw_esavings_goal
+				}
+			}
+			set_local_variable = { name = mnt_se_force_liq value = 1 }
+		}
+		else_if = {
+			limit = {
+				at_war = yes
+				local_var:mnt_sw_egold < local_var:mnt_se_war_goal
+			}
+			set_local_variable = { name = mnt_se_force_liq value = 1 }
+		}
+	}
+}
+
+# Scope: country (investor). Body of estate investing pass after eligibility gate.
+mnt_stock_est_ai_pass_body = {
+	save_temporary_scope_as = mnt_stock_ai_actor
+	"estate(local_var:mnt_stock_est_key)" = {
+		set_local_variable = { name = mnt_sw_egold value = estate_gold }
+		set_local_variable = { name = mnt_sw_esavings_goal value = mnt_wealth_estate_savings_goal }
+	}
+	if = {
+		limit = { local_var:mnt_sw_esavings_goal <= 0 }
+		set_local_variable = { name = mnt_sw_esavings_goal value = $MIN_GOLD$ }
+	}
+	set_local_variable = { name = mnt_sw_estress_mo value = 0 }
+	if = {
+		limit = {
+			has_variable = mnt_stock_liquidity_stress_months
+			var:mnt_stock_liquidity_stress_months > 0
+		}
+		set_local_variable = { name = mnt_sw_estress_mo value = var:mnt_stock_liquidity_stress_months }
+		change_local_variable = { name = mnt_sw_esavings_goal multiply = 1.5 }
+	}
+	if = {
+		limit = { has_variable = mnt_stock_$PREFIX$_sell_mode }
+		remove_variable = mnt_stock_$PREFIX$_sell_mode
+	}
+	if = {
+		limit = { has_variable = mnt_stock_$PREFIX$_buy_budget }
+		remove_variable = mnt_stock_$PREFIX$_buy_budget
+	}
+	mnt_stock_est_ai_check_liquidation = { PREFIX = $PREFIX$ }
+	if = {
+		limit = { local_var:mnt_se_force_liq = 1 }
+		random_list = {
+			30 = {
+				set_variable = { name = mnt_stock_$PREFIX$_sell_mode value = 1 days = 31 }
+			}
+			70 = { }
+		}
+		if = {
+			limit = {
+				is_ai = no
+				has_variable = mnt_stock_$PREFIX$_sell_mode
+			}
+			mnt_stock_sell_by_script = { KIND = $PREFIX$ }
+		}
+	}
+	else = {
+		mnt_stock_est_ai_rebalance_and_buy = {
+			PREFIX = $PREFIX$
+			CAN_BUY_TRIGGER = $CAN_BUY_TRIGGER$
+			UNDER_CAP_TRIGGER = $UNDER_CAP_TRIGGER$
+			BID_WRAPPER = $BID_WRAPPER$
+			ALLOC_PCT = $ALLOC_PCT$
+			MAX_QTY = $MAX_QTY$
+		}
+	}
+}
+
+# Scope: country (investor). One country's Nobles or Commoners trade on its investor day.
+# Parameters: PREFIX, ESTATE, IS_NOBLE, CAN_BUY_TRIGGER, UNDER_CAP_TRIGGER, BID_WRAPPER, MIN_GOLD, ALLOC_PCT, MAX_QTY.
+mnt_stock_ai_estate_investing_pass = {
+	set_local_variable = { name = mnt_stock_est_key value = $ESTATE$ }
+	set_local_variable = { name = mnt_stock_est_is_noble value = $IS_NOBLE$ }
+	set_local_variable = { name = mnt_se_can_run value = 0 }
+	if = {
+		limit = {
+			NOT = { country_type = building }
+			country_has_estate = $ESTATE$
+		}
+		if = {
+			limit = {
+				$CAN_BUY_TRIGGER$ = yes
+				"estate(local_var:mnt_stock_est_key)" = { estate_gold >= $MIN_GOLD$ }
+			}
+			set_local_variable = { name = mnt_se_can_run value = 1 }
+		}
+		else_if = {
+			limit = {
+				has_variable = mnt_stock_$PREFIX$_portfolio_count
+				var:mnt_stock_$PREFIX$_portfolio_count > 0
+			}
+			set_local_variable = { name = mnt_se_can_run value = 1 }
+		}
+	}
+	if = {
+		limit = { local_var:mnt_se_can_run = 1 }
+		mnt_stock_est_ai_pass_body = {
+			PREFIX = $PREFIX$
+			CAN_BUY_TRIGGER = $CAN_BUY_TRIGGER$
+			UNDER_CAP_TRIGGER = $UNDER_CAP_TRIGGER$
+			BID_WRAPPER = $BID_WRAPPER$
+			MIN_GOLD = $MIN_GOLD$
+			ALLOC_PCT = $ALLOC_PCT$
+			MAX_QTY = $MAX_QTY$
+		}
+	}
+}
+
+# ==============================================================================
+# Estate Buy & Sell Order Placement
+# ==============================================================================
+
+# Scope: country (company), with scope:actor as an AI country. Spends monthly buy budget once.
 mnt_stock_ai_estate_place_buy_order = {
 	scope:actor = {
 		save_temporary_scope_as = mnt_stock_order_actor
@@ -387,10 +518,18 @@ mnt_stock_ai_estate_place_buy_order = {
 	set_local_variable = { name = mnt_sw_estock_budget value = scope:actor.var:mnt_stock_$PREFIX$_buy_budget }
 	scope:actor = { remove_variable = mnt_stock_$PREFIX$_buy_budget }
 	set_local_variable = {
+		name = mnt_est_buy_div
+		value = {
+			value = var:mnt_stock_share_price
+			multiply = 1.08
+			min = 1
+		}
+	}
+	set_local_variable = {
 		name = mnt_stock_order_qty
 		value = {
 			value = local_var:mnt_sw_estock_budget
-			divide = { value = var:mnt_stock_share_price multiply = 1.08 min = 1 }
+			divide = local_var:mnt_est_buy_div
 			floor = yes
 			min = 1
 			max = $MAX_QTY$
@@ -409,8 +548,7 @@ mnt_stock_ai_estate_place_buy_order = {
 	mnt_stock_ai_after_buy_order = yes
 }
 
-# Company scope, with scope:actor as a country whose nobles or commoners have a sell mode this month.
-# The estate's sell action chose this company, or mnt_stock_sell_by_script did for a human country.
+# Scope: country (company), with scope:actor as country. Noble sell order delegate.
 mnt_stock_noble_place_sell_order = {
 	mnt_stock_estate_place_sell_order = {
 		PREFIX = noble
@@ -421,6 +559,7 @@ mnt_stock_noble_place_sell_order = {
 	}
 }
 
+# Scope: country (company), with scope:actor as country. Commoner sell order delegate.
 mnt_stock_commoner_place_sell_order = {
 	mnt_stock_estate_place_sell_order = {
 		PREFIX = commoner
@@ -431,7 +570,123 @@ mnt_stock_commoner_place_sell_order = {
 	}
 }
 
-# The estate places one ask with the lot size and order mode of its sell mode.
+# Scope: country (company). Chooses between wall-harvest (3) and resting ask (2) for rebalance sells.
+mnt_stock_est_sell_pick_wall_or_rest = {
+	set_local_variable = { name = mnt_se_wall_ok value = 0 }
+	if = {
+		limit = {
+			has_variable = mnt_stock_bid_overpay
+			has_variable = mnt_stock_best_bid
+			has_variable = mnt_stock_fair_price
+			var:mnt_stock_fair_price > 0
+			var:mnt_stock_best_bid >= mnt_stock_current_share_price
+		}
+		set_local_variable = {
+			name = mnt_se_wall_thresh
+			value = {
+				value = var:mnt_stock_fair_price
+				multiply = 1.04
+			}
+		}
+		if = {
+			limit = { var:mnt_stock_best_bid > local_var:mnt_se_wall_thresh }
+			set_local_variable = { name = mnt_se_wall_ok value = 1 }
+		}
+	}
+	if = {
+		limit = { local_var:mnt_se_wall_ok = 1 }
+		random_list = {
+			70 = { set_local_variable = { name = mnt_stock_order_mode value = 3 } }
+			30 = { set_local_variable = { name = mnt_stock_order_mode value = 2 } }
+		}
+	}
+	else = {
+		set_local_variable = { name = mnt_stock_order_mode value = 2 }
+	}
+}
+
+# Scope: country (company). Chooses rebalance sell order_mode (1 = hit bids, 3 = harvest wall, 2 = rest).
+mnt_stock_est_sell_pick_rebal_mode = {
+	set_local_variable = { name = mnt_se_hit_bids value = 0 }
+	if = {
+		limit = {
+			scope:actor = { at_war = yes }
+			mnt_stock_company_is_at_war_with_actor = yes
+		}
+		set_local_variable = { name = mnt_se_hit_bids value = 1 }
+	}
+	else_if = {
+		limit = {
+			local_var:mnt_stock_est_is_noble = 0
+			has_variable = mnt_stock_sentiment
+			var:mnt_stock_sentiment < 0.94
+		}
+		set_local_variable = { name = mnt_se_hit_bids value = 1 }
+	}
+	else_if = {
+		limit = {
+			local_var:mnt_stock_est_is_noble = 0
+			has_variable = mnt_stock_price_change_1y_pct
+			var:mnt_stock_price_change_1y_pct <= -6
+		}
+		set_local_variable = { name = mnt_se_hit_bids value = 1 }
+	}
+	else_if = {
+		limit = {
+			has_variable = mnt_stock_fund_weak
+			has_variable = mnt_stock_sentiment
+			var:mnt_stock_sentiment < 0.96
+		}
+		set_local_variable = { name = mnt_se_hit_bids value = 1 }
+	}
+	if = {
+		limit = { local_var:mnt_se_hit_bids = 1 }
+		set_local_variable = { name = mnt_stock_order_mode value = 1 }
+	}
+	else = {
+		mnt_stock_est_sell_pick_wall_or_rest = yes
+	}
+}
+
+# Scope: country (company). Computes rebalance sell qty and mode.
+mnt_stock_est_sell_rebalance = {
+	$GETTER$ = yes
+	set_local_variable = { name = mnt_stock_ask_co_cap value = 10 }
+	if = {
+		limit = {
+			has_variable = mnt_stock_total_shares
+			var:mnt_stock_total_shares > 0
+		}
+		set_local_variable = {
+			name = mnt_stock_ask_co_cap
+			value = {
+				value = var:mnt_stock_total_shares
+				multiply = 0.06
+				floor = yes
+				min = 2
+				max = 10
+			}
+		}
+	}
+	random_list = {
+		55 = { set_local_variable = { name = mnt_stock_ask_frac value = 0.16 } }
+		45 = { set_local_variable = { name = mnt_stock_ask_frac value = 0.24 } }
+	}
+	set_local_variable = {
+		name = mnt_stock_order_qty
+		value = {
+			value = local_var:mnt_stock_est_shares
+			multiply = local_var:mnt_stock_ask_frac
+			floor = yes
+			min = 1
+			max = local_var:mnt_stock_ask_co_cap
+			max = local_var:mnt_stock_est_shares
+		}
+	}
+	mnt_stock_est_sell_pick_rebal_mode = yes
+}
+
+# Scope: country (company), with scope:actor as seller country. Places one estate ask.
 mnt_stock_estate_place_sell_order = {
 	scope:actor = {
 		save_temporary_scope_as = mnt_stock_order_actor
@@ -441,7 +696,6 @@ mnt_stock_estate_place_sell_order = {
 	set_local_variable = { name = mnt_stock_defer_order_match value = 1 }
 	set_local_variable = { name = mnt_stock_sell_mode value = scope:actor.var:mnt_stock_$PREFIX$_sell_mode }
 	set_local_variable = { name = mnt_stock_est_is_noble value = $IS_NOBLE$ }
-	# A forced sale hits the bids with 1, 2 or MAX_QTY shares.
 	if = {
 		limit = { local_var:mnt_stock_sell_mode = 1 }
 		random_list = {
@@ -451,74 +705,8 @@ mnt_stock_estate_place_sell_order = {
 		}
 		set_local_variable = { name = mnt_stock_order_mode value = 1 }
 	}
-	# A rebalance sells 16-24% of the stake, at most 6% of the company's shares and at most 10.
 	else = {
-		$GETTER$ = yes
-		set_local_variable = { name = mnt_stock_ask_co_cap value = 10 }
-		if = {
-			limit = { has_variable = mnt_stock_total_shares var:mnt_stock_total_shares > 0 }
-			set_local_variable = {
-				name = mnt_stock_ask_co_cap
-				value = { value = var:mnt_stock_total_shares multiply = 0.06 floor = yes min = 2 max = 10 }
-			}
-		}
-		random_list = {
-			55 = { set_local_variable = { name = mnt_stock_ask_frac value = 0.16 } }
-			45 = { set_local_variable = { name = mnt_stock_ask_frac value = 0.24 } }
-		}
-		set_local_variable = {
-			name = mnt_stock_order_qty
-			value = {
-				value = local_var:mnt_stock_est_shares
-				multiply = local_var:mnt_stock_ask_frac
-				floor = yes
-				min = 1
-				max = local_var:mnt_stock_ask_co_cap
-				max = local_var:mnt_stock_est_shares
-			}
-		}
-		# An enemy company, a commoner panic dip, or a weak company in bad sentiment is sold into the bids.
-		# A bid wall is harvested 70% of the time; otherwise the ask rests.
-		if = {
-			limit = {
-				OR = {
-					AND = {
-						scope:actor = { at_war = yes }
-						mnt_stock_company_is_at_war_with_actor = yes
-					}
-					AND = {
-						local_var:mnt_stock_est_is_noble = 0
-						OR = {
-							AND = { has_variable = mnt_stock_sentiment var:mnt_stock_sentiment < 0.94 }
-							AND = { has_variable = mnt_stock_price_change_1y_pct var:mnt_stock_price_change_1y_pct <= -6 }
-						}
-					}
-					AND = {
-						has_variable = mnt_stock_fund_weak
-						has_variable = mnt_stock_sentiment
-						var:mnt_stock_sentiment < 0.96
-					}
-				}
-			}
-			set_local_variable = { name = mnt_stock_order_mode value = 1 }
-		}
-		else_if = {
-			limit = {
-				has_variable = mnt_stock_bid_overpay
-				has_variable = mnt_stock_best_bid
-				has_variable = mnt_stock_fair_price
-				var:mnt_stock_fair_price > 0
-				var:mnt_stock_best_bid > { value = var:mnt_stock_fair_price multiply = 1.04 }
-				var:mnt_stock_best_bid >= mnt_stock_current_share_price
-			}
-			random_list = {
-				70 = { set_local_variable = { name = mnt_stock_order_mode value = 3 } }
-				30 = { set_local_variable = { name = mnt_stock_order_mode value = 2 } }
-			}
-		}
-		else = {
-			set_local_variable = { name = mnt_stock_order_mode value = 2 }
-		}
+		mnt_stock_est_sell_rebalance = { GETTER = $GETTER$ }
 	}
 	mnt_stock_compute_personal_ask_price = yes
 	$ASK_WRAPPER$ = yes
@@ -528,7 +716,6 @@ mnt_stock_estate_place_sell_order = {
 			debug_log = "MNT-Stock [GetCurrentYear] SELL-ORDER kind=estate noble=[SCOPE.GetLocalVariable('mnt_stock_est_is_noble').GetValue|0] mode=[SCOPE.GetLocalVariable('mnt_stock_sell_mode').GetValue|0] reason=0 country=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_order_qty').GetValue|0] ask=[SCOPE.GetLocalVariable('mnt_stock_order_price').GetValue|2]"
 		}
 	}
-	# The human script path reads the sale from these locals; the buy action reads it from the variable.
 	set_local_variable = { name = mnt_est_sold_flag value = 1 }
 	save_temporary_scope_as = mnt_est_sold_co
 	scope:actor = {

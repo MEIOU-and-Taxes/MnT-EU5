@@ -1,8 +1,411 @@
 ﻿# MnT Stock Market — Investor Portfolio Summaries, Global Lists & PnL Sorting
 
-# Investor country scope. Refreshes Crown/BBC & Burgher portfolio values, counts, and managed companies list.
-# Perf Pack 9A: O(1) count-only fast-path for AI Burgher portfolios and non-company AI Crown portfolios;
-# full valuation, dividend maps, UI sorting, and managed companies still computed for human players (and Crown for eligible companies).
+# Scope: country (investor)
+# In/Out: scope:mnt_stock_port_co, local_var:mnt_stock_pos_val -> records position value & counts div-paying holdings
+mnt_stock_inv_record_crown_pos = {
+	add_to_variable_map = { name = mnt_stock_inv_val_map key = scope:mnt_stock_port_co value = local_var:mnt_stock_pos_val }
+	if = {
+		limit = {
+			has_variable_map = mnt_stock_inv_div_map
+			is_key_in_variable_map = { name = mnt_stock_inv_div_map target = scope:mnt_stock_port_co }
+		}
+		set_local_variable = { name = mnt_stock_chk_div value = "variable_map(mnt_stock_inv_div_map|scope:mnt_stock_port_co)" }
+		if = {
+			limit = { local_var:mnt_stock_chk_div > 0.005 }
+			change_local_variable = { name = mnt_stock_div_pay_cnt add = 1 }
+		}
+	}
+}
+
+# Scope: country (investor)
+# In/Out: LOCAL_LIST, TARGET_LIST, TARGET_SCOPE -> replaces TARGET_LIST from LOCAL_LIST and clears LOCAL_LIST
+mnt_stock_inv_rebuild_list_from_local = {
+	clear_variable_list = $TARGET_LIST$
+	if = {
+		limit = { has_local_variable_list = $LOCAL_LIST$ }
+		every_in_local_list = {
+			variable = $LOCAL_LIST$
+			save_temporary_scope_as = mnt_inv_copy_tmp
+			scope:$TARGET_SCOPE$ = {
+				add_to_variable_list = { name = $TARGET_LIST$ target = scope:mnt_inv_copy_tmp }
+			}
+		}
+		clear_local_variable_list = $LOCAL_LIST$
+	}
+}
+
+# Scope: country (company in investor's portfolio)
+# In/Out: scope:mnt_stock_inv_country, scope:mnt_stock_port_co, local_var:mnt_stock_pos_sh -> pre-patch dividend estimate fallback
+mnt_stock_inv_fallback_est_div = {
+	if = {
+		limit = {
+			local_var:mnt_stock_has_div_map = 0
+			NOT = { this = scope:mnt_stock_inv_country }
+			has_variable = mnt_stock_last_dps
+			var:mnt_stock_last_dps > 0
+			scope:mnt_stock_inv_country = {
+				has_variable = mnt_stock_monthly_dividends
+				var:mnt_stock_monthly_dividends > 0
+			}
+		}
+		set_local_variable = {
+			name = mnt_stock_est_div
+			value = { value = local_var:mnt_stock_pos_sh multiply = var:mnt_stock_last_dps min = 0 }
+		}
+		if = {
+			limit = { local_var:mnt_stock_est_div > 0.001 }
+			add_to_variable_map = { name = mnt_stock_co_div_paid_map key = scope:mnt_stock_inv_country value = local_var:mnt_stock_est_div }
+			scope:mnt_stock_inv_country = {
+				add_to_variable_map = { name = mnt_stock_inv_div_map key = scope:mnt_stock_port_co value = local_var:mnt_stock_est_div }
+			}
+		}
+	}
+}
+
+# Scope: country (company in investor's portfolio)
+# In/Out: scope:mnt_stock_inv_country -> evaluates one Crown portfolio position & updates accumulators
+mnt_stock_inv_scan_one_crown_co = {
+	save_temporary_scope_as = mnt_stock_port_co
+	if = {
+		limit = {
+			country_exists = this
+			has_variable_map = mnt_stock_shares_map
+			is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_stock_inv_country }
+		}
+		add_to_local_variable_list = { name = mnt_stock_port_live_tmp target = scope:mnt_stock_port_co }
+		set_local_variable = { name = mnt_stock_pos_sh value = "variable_map(mnt_stock_shares_map|scope:mnt_stock_inv_country)" }
+		set_local_variable = { name = mnt_stock_pos_px value = 1 }
+		if = {
+			limit = {
+				has_variable = mnt_stock_share_price
+				var:mnt_stock_share_price > 0
+			}
+			set_local_variable = { name = mnt_stock_pos_px value = var:mnt_stock_share_price }
+		}
+		set_local_variable = {
+			name = mnt_stock_pos_val
+			value = { value = local_var:mnt_stock_pos_sh multiply = local_var:mnt_stock_pos_px }
+		}
+		mnt_stock_inv_fallback_est_div = yes
+		scope:mnt_stock_inv_country = { mnt_stock_inv_record_crown_pos = yes }
+		change_local_variable = { name = mnt_stock_port_val add = local_var:mnt_stock_pos_val }
+		change_local_variable = { name = mnt_stock_port_cnt add = 1 }
+	}
+}
+
+# Scope: country (company in human active_orders list)
+# In/Out: scope:mnt_stock_inv_country -> sets local_var:mnt_ao_live = 1 if human has live Crown bid
+mnt_stock_inv_check_active_bid_flag = {
+	if = {
+		limit = { NOT = { has_variable_map = mnt_stock_bid_is_burgher_map } }
+		set_local_variable = { name = mnt_ao_live value = 1 }
+	}
+	else_if = {
+		limit = {
+			NOT = {
+				is_key_in_variable_map = { name = mnt_stock_bid_is_burgher_map target = scope:mnt_stock_inv_country }
+			}
+		}
+		set_local_variable = { name = mnt_ao_live value = 1 }
+	}
+	else_if = {
+		limit = { "variable_map(mnt_stock_bid_is_burgher_map|scope:mnt_stock_inv_country)" = 0 }
+		set_local_variable = { name = mnt_ao_live value = 1 }
+	}
+}
+
+# Scope: country (company in human active_orders list)
+# In/Out: scope:mnt_stock_inv_country -> sets local_var:mnt_ao_live = 1 if human has live Crown ask
+mnt_stock_inv_check_active_ask_flag = {
+	if = {
+		limit = { NOT = { has_variable_map = mnt_stock_ask_is_burgher_map } }
+		set_local_variable = { name = mnt_ao_live value = 1 }
+	}
+	else_if = {
+		limit = {
+			NOT = {
+				is_key_in_variable_map = { name = mnt_stock_ask_is_burgher_map target = scope:mnt_stock_inv_country }
+			}
+		}
+		set_local_variable = { name = mnt_ao_live value = 1 }
+	}
+	else_if = {
+		limit = { "variable_map(mnt_stock_ask_is_burgher_map|scope:mnt_stock_inv_country)" = 0 }
+		set_local_variable = { name = mnt_ao_live value = 1 }
+	}
+}
+
+# Scope: country (company in human active_orders list)
+# In/Out: scope:mnt_stock_inv_country -> sets local_var:mnt_ao_live = 1 if human has a live Crown bid/ask
+mnt_stock_inv_check_active_order_maps = {
+	set_local_variable = { name = mnt_ao_live value = 0 }
+	if = {
+		limit = {
+			has_variable_map = mnt_stock_bid_qty_map
+			is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = scope:mnt_stock_inv_country }
+		}
+		mnt_stock_inv_check_active_bid_flag = yes
+	}
+	if = {
+		limit = {
+			local_var:mnt_ao_live = 0
+			has_variable_map = mnt_stock_ask_qty_map
+			is_key_in_variable_map = { name = mnt_stock_ask_qty_map target = scope:mnt_stock_inv_country }
+		}
+		mnt_stock_inv_check_active_ask_flag = yes
+	}
+	if = {
+		limit = { local_var:mnt_ao_live = 1 }
+		add_to_local_variable_list = { name = mnt_stock_ao_live_tmp target = this }
+	}
+}
+
+# Scope: country (company in human active_orders list)
+# In/Out: scope:mnt_stock_inv_country -> appends company to mnt_stock_ao_live_tmp if human has a live Crown order
+mnt_stock_inv_check_active_order_co = {
+	if = {
+		limit = {
+			country_exists = this
+			has_variable = mnt_stock_is_listed
+			var:mnt_stock_is_listed = 1
+		}
+		mnt_stock_inv_check_active_order_maps = yes
+	}
+}
+
+# Scope: country (human investor)
+# In/Out: scope:mnt_stock_inv_country -> sorts portfolio UI list & prunes stale mnt_stock_active_orders
+mnt_stock_inv_sort_human_portfolio_and_orders = {
+	if = {
+		limit = {
+			is_human = yes
+			local_var:mnt_stock_port_cnt > 1
+		}
+		clear_variable_list = mnt_stock_portfolio_tmp
+		ordered_in_list = {
+			variable = mnt_stock_portfolio
+			order_by = mnt_stock_inv_div_sort_val
+			max = 9999
+			check_range_bounds = no
+			save_temporary_scope_as = mnt_stock_sort_co
+			scope:mnt_stock_inv_country = {
+				add_to_variable_list = { name = mnt_stock_portfolio_tmp target = scope:mnt_stock_sort_co }
+			}
+		}
+		clear_variable_list = mnt_stock_portfolio
+		every_in_list = {
+			variable = mnt_stock_portfolio_tmp
+			save_temporary_scope_as = mnt_stock_sort_co
+			scope:mnt_stock_inv_country = {
+				add_to_variable_list = { name = mnt_stock_portfolio target = scope:mnt_stock_sort_co }
+			}
+		}
+		clear_variable_list = mnt_stock_portfolio_tmp
+	}
+	if = {
+		limit = {
+			is_human = yes
+			has_variable_list = mnt_stock_active_orders
+		}
+		clear_local_variable_list = mnt_stock_ao_live_tmp
+		every_in_list = {
+			variable = mnt_stock_active_orders
+			mnt_stock_inv_check_active_order_co = yes
+		}
+		mnt_stock_inv_rebuild_list_from_local = {
+			LOCAL_LIST = mnt_stock_ao_live_tmp
+			TARGET_LIST = mnt_stock_active_orders
+			TARGET_SCOPE = mnt_stock_inv_country
+		}
+	}
+}
+
+# Scope: country (watched investor)
+# In/Out: scope:mnt_stock_inv_country -> full Crown portfolio valuation, yield, sort & active-order prune
+mnt_stock_inv_refresh_crown_watched = {
+	set_local_variable = { name = mnt_stock_port_val value = 0 }
+	set_local_variable = { name = mnt_stock_port_cnt value = 0 }
+	set_local_variable = { name = mnt_stock_div_pay_cnt value = 0 }
+	set_local_variable = { name = mnt_stock_has_div_map value = 0 }
+	if = {
+		limit = { has_variable_map = mnt_stock_inv_div_map }
+		set_local_variable = { name = mnt_stock_has_div_map value = 1 }
+	}
+	if = {
+		limit = { has_variable_map = mnt_stock_inv_val_map }
+		clear_variable_map = mnt_stock_inv_val_map
+	}
+	if = {
+		limit = { has_variable_list = mnt_stock_portfolio }
+		clear_local_variable_list = mnt_stock_port_live_tmp
+		every_in_list = {
+			variable = mnt_stock_portfolio
+			mnt_stock_inv_scan_one_crown_co = yes
+		}
+		mnt_stock_inv_rebuild_list_from_local = {
+			LOCAL_LIST = mnt_stock_port_live_tmp
+			TARGET_LIST = mnt_stock_portfolio
+			TARGET_SCOPE = mnt_stock_inv_country
+		}
+	}
+	set_variable = { name = mnt_stock_portfolio_value value = local_var:mnt_stock_port_val }
+	set_variable = { name = mnt_stock_portfolio_count value = local_var:mnt_stock_port_cnt }
+	set_variable = { name = mnt_stock_div_paying_count value = local_var:mnt_stock_div_pay_cnt }
+	if = {
+		limit = { NOT = { has_variable = mnt_stock_monthly_dividends } }
+		set_variable = { name = mnt_stock_monthly_dividends value = 0 }
+	}
+	set_variable = {
+		name = mnt_stock_yearly_dividends
+		value = { value = var:mnt_stock_monthly_dividends multiply = 12 min = 0 }
+	}
+	if = {
+		limit = { local_var:mnt_stock_port_val > 0 }
+		set_local_variable = {
+			name = mnt_stock_pv_den
+			value = { value = local_var:mnt_stock_port_val min = 1 }
+		}
+		set_variable = {
+			name = mnt_stock_portfolio_yield_pct
+			value = {
+				value = var:mnt_stock_monthly_dividends
+				multiply = 12
+				divide = local_var:mnt_stock_pv_den
+				multiply = 100
+				min = 0
+			}
+		}
+	}
+	else = {
+		set_variable = { name = mnt_stock_portfolio_yield_pct value = 0 }
+	}
+	mnt_stock_inv_sort_human_portfolio_and_orders = yes
+}
+
+# Scope: country (AI investor)
+# In/Out: scope:mnt_stock_inv_country -> yearly lightweight prune & O(1) presence count for AI Crown portfolio
+mnt_stock_inv_refresh_crown_ai = {
+	if = {
+		limit = {
+			current_month = 1
+			has_variable_list = mnt_stock_portfolio
+		}
+		clear_local_variable_list = mnt_stock_ai_plive_tmp
+		every_in_list = {
+			variable = mnt_stock_portfolio
+			limit = {
+				country_exists = this
+				has_variable_map = mnt_stock_shares_map
+				is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_stock_inv_country }
+			}
+			add_to_local_variable_list = { name = mnt_stock_ai_plive_tmp target = this }
+		}
+		mnt_stock_inv_rebuild_list_from_local = {
+			LOCAL_LIST = mnt_stock_ai_plive_tmp
+			TARGET_LIST = mnt_stock_portfolio
+			TARGET_SCOPE = mnt_stock_inv_country
+		}
+	}
+	if = {
+		limit = { has_variable_list = mnt_stock_portfolio }
+		set_variable = { name = mnt_stock_portfolio_count value = 1 }
+	}
+	else = {
+		set_variable = { name = mnt_stock_portfolio_count value = 0 }
+	}
+	if = {
+		limit = { NOT = { has_variable = mnt_stock_monthly_dividends } }
+		set_variable = { name = mnt_stock_monthly_dividends value = 0 }
+	}
+}
+
+# Scope: country (company in Burgher portfolio)
+# In/Out: scope:mnt_stock_inv_country -> values one Burgher holding
+mnt_stock_inv_scan_one_burgher_co = {
+	if = {
+		limit = {
+			country_exists = this
+			has_variable_map = mnt_stock_burgher_shares_map
+			is_key_in_variable_map = { name = mnt_stock_burgher_shares_map target = scope:mnt_stock_inv_country }
+		}
+		add_to_local_variable_list = { name = mnt_stock_bport_live_tmp target = this }
+		set_local_variable = { name = mnt_stock_bpos_px value = 1 }
+		if = {
+			limit = {
+				has_variable = mnt_stock_share_price
+				var:mnt_stock_share_price > 0
+			}
+			set_local_variable = { name = mnt_stock_bpos_px value = var:mnt_stock_share_price }
+		}
+		set_local_variable = {
+			name = mnt_stock_bpos_val
+			value = {
+				value = "variable_map(mnt_stock_burgher_shares_map|scope:mnt_stock_inv_country)"
+				multiply = local_var:mnt_stock_bpos_px
+			}
+		}
+		change_local_variable = { name = mnt_stock_bport_val add = local_var:mnt_stock_bpos_val }
+		change_local_variable = { name = mnt_stock_bport_cnt add = 1 }
+	}
+}
+
+# Scope: country (watched investor)
+# In/Out: scope:mnt_stock_inv_country -> full Burgher portfolio valuation
+mnt_stock_inv_refresh_burgher_watched = {
+	set_local_variable = { name = mnt_stock_bport_val value = 0 }
+	set_local_variable = { name = mnt_stock_bport_cnt value = 0 }
+	if = {
+		limit = { has_variable_list = mnt_stock_burgher_portfolio }
+		clear_local_variable_list = mnt_stock_bport_live_tmp
+		every_in_list = {
+			variable = mnt_stock_burgher_portfolio
+			mnt_stock_inv_scan_one_burgher_co = yes
+		}
+		mnt_stock_inv_rebuild_list_from_local = {
+			LOCAL_LIST = mnt_stock_bport_live_tmp
+			TARGET_LIST = mnt_stock_burgher_portfolio
+			TARGET_SCOPE = mnt_stock_inv_country
+		}
+	}
+	set_variable = { name = mnt_stock_burgher_portfolio_value value = local_var:mnt_stock_bport_val }
+	set_variable = { name = mnt_stock_burgher_portfolio_count value = local_var:mnt_stock_bport_cnt }
+}
+
+# Scope: country (AI investor)
+# In/Out: scope:mnt_stock_inv_country -> yearly lightweight prune & O(1) presence count for AI Burgher portfolio
+mnt_stock_inv_refresh_burgher_ai = {
+	if = {
+		limit = {
+			current_month = 1
+			has_variable_list = mnt_stock_burgher_portfolio
+		}
+		clear_local_variable_list = mnt_stock_ai_blive_tmp
+		every_in_list = {
+			variable = mnt_stock_burgher_portfolio
+			limit = {
+				country_exists = this
+				has_variable_map = mnt_stock_burgher_shares_map
+				is_key_in_variable_map = { name = mnt_stock_burgher_shares_map target = scope:mnt_stock_inv_country }
+			}
+			add_to_local_variable_list = { name = mnt_stock_ai_blive_tmp target = this }
+		}
+		mnt_stock_inv_rebuild_list_from_local = {
+			LOCAL_LIST = mnt_stock_ai_blive_tmp
+			TARGET_LIST = mnt_stock_burgher_portfolio
+			TARGET_SCOPE = mnt_stock_inv_country
+		}
+	}
+	if = {
+		limit = { has_variable_list = mnt_stock_burgher_portfolio }
+		set_variable = { name = mnt_stock_burgher_portfolio_count value = 1 }
+	}
+	else = {
+		set_variable = { name = mnt_stock_burgher_portfolio_count value = 0 }
+	}
+}
+
+# Scope: country (investor)
+# In/Out: refreshes Crown/BBC, Burgher, Noble, Commoner portfolios & human managed companies list
 mnt_stock_refresh_investor_summary = {
 	save_temporary_scope_as = mnt_stock_inv_country
 	if = {
@@ -12,253 +415,11 @@ mnt_stock_refresh_investor_summary = {
 				has_local_variable = mnt_stock_force_summary
 			}
 		}
-		set_local_variable = { name = mnt_stock_port_val value = 0 }
-		set_local_variable = { name = mnt_stock_port_cnt value = 0 }
-		set_local_variable = { name = mnt_stock_div_pay_cnt value = 0 }
-		set_local_variable = { name = mnt_stock_has_div_map value = 0 }
-		if = {
-			limit = { has_variable_map = mnt_stock_inv_div_map }
-			set_local_variable = { name = mnt_stock_has_div_map value = 1 }
-		}
-		if = {
-			limit = { has_variable_map = mnt_stock_inv_val_map }
-			clear_variable_map = mnt_stock_inv_val_map
-		}
-
-		if = {
-			limit = { has_variable_list = mnt_stock_portfolio }
-			clear_local_variable_list = mnt_stock_port_live_tmp
-			every_in_list = {
-				variable = mnt_stock_portfolio
-				save_temporary_scope_as = mnt_stock_port_co
-				if = {
-					limit = {
-						country_exists = this
-						has_variable_map = mnt_stock_shares_map
-						is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_stock_inv_country }
-					}
-					add_to_local_variable_list = { name = mnt_stock_port_live_tmp target = scope:mnt_stock_port_co }
-					set_local_variable = { name = mnt_stock_pos_sh value = "variable_map(mnt_stock_shares_map|scope:mnt_stock_inv_country)" }
-					set_local_variable = { name = mnt_stock_pos_px value = 1 }
-					if = {
-						limit = { has_variable = mnt_stock_share_price var:mnt_stock_share_price > 0 }
-						set_local_variable = { name = mnt_stock_pos_px value = var:mnt_stock_share_price }
-					}
-					set_local_variable = {
-						name = mnt_stock_pos_val
-						value = {
-							value = local_var:mnt_stock_pos_sh
-							multiply = local_var:mnt_stock_pos_px
-						}
-					}
-					# Fallback for paused pre-patch saves clicked with Sync before first dividend tick populates mnt_stock_inv_div_map.
-					# Only trigger when the investor actually received positive monthly dividends (never for post-tick 0-dividend buyers).
-					if = {
-						limit = {
-							local_var:mnt_stock_has_div_map = 0
-							scope:mnt_stock_inv_country = {
-								has_variable = mnt_stock_monthly_dividends
-								var:mnt_stock_monthly_dividends > 0
-							}
-							NOT = { this = scope:mnt_stock_inv_country }
-							has_variable = mnt_stock_last_dps
-							var:mnt_stock_last_dps > 0
-						}
-						set_local_variable = {
-							name = mnt_stock_est_div
-							value = { value = local_var:mnt_stock_pos_sh multiply = var:mnt_stock_last_dps min = 0 }
-						}
-						if = {
-							limit = { local_var:mnt_stock_est_div > 0.001 }
-							add_to_variable_map = { name = mnt_stock_co_div_paid_map key = scope:mnt_stock_inv_country value = local_var:mnt_stock_est_div }
-							scope:mnt_stock_inv_country = {
-								add_to_variable_map = { name = mnt_stock_inv_div_map key = scope:mnt_stock_port_co value = local_var:mnt_stock_est_div }
-							}
-						}
-					}
-					scope:mnt_stock_inv_country = {
-						add_to_variable_map = { name = mnt_stock_inv_val_map key = scope:mnt_stock_port_co value = local_var:mnt_stock_pos_val }
-						if = {
-							limit = {
-								has_variable_map = mnt_stock_inv_div_map
-								is_key_in_variable_map = { name = mnt_stock_inv_div_map target = scope:mnt_stock_port_co }
-							}
-							set_local_variable = { name = mnt_stock_chk_div value = "variable_map(mnt_stock_inv_div_map|scope:mnt_stock_port_co)" }
-							if = {
-								limit = { local_var:mnt_stock_chk_div > 0.005 }
-								change_local_variable = { name = mnt_stock_div_pay_cnt add = 1 }
-							}
-						}
-					}
-					change_local_variable = { name = mnt_stock_port_val add = local_var:mnt_stock_pos_val }
-					change_local_variable = { name = mnt_stock_port_cnt add = 1 }
-				}
-			}
-			clear_variable_list = mnt_stock_portfolio
-			if = {
-				limit = { has_local_variable_list = mnt_stock_port_live_tmp }
-				every_in_local_list = {
-					variable = mnt_stock_port_live_tmp
-					save_temporary_scope_as = mnt_stock_port_co
-					scope:mnt_stock_inv_country = {
-						add_to_variable_list = { name = mnt_stock_portfolio target = scope:mnt_stock_port_co }
-					}
-				}
-				clear_local_variable_list = mnt_stock_port_live_tmp
-			}
-		}
-		set_variable = { name = mnt_stock_portfolio_value value = local_var:mnt_stock_port_val }
-		set_variable = { name = mnt_stock_portfolio_count value = local_var:mnt_stock_port_cnt }
-		set_variable = { name = mnt_stock_div_paying_count value = local_var:mnt_stock_div_pay_cnt }
-		if = {
-			limit = { NOT = { has_variable = mnt_stock_monthly_dividends } }
-			set_variable = { name = mnt_stock_monthly_dividends value = 0 }
-		}
-		set_variable = {
-			name = mnt_stock_yearly_dividends
-			value = { value = var:mnt_stock_monthly_dividends multiply = 12 min = 0 }
-		}
-		if = {
-			limit = { local_var:mnt_stock_port_val > 0 }
-			set_variable = {
-				name = mnt_stock_portfolio_yield_pct
-				value = {
-					value = var:mnt_stock_monthly_dividends
-					multiply = 12
-					divide = { value = local_var:mnt_stock_port_val min = 1 }
-					multiply = 100
-					min = 0
-				}
-			}
-		}
-		else = {
-			set_variable = { name = mnt_stock_portfolio_yield_pct value = 0 }
-		}
-		# Perf Pack 5: Portfolio UI sort is only displayed in the player's My Portfolio tab — skip for AI countries.
-		if = {
-			limit = {
-				is_human = yes
-				local_var:mnt_stock_port_cnt > 1
-			}
-			clear_variable_list = mnt_stock_portfolio_tmp
-			ordered_in_list = {
-				variable = mnt_stock_portfolio
-				order_by = mnt_stock_inv_div_sort_val
-				max = 9999
-				check_range_bounds = no
-				save_temporary_scope_as = mnt_stock_sort_co
-				scope:mnt_stock_inv_country = {
-					add_to_variable_list = { name = mnt_stock_portfolio_tmp target = scope:mnt_stock_sort_co }
-				}
-			}
-			clear_variable_list = mnt_stock_portfolio
-			every_in_list = {
-				variable = mnt_stock_portfolio_tmp
-				save_temporary_scope_as = mnt_stock_sort_co
-				scope:mnt_stock_inv_country = {
-					add_to_variable_list = { name = mnt_stock_portfolio target = scope:mnt_stock_sort_co }
-				}
-			}
-			clear_variable_list = mnt_stock_portfolio_tmp
-		}
-		# Self-heal any dead/delisted/stale entries in human My Active Orders list (clear-and-rebuild so purged dynamic tags cannot linger).
-		if = {
-			limit = {
-				is_human = yes
-				has_variable_list = mnt_stock_active_orders
-			}
-			clear_local_variable_list = mnt_stock_ao_live_tmp
-			every_in_list = {
-				variable = mnt_stock_active_orders
-				if = {
-					limit = {
-						country_exists = this
-						has_variable = mnt_stock_is_listed
-						var:mnt_stock_is_listed = 1
-						OR = {
-							AND = {
-								has_variable_map = mnt_stock_bid_qty_map
-								is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = scope:mnt_stock_inv_country }
-								OR = {
-									NOT = { has_variable_map = mnt_stock_bid_is_burgher_map }
-									NOT = { is_key_in_variable_map = { name = mnt_stock_bid_is_burgher_map target = scope:mnt_stock_inv_country } }
-									"variable_map(mnt_stock_bid_is_burgher_map|scope:mnt_stock_inv_country)" = 0
-								}
-							}
-							AND = {
-								has_variable_map = mnt_stock_ask_qty_map
-								is_key_in_variable_map = { name = mnt_stock_ask_qty_map target = scope:mnt_stock_inv_country }
-								OR = {
-									NOT = { has_variable_map = mnt_stock_ask_is_burgher_map }
-									NOT = { is_key_in_variable_map = { name = mnt_stock_ask_is_burgher_map target = scope:mnt_stock_inv_country } }
-									"variable_map(mnt_stock_ask_is_burgher_map|scope:mnt_stock_inv_country)" = 0
-								}
-							}
-						}
-					}
-					add_to_local_variable_list = { name = mnt_stock_ao_live_tmp target = this }
-				}
-			}
-			clear_variable_list = mnt_stock_active_orders
-			if = {
-				limit = { has_local_variable_list = mnt_stock_ao_live_tmp }
-				every_in_local_list = {
-					variable = mnt_stock_ao_live_tmp
-					save_temporary_scope_as = mnt_stock_ao_live_co
-					scope:mnt_stock_inv_country = {
-						add_to_variable_list = { name = mnt_stock_active_orders target = scope:mnt_stock_ao_live_co }
-					}
-				}
-				clear_local_variable_list = mnt_stock_ao_live_tmp
-			}
-		}
+		mnt_stock_inv_refresh_crown_watched = yes
 	}
 	else = {
-		# Yearly lightweight prune of dead/zero-share entries on AI Crown portfolios (clear-and-rebuild so purged dynamic tags cannot linger).
-		if = {
-			limit = {
-				current_month = 1
-				has_variable_list = mnt_stock_portfolio
-			}
-			clear_local_variable_list = mnt_stock_ai_plive_tmp
-			every_in_list = {
-				variable = mnt_stock_portfolio
-				if = {
-					limit = {
-						country_exists = this
-						has_variable_map = mnt_stock_shares_map
-						is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_stock_inv_country }
-					}
-					add_to_local_variable_list = { name = mnt_stock_ai_plive_tmp target = this }
-				}
-			}
-			clear_variable_list = mnt_stock_portfolio
-			if = {
-				limit = { has_local_variable_list = mnt_stock_ai_plive_tmp }
-				every_in_local_list = {
-					variable = mnt_stock_ai_plive_tmp
-					save_temporary_scope_as = mnt_stock_port_co
-					scope:mnt_stock_inv_country = {
-						add_to_variable_list = { name = mnt_stock_portfolio target = scope:mnt_stock_port_co }
-					}
-				}
-				clear_local_variable_list = mnt_stock_ai_plive_tmp
-			}
-		}
-		if = {
-			limit = { has_variable_list = mnt_stock_portfolio }
-			set_variable = { name = mnt_stock_portfolio_count value = 1 }
-		}
-		else = {
-			set_variable = { name = mnt_stock_portfolio_count value = 0 }
-		}
-		if = {
-			limit = { NOT = { has_variable = mnt_stock_monthly_dividends } }
-			set_variable = { name = mnt_stock_monthly_dividends value = 0 }
-		}
+		mnt_stock_inv_refresh_crown_ai = yes
 	}
-
-	# Refresh this country's Burgher Estate portfolio summary (full valuation for human players or manual Sync; O(1) presence flag for AI).
 	if = {
 		limit = {
 			OR = {
@@ -266,91 +427,10 @@ mnt_stock_refresh_investor_summary = {
 				has_local_variable = mnt_stock_force_summary
 			}
 		}
-		set_local_variable = { name = mnt_stock_bport_val value = 0 }
-		set_local_variable = { name = mnt_stock_bport_cnt value = 0 }
-		if = {
-			limit = { has_variable_list = mnt_stock_burgher_portfolio }
-			clear_local_variable_list = mnt_stock_bport_live_tmp
-			every_in_list = {
-				variable = mnt_stock_burgher_portfolio
-				if = {
-					limit = {
-						country_exists = this
-						has_variable_map = mnt_stock_burgher_shares_map
-						is_key_in_variable_map = { name = mnt_stock_burgher_shares_map target = scope:mnt_stock_inv_country }
-					}
-					add_to_local_variable_list = { name = mnt_stock_bport_live_tmp target = this }
-					set_local_variable = { name = mnt_stock_bpos_px value = 1 }
-					if = {
-						limit = { has_variable = mnt_stock_share_price var:mnt_stock_share_price > 0 }
-						set_local_variable = { name = mnt_stock_bpos_px value = var:mnt_stock_share_price }
-					}
-					set_local_variable = {
-						name = mnt_stock_bpos_val
-						value = {
-							value = "variable_map(mnt_stock_burgher_shares_map|scope:mnt_stock_inv_country)"
-							multiply = local_var:mnt_stock_bpos_px
-						}
-					}
-					change_local_variable = { name = mnt_stock_bport_val add = local_var:mnt_stock_bpos_val }
-					change_local_variable = { name = mnt_stock_bport_cnt add = 1 }
-				}
-			}
-			clear_variable_list = mnt_stock_burgher_portfolio
-			if = {
-				limit = { has_local_variable_list = mnt_stock_bport_live_tmp }
-				every_in_local_list = {
-					variable = mnt_stock_bport_live_tmp
-					save_temporary_scope_as = mnt_stock_bport_co
-					scope:mnt_stock_inv_country = {
-						add_to_variable_list = { name = mnt_stock_burgher_portfolio target = scope:mnt_stock_bport_co }
-					}
-				}
-				clear_local_variable_list = mnt_stock_bport_live_tmp
-			}
-		}
-		set_variable = { name = mnt_stock_burgher_portfolio_value value = local_var:mnt_stock_bport_val }
-		set_variable = { name = mnt_stock_burgher_portfolio_count value = local_var:mnt_stock_bport_cnt }
+		mnt_stock_inv_refresh_burgher_watched = yes
 	}
 	else = {
-		# Yearly lightweight prune of dead/zero-share entries on AI Burgher portfolios (clear-and-rebuild so purged dynamic tags cannot linger).
-		if = {
-			limit = {
-				current_month = 1
-				has_variable_list = mnt_stock_burgher_portfolio
-			}
-			clear_local_variable_list = mnt_stock_ai_blive_tmp
-			every_in_list = {
-				variable = mnt_stock_burgher_portfolio
-				if = {
-					limit = {
-						country_exists = this
-						has_variable_map = mnt_stock_burgher_shares_map
-						is_key_in_variable_map = { name = mnt_stock_burgher_shares_map target = scope:mnt_stock_inv_country }
-					}
-					add_to_local_variable_list = { name = mnt_stock_ai_blive_tmp target = this }
-				}
-			}
-			clear_variable_list = mnt_stock_burgher_portfolio
-			if = {
-				limit = { has_local_variable_list = mnt_stock_ai_blive_tmp }
-				every_in_local_list = {
-					variable = mnt_stock_ai_blive_tmp
-					save_temporary_scope_as = mnt_stock_bport_co
-					scope:mnt_stock_inv_country = {
-						add_to_variable_list = { name = mnt_stock_burgher_portfolio target = scope:mnt_stock_bport_co }
-					}
-				}
-				clear_local_variable_list = mnt_stock_ai_blive_tmp
-			}
-		}
-		if = {
-			limit = { has_variable_list = mnt_stock_burgher_portfolio }
-			set_variable = { name = mnt_stock_burgher_portfolio_count value = 1 }
-		}
-		else = {
-			set_variable = { name = mnt_stock_burgher_portfolio_count value = 0 }
-		}
+		mnt_stock_inv_refresh_burgher_ai = yes
 	}
 	if = {
 		limit = { NOT = { has_variable = mnt_stock_burgher_monthly_dividends } }
@@ -358,8 +438,6 @@ mnt_stock_refresh_investor_summary = {
 	}
 	mnt_stock_refresh_estate_investor_summary = { PREFIX = noble GETTER = mnt_stock_get_noble_shares }
 	mnt_stock_refresh_estate_investor_summary = { PREFIX = commoner GETTER = mnt_stock_get_commoner_shares }
-
-	# Rebuild managed companies ONLY for human players (solely feeds UI 'My Companies' tab; saves O(Investors * Companies) monthly).
 	if = {
 		limit = { is_human = yes }
 		clear_variable_list = mnt_stock_managed_companies
@@ -386,8 +464,8 @@ mnt_stock_refresh_investor_summary = {
 	}
 }
 
-# Rebuild sorted global lists (descending by market cap) for the dashboard.
-# Perf Pack 12: Single unified market-cap sort populating all 6 sorted lists in one O(N log N) pass (3x fewer sorts).
+# Scope: any
+# In/Out: rebuilds all 6 market-cap-sorted global lists, player market lists, and company indices
 mnt_stock_rebuild_global_lists = {
 	clear_global_variable_list = mnt_stock_all_sorted
 	clear_global_variable_list = mnt_stock_listed_companies
@@ -414,49 +492,31 @@ mnt_stock_rebuild_global_lists = {
 		max = 999
 		check_range_bounds = no
 		save_temporary_scope_as = mnt_stock_all_co
-		add_to_global_variable_list = {
-			name = mnt_stock_all_sorted
-			target = scope:mnt_stock_all_co
-		}
+		add_to_global_variable_list = { name = mnt_stock_all_sorted target = scope:mnt_stock_all_co }
 		if = {
 			limit = {
 				has_variable = mnt_stock_is_listed
 				var:mnt_stock_is_listed = 1
 			}
 			change_local_variable = { name = mnt_stock_dbg_listed_cnt add = 1 }
-			add_to_global_variable_list = {
-				name = mnt_stock_listed_companies
-				target = scope:mnt_stock_all_co
-			}
+			add_to_global_variable_list = { name = mnt_stock_listed_companies target = scope:mnt_stock_all_co }
 			if = {
 				limit = { mnt_stock_market_is_bank_company = yes }
 				change_local_variable = { name = mnt_stock_dbg_banks_cnt add = 1 }
-				add_to_global_variable_list = {
-					name = mnt_stock_listed_banks
-					target = scope:mnt_stock_all_co
-				}
+				add_to_global_variable_list = { name = mnt_stock_listed_banks target = scope:mnt_stock_all_co }
 			}
 			else_if = {
 				limit = { mnt_stock_market_is_colonial_venture = yes }
 				change_local_variable = { name = mnt_stock_dbg_col_cnt add = 1 }
-				add_to_global_variable_list = {
-					name = mnt_stock_listed_colonies
-					target = scope:mnt_stock_all_co
-				}
+				add_to_global_variable_list = { name = mnt_stock_listed_colonies target = scope:mnt_stock_all_co }
 			}
 			else = {
 				change_local_variable = { name = mnt_stock_dbg_tc_cnt add = 1 }
-				add_to_global_variable_list = {
-					name = mnt_stock_listed_trade_companies
-					target = scope:mnt_stock_all_co
-				}
+				add_to_global_variable_list = { name = mnt_stock_listed_trade_companies target = scope:mnt_stock_all_co }
 			}
 		}
 		else = {
-			add_to_global_variable_list = {
-				name = mnt_stock_unlisted_companies
-				target = scope:mnt_stock_all_co
-			}
+			add_to_global_variable_list = { name = mnt_stock_unlisted_companies target = scope:mnt_stock_all_co }
 		}
 	}
 	clear_global_variable_list = mnt_stock_all_companies
@@ -465,10 +525,7 @@ mnt_stock_rebuild_global_lists = {
 		every_in_global_list = {
 			variable = mnt_stock_all_sorted
 			save_temporary_scope_as = mnt_stock_all_co
-			add_to_global_variable_list = {
-				name = mnt_stock_all_companies
-				target = scope:mnt_stock_all_co
-			}
+			add_to_global_variable_list = { name = mnt_stock_all_companies target = scope:mnt_stock_all_co }
 		}
 	}
 	if = {
@@ -501,8 +558,8 @@ mnt_stock_rebuild_global_lists = {
 	mnt_stock_stamp_all_company_indices = yes
 }
 
-# Company scope: stamps cached mnt_stock_co_type (1=State Bank, 2=Private Bank, 3=Colonial, 4=Chartered Monopoly, 5=Intl Co, 6=Trade Co)
-# so GUI replaces 20+ per-row / per-frame GetScriptedGui('mnt_stock_is_*_gui').IsShown calls with O(1) variable checks.
+# Scope: country (company)
+# In/Out: stamps cached mnt_stock_co_type (1=State Bank, 2=Private Bank, 3=Colonial, 4=Chartered, 5=Intl, 6=Trade Co)
 mnt_stock_stamp_co_type = {
 	if = {
 		limit = { mnt_stock_market_is_bank_company = yes }
@@ -531,8 +588,8 @@ mnt_stock_stamp_co_type = {
 	}
 }
 
-# Stamps 1-based position index (1..N) in mnt_stock_all_companies + cached mnt_stock_co_type onto each company
-# so Observer-mode Branch 3 can resolve any dynamic tag in O(1) via DataModelSkipFirst + DataModelFirst.
+# Scope: any
+# In/Out: stamps 1-based mnt_stock_all_idx and mnt_stock_co_type onto every company in mnt_stock_all_companies
 mnt_stock_stamp_all_company_indices = {
 	set_local_variable = { name = mnt_stock_idx_cur value = 1 }
 	every_in_global_list = {
@@ -546,23 +603,40 @@ mnt_stock_stamp_all_company_indices = {
 	}
 }
 
-# Company scope: sorts Monthly Income Statement Revenue & Expenses in descending order by ducat magnitude.
-# Pre-filters by company type + emits type-specific flags + tracks non-zero prefix counts (nz_cnt)
-# so Financials P&L renders with 0 GetScriptedGui calls/frame and instantiates only active rows when eye toggle is off.
-mnt_stock_sort_pnl_lists = {
-	mnt_stock_stamp_co_type = yes
-	clear_variable_list = mnt_stock_pnl_inc_order
-	clear_variable_list = mnt_stock_pnl_exp_order
-	clear_variable_list = mnt_stock_pnl_live_exp_order
-	set_local_variable = { name = mnt_ps_ctype value = var:mnt_stock_co_type }
-	set_local_variable = { name = mnt_ps_is_bank value = 0 }
-	set_local_variable = { name = mnt_ps_is_col value = 0 }
-	set_local_variable = { name = mnt_ps_is_comm value = 0 }
-	if = { limit = { local_var:mnt_ps_ctype <= 2 } set_local_variable = { name = mnt_ps_is_bank value = 1 } }
-	else_if = { limit = { local_var:mnt_ps_ctype = 3 } set_local_variable = { name = mnt_ps_is_col value = 1 } }
-	else = { set_local_variable = { name = mnt_ps_is_comm value = 1 } }
+# Scope: country (company)
+# In/Out: LOCAL, KEY -> updates local_var:mnt_ps_bv/bk if local_var:$LOCAL$ > local_var:mnt_ps_bv
+mnt_stock_pnl_check_max = {
+	if = {
+		limit = { local_var:$LOCAL$ > local_var:mnt_ps_bv }
+		set_local_variable = { name = mnt_ps_bv value = local_var:$LOCAL$ }
+		set_local_variable = { name = mnt_ps_bk value = $KEY$ }
+	}
+}
 
-	# --- Revenue column (type-filtered, tie-break in natural priority order) ---
+# Scope: country (company)
+# In/Out: LOCAL, VAR -> sets local_var:$LOCAL$ = var:$VAR$ if present
+mnt_stock_pnl_load_var = {
+	if = {
+		limit = { has_variable = $VAR$ }
+		set_local_variable = { name = $LOCAL$ value = var:$VAR$ }
+	}
+}
+
+# Scope: country (company)
+# In/Out: FLAG, LOCAL -> emits one live expense flag into both exp lists and marks slot used
+mnt_stock_pnl_emit_live_exp = {
+	add_to_variable_list = { name = mnt_stock_pnl_exp_order target = flag:$FLAG$ }
+	add_to_variable_list = { name = mnt_stock_pnl_live_exp_order target = flag:$FLAG$ }
+	if = {
+		limit = { local_var:mnt_ps_bv > 0.005 }
+		change_local_variable = { name = mnt_ps_lexp_nz add = 1 }
+	}
+	set_local_variable = { name = $LOCAL$ value = -999999 }
+}
+
+# Scope: country (company)
+# In/Out: local_var:mnt_ps_is_bank/col -> loads & sorts P&L revenue list descending
+mnt_stock_pnl_sort_revenue = {
 	set_local_variable = { name = mnt_ps_i1 value = -999999 }
 	set_local_variable = { name = mnt_ps_i2 value = 0 }
 	set_local_variable = { name = mnt_ps_i3 value = 0 }
@@ -573,65 +647,115 @@ mnt_stock_sort_pnl_lists = {
 	if = {
 		limit = { local_var:mnt_ps_is_col = 0 }
 		set_local_variable = { name = mnt_ps_i1 value = 0 }
-		if = { limit = { has_variable = mnt_stock_last_fprod_income } set_local_variable = { name = mnt_ps_i1 value = var:mnt_stock_last_fprod_income } }
+		mnt_stock_pnl_load_var = { LOCAL = mnt_ps_i1 VAR = mnt_stock_last_fprod_income }
 	}
-	if = { limit = { has_variable = mnt_stock_last_trade_income } set_local_variable = { name = mnt_ps_i2 value = var:mnt_stock_last_trade_income } }
-	if = { limit = { has_variable = mnt_stock_last_tax_income } set_local_variable = { name = mnt_ps_i3 value = var:mnt_stock_last_tax_income } }
+	mnt_stock_pnl_load_var = { LOCAL = mnt_ps_i2 VAR = mnt_stock_last_trade_income }
+	mnt_stock_pnl_load_var = { LOCAL = mnt_ps_i3 VAR = mnt_stock_last_tax_income }
 	if = {
 		limit = {
 			OR = {
 				local_var:mnt_ps_is_bank = 1
-				AND = { has_variable = mnt_stock_last_loan_income var:mnt_stock_last_loan_income > 0.005 }
+				AND = {
+					has_variable = mnt_stock_last_loan_income
+					var:mnt_stock_last_loan_income > 0.005
+				}
 			}
 		}
 		set_local_variable = { name = mnt_ps_i4 value = 0 }
-		if = { limit = { has_variable = mnt_stock_last_loan_income } set_local_variable = { name = mnt_ps_i4 value = var:mnt_stock_last_loan_income } }
+		mnt_stock_pnl_load_var = { LOCAL = mnt_ps_i4 VAR = mnt_stock_last_loan_income }
 	}
-	if = { limit = { has_variable = mnt_stock_last_other_income } set_local_variable = { name = mnt_ps_i5 value = var:mnt_stock_last_other_income } }
-	if = { limit = { has_variable = mnt_stock_last_div_income } set_local_variable = { name = mnt_ps_i6 value = var:mnt_stock_last_div_income } }
+	mnt_stock_pnl_load_var = { LOCAL = mnt_ps_i5 VAR = mnt_stock_last_other_income }
+	mnt_stock_pnl_load_var = { LOCAL = mnt_ps_i6 VAR = mnt_stock_last_div_income }
 	if = {
 		limit = { local_var:mnt_ps_is_bank = 1 }
 		set_local_variable = { name = mnt_ps_i7 value = 0 }
-		if = { limit = { has_variable = mnt_stock_last_stake_income } set_local_variable = { name = mnt_ps_i7 value = var:mnt_stock_last_stake_income } }
+		mnt_stock_pnl_load_var = { LOCAL = mnt_ps_i7 VAR = mnt_stock_last_stake_income }
 	}
-
 	set_local_variable = { name = mnt_ps_inc_nz value = 0 }
 	while = {
 		count = 7
-		set_local_variable = { name = mnt_ps_bv value = -999998 }
-		set_local_variable = { name = mnt_ps_bk value = 0 }
-		if = { limit = { local_var:mnt_ps_i1 > local_var:mnt_ps_bv } set_local_variable = { name = mnt_ps_bv value = local_var:mnt_ps_i1 } set_local_variable = { name = mnt_ps_bk value = 1 } }
-		if = { limit = { local_var:mnt_ps_i2 > local_var:mnt_ps_bv } set_local_variable = { name = mnt_ps_bv value = local_var:mnt_ps_i2 } set_local_variable = { name = mnt_ps_bk value = 2 } }
-		if = { limit = { local_var:mnt_ps_i3 > local_var:mnt_ps_bv } set_local_variable = { name = mnt_ps_bv value = local_var:mnt_ps_i3 } set_local_variable = { name = mnt_ps_bk value = 3 } }
-		if = { limit = { local_var:mnt_ps_i4 > local_var:mnt_ps_bv } set_local_variable = { name = mnt_ps_bv value = local_var:mnt_ps_i4 } set_local_variable = { name = mnt_ps_bk value = 4 } }
-		if = { limit = { local_var:mnt_ps_i5 > local_var:mnt_ps_bv } set_local_variable = { name = mnt_ps_bv value = local_var:mnt_ps_i5 } set_local_variable = { name = mnt_ps_bk value = 5 } }
-		if = { limit = { local_var:mnt_ps_i6 > local_var:mnt_ps_bv } set_local_variable = { name = mnt_ps_bv value = local_var:mnt_ps_i6 } set_local_variable = { name = mnt_ps_bk value = 6 } }
-		if = { limit = { local_var:mnt_ps_i7 > local_var:mnt_ps_bv } set_local_variable = { name = mnt_ps_bv value = local_var:mnt_ps_i7 } set_local_variable = { name = mnt_ps_bk value = 7 } }
-		if = {
-			limit = { local_var:mnt_ps_bk > 0 }
-			if = { limit = { local_var:mnt_ps_bv > 0.005 } change_local_variable = { name = mnt_ps_inc_nz add = 1 } }
-			if = {
-				limit = { local_var:mnt_ps_bk = 1 }
-				if = { limit = { local_var:mnt_ps_is_bank = 1 } add_to_variable_list = { name = mnt_stock_pnl_inc_order target = flag:pnl_inc_fprod_bank } }
-				else = { add_to_variable_list = { name = mnt_stock_pnl_inc_order target = flag:pnl_inc_fprod } }
-				set_local_variable = { name = mnt_ps_i1 value = -999999 }
-			}
-			else_if = { limit = { local_var:mnt_ps_bk = 2 } add_to_variable_list = { name = mnt_stock_pnl_inc_order target = flag:pnl_inc_trade } set_local_variable = { name = mnt_ps_i2 value = -999999 } }
-			else_if = { limit = { local_var:mnt_ps_bk = 3 } add_to_variable_list = { name = mnt_stock_pnl_inc_order target = flag:pnl_inc_tax } set_local_variable = { name = mnt_ps_i3 value = -999999 } }
-			else_if = { limit = { local_var:mnt_ps_bk = 4 } add_to_variable_list = { name = mnt_stock_pnl_inc_order target = flag:pnl_inc_loan } set_local_variable = { name = mnt_ps_i4 value = -999999 } }
-			else_if = {
-				limit = { local_var:mnt_ps_bk = 5 }
-				if = { limit = { local_var:mnt_ps_is_col = 1 } add_to_variable_list = { name = mnt_stock_pnl_inc_order target = flag:pnl_inc_other_col } }
-				else = { add_to_variable_list = { name = mnt_stock_pnl_inc_order target = flag:pnl_inc_other } }
-				set_local_variable = { name = mnt_ps_i5 value = -999999 }
-			}
-			else_if = { limit = { local_var:mnt_ps_bk = 6 } add_to_variable_list = { name = mnt_stock_pnl_inc_order target = flag:pnl_inc_div } set_local_variable = { name = mnt_ps_i6 value = -999999 } }
-			else_if = { limit = { local_var:mnt_ps_bk = 7 } add_to_variable_list = { name = mnt_stock_pnl_inc_order target = flag:pnl_inc_stake } set_local_variable = { name = mnt_ps_i7 value = -999999 } }
-		}
+		mnt_stock_pnl_sort_rev_iter = yes
 	}
 	set_variable = { name = mnt_stock_pnl_inc_nz_cnt value = local_var:mnt_ps_inc_nz }
+}
 
-	# --- Expenses column (type-filtered, tie-break in natural priority order) ---
+# Scope: country (company)
+# In/Out: picks next max revenue line and appends its flag to mnt_stock_pnl_inc_order
+mnt_stock_pnl_sort_rev_iter = {
+	set_local_variable = { name = mnt_ps_bv value = -999998 }
+	set_local_variable = { name = mnt_ps_bk value = 0 }
+	mnt_stock_pnl_check_max = { LOCAL = mnt_ps_i1 KEY = 1 }
+	mnt_stock_pnl_check_max = { LOCAL = mnt_ps_i2 KEY = 2 }
+	mnt_stock_pnl_check_max = { LOCAL = mnt_ps_i3 KEY = 3 }
+	mnt_stock_pnl_check_max = { LOCAL = mnt_ps_i4 KEY = 4 }
+	mnt_stock_pnl_check_max = { LOCAL = mnt_ps_i5 KEY = 5 }
+	mnt_stock_pnl_check_max = { LOCAL = mnt_ps_i6 KEY = 6 }
+	mnt_stock_pnl_check_max = { LOCAL = mnt_ps_i7 KEY = 7 }
+	if = {
+		limit = { local_var:mnt_ps_bk > 0 }
+		if = {
+			limit = { local_var:mnt_ps_bv > 0.005 }
+			change_local_variable = { name = mnt_ps_inc_nz add = 1 }
+		}
+		mnt_stock_pnl_emit_rev_key = yes
+	}
+}
+
+# Scope: country (company)
+# In/Out: local_var:mnt_ps_bk -> emits selected revenue key flag & marks slot consumed
+mnt_stock_pnl_emit_rev_key = {
+	if = {
+		limit = { local_var:mnt_ps_bk = 1 }
+		if = {
+			limit = { local_var:mnt_ps_is_bank = 1 }
+			add_to_variable_list = { name = mnt_stock_pnl_inc_order target = flag:pnl_inc_fprod_bank }
+		}
+		else = {
+			add_to_variable_list = { name = mnt_stock_pnl_inc_order target = flag:pnl_inc_fprod }
+		}
+		set_local_variable = { name = mnt_ps_i1 value = -999999 }
+	}
+	else_if = {
+		limit = { local_var:mnt_ps_bk = 2 }
+		add_to_variable_list = { name = mnt_stock_pnl_inc_order target = flag:pnl_inc_trade }
+		set_local_variable = { name = mnt_ps_i2 value = -999999 }
+	}
+	else_if = {
+		limit = { local_var:mnt_ps_bk = 3 }
+		add_to_variable_list = { name = mnt_stock_pnl_inc_order target = flag:pnl_inc_tax }
+		set_local_variable = { name = mnt_ps_i3 value = -999999 }
+	}
+	else_if = {
+		limit = { local_var:mnt_ps_bk = 4 }
+		add_to_variable_list = { name = mnt_stock_pnl_inc_order target = flag:pnl_inc_loan }
+		set_local_variable = { name = mnt_ps_i4 value = -999999 }
+	}
+	else_if = {
+		limit = { local_var:mnt_ps_bk = 5 }
+		if = {
+			limit = { local_var:mnt_ps_is_col = 1 }
+			add_to_variable_list = { name = mnt_stock_pnl_inc_order target = flag:pnl_inc_other_col }
+		}
+		else = {
+			add_to_variable_list = { name = mnt_stock_pnl_inc_order target = flag:pnl_inc_other }
+		}
+		set_local_variable = { name = mnt_ps_i5 value = -999999 }
+	}
+	else_if = {
+		limit = { local_var:mnt_ps_bk = 6 }
+		add_to_variable_list = { name = mnt_stock_pnl_inc_order target = flag:pnl_inc_div }
+		set_local_variable = { name = mnt_ps_i6 value = -999999 }
+	}
+	else_if = {
+		limit = { local_var:mnt_ps_bk = 7 }
+		add_to_variable_list = { name = mnt_stock_pnl_inc_order target = flag:pnl_inc_stake }
+		set_local_variable = { name = mnt_ps_i7 value = -999999 }
+	}
+}
+
+# Scope: country (company)
+# In/Out: local_var:mnt_ps_is_bank/col/comm -> loads & sorts P&L expense lists descending
+mnt_stock_pnl_sort_expenses = {
 	set_local_variable = { name = mnt_ps_e1 value = -999999 }
 	set_local_variable = { name = mnt_ps_e2 value = -999999 }
 	set_local_variable = { name = mnt_ps_e3 value = 0 }
@@ -647,27 +771,27 @@ mnt_stock_sort_pnl_lists = {
 		limit = { local_var:mnt_ps_is_comm = 1 }
 		set_local_variable = { name = mnt_ps_e1 value = 0 }
 		set_local_variable = { name = mnt_ps_e2 value = 0 }
-		if = { limit = { has_variable = mnt_stock_last_mat_exp } set_local_variable = { name = mnt_ps_e1 value = var:mnt_stock_last_mat_exp } }
-		if = { limit = { has_variable = mnt_stock_last_wage_exp } set_local_variable = { name = mnt_ps_e2 value = var:mnt_stock_last_wage_exp } }
+		mnt_stock_pnl_load_var = { LOCAL = mnt_ps_e1 VAR = mnt_stock_last_mat_exp }
+		mnt_stock_pnl_load_var = { LOCAL = mnt_ps_e2 VAR = mnt_stock_last_wage_exp }
 	}
-	if = { limit = { has_variable = mnt_stock_last_bldg_expense } set_local_variable = { name = mnt_ps_e3 value = var:mnt_stock_last_bldg_expense } }
+	mnt_stock_pnl_load_var = { LOCAL = mnt_ps_e3 VAR = mnt_stock_last_bldg_expense }
 	if = {
 		limit = { local_var:mnt_ps_is_col = 0 }
 		set_local_variable = { name = mnt_ps_e4 value = 0 }
 		set_local_variable = { name = mnt_ps_e5 value = 0 }
 		set_local_variable = { name = mnt_ps_e6 value = 0 }
 		set_local_variable = { name = mnt_ps_e7 value = 0 }
-		if = { limit = { has_variable = mnt_stock_last_charter_exp } set_local_variable = { name = mnt_ps_e4 value = var:mnt_stock_last_charter_exp } }
-		if = { limit = { has_variable = mnt_stock_last_dist_exp } set_local_variable = { name = mnt_ps_e5 value = var:mnt_stock_last_dist_exp } }
-		if = { limit = { has_variable = mnt_stock_last_cap_exp } set_local_variable = { name = mnt_ps_e6 value = var:mnt_stock_last_cap_exp } }
-		if = { limit = { has_variable = mnt_stock_last_war_exp } set_local_variable = { name = mnt_ps_e7 value = var:mnt_stock_last_war_exp } }
+		mnt_stock_pnl_load_var = { LOCAL = mnt_ps_e4 VAR = mnt_stock_last_charter_exp }
+		mnt_stock_pnl_load_var = { LOCAL = mnt_ps_e5 VAR = mnt_stock_last_dist_exp }
+		mnt_stock_pnl_load_var = { LOCAL = mnt_ps_e6 VAR = mnt_stock_last_cap_exp }
+		mnt_stock_pnl_load_var = { LOCAL = mnt_ps_e7 VAR = mnt_stock_last_war_exp }
 	}
-	if = { limit = { has_variable = mnt_stock_last_other_expense } set_local_variable = { name = mnt_ps_e8 value = var:mnt_stock_last_other_expense } }
-	if = { limit = { has_variable = mnt_stock_last_loan_expense } set_local_variable = { name = mnt_ps_e9 value = var:mnt_stock_last_loan_expense } }
+	mnt_stock_pnl_load_var = { LOCAL = mnt_ps_e8 VAR = mnt_stock_last_other_expense }
+	mnt_stock_pnl_load_var = { LOCAL = mnt_ps_e9 VAR = mnt_stock_last_loan_expense }
 	if = {
 		limit = { local_var:mnt_ps_is_bank = 1 }
 		set_local_variable = { name = mnt_ps_e10 value = 0 }
-		if = { limit = { has_variable = mnt_stock_last_stake_expense } set_local_variable = { name = mnt_ps_e10 value = var:mnt_stock_last_stake_expense } }
+		mnt_stock_pnl_load_var = { LOCAL = mnt_ps_e10 VAR = mnt_stock_last_stake_expense }
 	}
 	if = {
 		limit = {
@@ -680,89 +804,146 @@ mnt_stock_sort_pnl_lists = {
 			}
 		}
 		set_local_variable = { name = mnt_ps_e11 value = 0 }
-		if = { limit = { has_variable = mnt_stock_last_tribute_expense } set_local_variable = { name = mnt_ps_e11 value = var:mnt_stock_last_tribute_expense } }
+		mnt_stock_pnl_load_var = { LOCAL = mnt_ps_e11 VAR = mnt_stock_last_tribute_expense }
 	}
-
 	set_local_variable = { name = mnt_ps_exp_nz value = 0 }
 	set_local_variable = { name = mnt_ps_lexp_nz value = 0 }
 	while = {
 		count = 11
-		set_local_variable = { name = mnt_ps_bv value = -999998 }
-		set_local_variable = { name = mnt_ps_bk value = 0 }
-		if = { limit = { local_var:mnt_ps_e1 > local_var:mnt_ps_bv } set_local_variable = { name = mnt_ps_bv value = local_var:mnt_ps_e1 } set_local_variable = { name = mnt_ps_bk value = 1 } }
-		if = { limit = { local_var:mnt_ps_e2 > local_var:mnt_ps_bv } set_local_variable = { name = mnt_ps_bv value = local_var:mnt_ps_e2 } set_local_variable = { name = mnt_ps_bk value = 2 } }
-		if = { limit = { local_var:mnt_ps_e3 > local_var:mnt_ps_bv } set_local_variable = { name = mnt_ps_bv value = local_var:mnt_ps_e3 } set_local_variable = { name = mnt_ps_bk value = 3 } }
-		if = { limit = { local_var:mnt_ps_e4 > local_var:mnt_ps_bv } set_local_variable = { name = mnt_ps_bv value = local_var:mnt_ps_e4 } set_local_variable = { name = mnt_ps_bk value = 4 } }
-		if = { limit = { local_var:mnt_ps_e5 > local_var:mnt_ps_bv } set_local_variable = { name = mnt_ps_bv value = local_var:mnt_ps_e5 } set_local_variable = { name = mnt_ps_bk value = 5 } }
-		if = { limit = { local_var:mnt_ps_e6 > local_var:mnt_ps_bv } set_local_variable = { name = mnt_ps_bv value = local_var:mnt_ps_e6 } set_local_variable = { name = mnt_ps_bk value = 6 } }
-		if = { limit = { local_var:mnt_ps_e7 > local_var:mnt_ps_bv } set_local_variable = { name = mnt_ps_bv value = local_var:mnt_ps_e7 } set_local_variable = { name = mnt_ps_bk value = 7 } }
-		if = { limit = { local_var:mnt_ps_e8 > local_var:mnt_ps_bv } set_local_variable = { name = mnt_ps_bv value = local_var:mnt_ps_e8 } set_local_variable = { name = mnt_ps_bk value = 8 } }
-		if = { limit = { local_var:mnt_ps_e9 > local_var:mnt_ps_bv } set_local_variable = { name = mnt_ps_bv value = local_var:mnt_ps_e9 } set_local_variable = { name = mnt_ps_bk value = 9 } }
-		if = { limit = { local_var:mnt_ps_e10 > local_var:mnt_ps_bv } set_local_variable = { name = mnt_ps_bv value = local_var:mnt_ps_e10 } set_local_variable = { name = mnt_ps_bk value = 10 } }
-		if = { limit = { local_var:mnt_ps_e11 > local_var:mnt_ps_bv } set_local_variable = { name = mnt_ps_bv value = local_var:mnt_ps_e11 } set_local_variable = { name = mnt_ps_bk value = 11 } }
-		if = {
-			limit = { local_var:mnt_ps_bk > 0 }
-			if = { limit = { local_var:mnt_ps_bv > 0.005 } change_local_variable = { name = mnt_ps_exp_nz add = 1 } }
-			if = {
-				limit = { local_var:mnt_ps_bk = 1 }
-				add_to_variable_list = { name = mnt_stock_pnl_exp_order target = flag:pnl_exp_mat }
-				add_to_variable_list = { name = mnt_stock_pnl_live_exp_order target = flag:pnl_exp_mat }
-				if = { limit = { local_var:mnt_ps_bv > 0.005 } change_local_variable = { name = mnt_ps_lexp_nz add = 1 } }
-				set_local_variable = { name = mnt_ps_e1 value = -999999 }
-			}
-			else_if = {
-				limit = { local_var:mnt_ps_bk = 2 }
-				add_to_variable_list = { name = mnt_stock_pnl_exp_order target = flag:pnl_exp_wage }
-				add_to_variable_list = { name = mnt_stock_pnl_live_exp_order target = flag:pnl_exp_wage }
-				if = { limit = { local_var:mnt_ps_bv > 0.005 } change_local_variable = { name = mnt_ps_lexp_nz add = 1 } }
-				set_local_variable = { name = mnt_ps_e2 value = -999999 }
-			}
-			else_if = { limit = { local_var:mnt_ps_bk = 3 } add_to_variable_list = { name = mnt_stock_pnl_exp_order target = flag:pnl_exp_bldg } set_local_variable = { name = mnt_ps_e3 value = -999999 } }
-			else_if = {
-				limit = { local_var:mnt_ps_bk = 4 }
-				add_to_variable_list = { name = mnt_stock_pnl_exp_order target = flag:pnl_exp_charter }
-				add_to_variable_list = { name = mnt_stock_pnl_live_exp_order target = flag:pnl_exp_charter }
-				if = { limit = { local_var:mnt_ps_bv > 0.005 } change_local_variable = { name = mnt_ps_lexp_nz add = 1 } }
-				set_local_variable = { name = mnt_ps_e4 value = -999999 }
-			}
-			else_if = {
-				limit = { local_var:mnt_ps_bk = 5 }
-				add_to_variable_list = { name = mnt_stock_pnl_exp_order target = flag:pnl_exp_dist }
-				add_to_variable_list = { name = mnt_stock_pnl_live_exp_order target = flag:pnl_exp_dist }
-				if = { limit = { local_var:mnt_ps_bv > 0.005 } change_local_variable = { name = mnt_ps_lexp_nz add = 1 } }
-				set_local_variable = { name = mnt_ps_e5 value = -999999 }
-			}
-			else_if = {
-				limit = { local_var:mnt_ps_bk = 6 }
-				add_to_variable_list = { name = mnt_stock_pnl_exp_order target = flag:pnl_exp_cap }
-				add_to_variable_list = { name = mnt_stock_pnl_live_exp_order target = flag:pnl_exp_cap }
-				if = { limit = { local_var:mnt_ps_bv > 0.005 } change_local_variable = { name = mnt_ps_lexp_nz add = 1 } }
-				set_local_variable = { name = mnt_ps_e6 value = -999999 }
-			}
-			else_if = {
-				limit = { local_var:mnt_ps_bk = 7 }
-				add_to_variable_list = { name = mnt_stock_pnl_exp_order target = flag:pnl_exp_war }
-				add_to_variable_list = { name = mnt_stock_pnl_live_exp_order target = flag:pnl_exp_war }
-				if = { limit = { local_var:mnt_ps_bv > 0.005 } change_local_variable = { name = mnt_ps_lexp_nz add = 1 } }
-				set_local_variable = { name = mnt_ps_e7 value = -999999 }
-			}
-			else_if = {
-				limit = { local_var:mnt_ps_bk = 8 }
-				if = { limit = { local_var:mnt_ps_is_col = 1 } add_to_variable_list = { name = mnt_stock_pnl_exp_order target = flag:pnl_exp_other_col } }
-				else = { add_to_variable_list = { name = mnt_stock_pnl_exp_order target = flag:pnl_exp_other } }
-				set_local_variable = { name = mnt_ps_e8 value = -999999 }
-			}
-			else_if = { limit = { local_var:mnt_ps_bk = 9 } add_to_variable_list = { name = mnt_stock_pnl_exp_order target = flag:pnl_exp_loan } set_local_variable = { name = mnt_ps_e9 value = -999999 } }
-			else_if = { limit = { local_var:mnt_ps_bk = 10 } add_to_variable_list = { name = mnt_stock_pnl_exp_order target = flag:pnl_exp_stake } set_local_variable = { name = mnt_ps_e10 value = -999999 } }
-			else_if = { limit = { local_var:mnt_ps_bk = 11 } add_to_variable_list = { name = mnt_stock_pnl_exp_order target = flag:pnl_exp_trib } set_local_variable = { name = mnt_ps_e11 value = -999999 } }
-		}
+		mnt_stock_pnl_sort_exp_iter = yes
 	}
 	set_variable = { name = mnt_stock_pnl_exp_nz_cnt value = local_var:mnt_ps_exp_nz }
 	set_variable = { name = mnt_stock_pnl_live_exp_nz_cnt value = local_var:mnt_ps_lexp_nz }
 }
 
-# Country scope (human player): rebuilds per-player sorted Market Listings lists
-# (mnt_stock_ui_all, mnt_stock_ui_bookmarked) according to var:mnt_stock_sort_key (0..6) and var:mnt_stock_sort_asc (0|1).
+# Scope: country (company)
+# In/Out: picks next max expense line and emits its flag
+mnt_stock_pnl_sort_exp_iter = {
+	set_local_variable = { name = mnt_ps_bv value = -999998 }
+	set_local_variable = { name = mnt_ps_bk value = 0 }
+	mnt_stock_pnl_check_max = { LOCAL = mnt_ps_e1 KEY = 1 }
+	mnt_stock_pnl_check_max = { LOCAL = mnt_ps_e2 KEY = 2 }
+	mnt_stock_pnl_check_max = { LOCAL = mnt_ps_e3 KEY = 3 }
+	mnt_stock_pnl_check_max = { LOCAL = mnt_ps_e4 KEY = 4 }
+	mnt_stock_pnl_check_max = { LOCAL = mnt_ps_e5 KEY = 5 }
+	mnt_stock_pnl_check_max = { LOCAL = mnt_ps_e6 KEY = 6 }
+	mnt_stock_pnl_check_max = { LOCAL = mnt_ps_e7 KEY = 7 }
+	mnt_stock_pnl_check_max = { LOCAL = mnt_ps_e8 KEY = 8 }
+	mnt_stock_pnl_check_max = { LOCAL = mnt_ps_e9 KEY = 9 }
+	mnt_stock_pnl_check_max = { LOCAL = mnt_ps_e10 KEY = 10 }
+	mnt_stock_pnl_check_max = { LOCAL = mnt_ps_e11 KEY = 11 }
+	if = {
+		limit = { local_var:mnt_ps_bk > 0 }
+		if = {
+			limit = { local_var:mnt_ps_bv > 0.005 }
+			change_local_variable = { name = mnt_ps_exp_nz add = 1 }
+		}
+		mnt_stock_pnl_emit_exp_key = yes
+	}
+}
+
+# Scope: country (company)
+# In/Out: local_var:mnt_ps_bk -> emits selected expense key flag & marks slot consumed
+mnt_stock_pnl_emit_exp_key = {
+	if = {
+		limit = { local_var:mnt_ps_bk = 1 }
+		mnt_stock_pnl_emit_live_exp = { FLAG = pnl_exp_mat LOCAL = mnt_ps_e1 }
+	}
+	else_if = {
+		limit = { local_var:mnt_ps_bk = 2 }
+		mnt_stock_pnl_emit_live_exp = { FLAG = pnl_exp_wage LOCAL = mnt_ps_e2 }
+	}
+	else_if = {
+		limit = { local_var:mnt_ps_bk = 3 }
+		add_to_variable_list = { name = mnt_stock_pnl_exp_order target = flag:pnl_exp_bldg }
+		set_local_variable = { name = mnt_ps_e3 value = -999999 }
+	}
+	else_if = {
+		limit = { local_var:mnt_ps_bk = 4 }
+		mnt_stock_pnl_emit_live_exp = { FLAG = pnl_exp_charter LOCAL = mnt_ps_e4 }
+	}
+	else_if = {
+		limit = { local_var:mnt_ps_bk = 5 }
+		mnt_stock_pnl_emit_live_exp = { FLAG = pnl_exp_dist LOCAL = mnt_ps_e5 }
+	}
+	else_if = {
+		limit = { local_var:mnt_ps_bk = 6 }
+		mnt_stock_pnl_emit_live_exp = { FLAG = pnl_exp_cap LOCAL = mnt_ps_e6 }
+	}
+	else_if = {
+		limit = { local_var:mnt_ps_bk = 7 }
+		mnt_stock_pnl_emit_live_exp = { FLAG = pnl_exp_war LOCAL = mnt_ps_e7 }
+	}
+	else_if = {
+		limit = { local_var:mnt_ps_bk = 8 }
+		if = {
+			limit = { local_var:mnt_ps_is_col = 1 }
+			add_to_variable_list = { name = mnt_stock_pnl_exp_order target = flag:pnl_exp_other_col }
+		}
+		else = {
+			add_to_variable_list = { name = mnt_stock_pnl_exp_order target = flag:pnl_exp_other }
+		}
+		set_local_variable = { name = mnt_ps_e8 value = -999999 }
+	}
+	else_if = {
+		limit = { local_var:mnt_ps_bk = 9 }
+		add_to_variable_list = { name = mnt_stock_pnl_exp_order target = flag:pnl_exp_loan }
+		set_local_variable = { name = mnt_ps_e9 value = -999999 }
+	}
+	else_if = {
+		limit = { local_var:mnt_ps_bk = 10 }
+		add_to_variable_list = { name = mnt_stock_pnl_exp_order target = flag:pnl_exp_stake }
+		set_local_variable = { name = mnt_ps_e10 value = -999999 }
+	}
+	else_if = {
+		limit = { local_var:mnt_ps_bk = 11 }
+		add_to_variable_list = { name = mnt_stock_pnl_exp_order target = flag:pnl_exp_trib }
+		set_local_variable = { name = mnt_ps_e11 value = -999999 }
+	}
+}
+
+# Scope: country (company)
+# In/Out: sorts Monthly Income Statement Revenue & Expenses descending by magnitude
+mnt_stock_sort_pnl_lists = {
+	mnt_stock_stamp_co_type = yes
+	clear_variable_list = mnt_stock_pnl_inc_order
+	clear_variable_list = mnt_stock_pnl_exp_order
+	clear_variable_list = mnt_stock_pnl_live_exp_order
+	set_local_variable = { name = mnt_ps_ctype value = var:mnt_stock_co_type }
+	set_local_variable = { name = mnt_ps_is_bank value = 0 }
+	set_local_variable = { name = mnt_ps_is_col value = 0 }
+	set_local_variable = { name = mnt_ps_is_comm value = 0 }
+	if = {
+		limit = { local_var:mnt_ps_ctype <= 2 }
+		set_local_variable = { name = mnt_ps_is_bank value = 1 }
+	}
+	else_if = {
+		limit = { local_var:mnt_ps_ctype = 3 }
+		set_local_variable = { name = mnt_ps_is_col value = 1 }
+	}
+	else = {
+		set_local_variable = { name = mnt_ps_is_comm value = 1 }
+	}
+	mnt_stock_pnl_sort_revenue = yes
+	mnt_stock_pnl_sort_expenses = yes
+}
+
+# Scope: country (human player)
+# In/Out: scope:mnt_stock_ui_co, local_var:mnt_bm_one -> adds company to UI all & bookmarked lists
+mnt_stock_player_ml_append_co = {
+	add_to_variable_list = { name = mnt_stock_ui_all target = scope:mnt_stock_ui_co }
+	if = {
+		limit = {
+			has_variable_list = mnt_stock_bookmarked_companies
+			is_target_in_variable_list = { name = mnt_stock_bookmarked_companies target = scope:mnt_stock_ui_co }
+		}
+		add_to_variable_list = { name = mnt_stock_ui_bookmarked target = scope:mnt_stock_ui_co }
+		add_to_variable_map = { name = mnt_stock_bookmarked_map key = scope:mnt_stock_ui_co value = local_var:mnt_bm_one }
+	}
+}
+
+# Scope: country (human player)
+# In/Out: rebuilds per-player sorted Market Listings lists (mnt_stock_ui_all, mnt_stock_ui_bookmarked)
 mnt_stock_rebuild_player_market_lists = {
 	save_temporary_scope_as = mnt_stock_sort_player
 	if = {
@@ -771,10 +952,7 @@ mnt_stock_rebuild_player_market_lists = {
 			var:mnt_stock_selected_company ?= { country_exists = this }
 			NOT = { has_variable_list = mnt_stock_selected_company_list }
 		}
-		add_to_variable_list = {
-			name = mnt_stock_selected_company_list
-			target = var:mnt_stock_selected_company
-		}
+		add_to_variable_list = { name = mnt_stock_selected_company_list target = var:mnt_stock_selected_company }
 	}
 	if = {
 		limit = { has_variable_list = mnt_stock_bookmarked_companies }
@@ -784,56 +962,26 @@ mnt_stock_rebuild_player_market_lists = {
 			limit = { country_exists = this }
 			add_to_local_variable_list = { name = mnt_stock_bm_live_tmp target = this }
 		}
-		clear_variable_list = mnt_stock_bookmarked_companies
-		if = {
-			limit = { has_local_variable_list = mnt_stock_bm_live_tmp }
-			every_in_local_list = {
-				variable = mnt_stock_bm_live_tmp
-				save_temporary_scope_as = mnt_stock_bm_co
-				scope:mnt_stock_sort_player = {
-					add_to_variable_list = { name = mnt_stock_bookmarked_companies target = scope:mnt_stock_bm_co }
-				}
-			}
-			clear_local_variable_list = mnt_stock_bm_live_tmp
+		mnt_stock_inv_rebuild_list_from_local = {
+			LOCAL_LIST = mnt_stock_bm_live_tmp
+			TARGET_LIST = mnt_stock_bookmarked_companies
+			TARGET_SCOPE = mnt_stock_sort_player
 		}
 	}
 	clear_variable_list = mnt_stock_ui_all
 	clear_variable_list = mnt_stock_ui_bookmarked
-	if = { limit = { has_variable_map = mnt_stock_bookmarked_map } clear_variable_map = mnt_stock_bookmarked_map }
+	if = {
+		limit = { has_variable_map = mnt_stock_bookmarked_map }
+		clear_variable_map = mnt_stock_bookmarked_map
+	}
 	set_local_variable = { name = mnt_bm_one value = 1 }
-
 	ordered_in_global_list = {
 		variable = mnt_stock_all_companies
-		limit = {
-			country_exists = this
-		}
+		limit = { country_exists = this }
 		order_by = mnt_stock_sort_metric_val
 		max = 999
 		check_range_bounds = no
 		save_temporary_scope_as = mnt_stock_ui_co
-		scope:mnt_stock_sort_player = {
-			add_to_variable_list = {
-				name = mnt_stock_ui_all
-				target = scope:mnt_stock_ui_co
-			}
-			if = {
-				limit = {
-					has_variable_list = mnt_stock_bookmarked_companies
-					is_target_in_variable_list = {
-						name = mnt_stock_bookmarked_companies
-						target = scope:mnt_stock_ui_co
-					}
-				}
-				add_to_variable_list = {
-					name = mnt_stock_ui_bookmarked
-					target = scope:mnt_stock_ui_co
-				}
-				add_to_variable_map = {
-					name = mnt_stock_bookmarked_map
-					key = scope:mnt_stock_ui_co
-					value = local_var:mnt_bm_one
-				}
-			}
-		}
+		scope:mnt_stock_sort_player = { mnt_stock_player_ml_append_co = yes }
 	}
 }
