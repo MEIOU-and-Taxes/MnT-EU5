@@ -76,7 +76,7 @@ mnt_bw_scale_var_by_seize_ratio = {
 	}
 }
 
-# Scope: country (foreign bank) | shared scan of branches in scope:mnt_seize_host leaving >= 1 worldwide level; runs $ON_BRANCH$ per seizable branch
+# Scope: country (foreign bank) | shared scan of branches in scope:mnt_seize_host leaving >= 1 worldwide level; runs $ON_BRANCH$
 mnt_bw_seize_scan_host_branches = {
 	mnt_bw_count_world_foreign_bank_lvls = { OUT = mnt_seize_bk_tot_lvls }
 	set_local_variable = { name = mnt_seize_prev_tot_lvls value = local_var:mnt_seize_bk_tot_lvls }
@@ -94,9 +94,10 @@ mnt_bw_seize_scan_host_branches = {
 		}
 		if = {
 			limit = { local_var:mnt_seize_this_lv > 0 }
-			$ON_BRANCH$ = yes
+			# Edge-14 fix: update counters BEFORE $ON_BRANCH$ because stripping to level 0 destroys building `this` scope!
 			change_local_variable = { name = mnt_seize_bk_lvls add = local_var:mnt_seize_this_lv }
 			change_local_variable = { name = mnt_seize_bk_tot_lvls subtract = local_var:mnt_seize_this_lv }
+			$ON_BRANCH$ = yes
 		}
 	}
 }
@@ -122,13 +123,38 @@ mnt_bw_seize_strip_one_branch = {
 	}
 	building_type = { save_temporary_scope_as = mnt_seize_btype }
 	location = {
-		change_building_level_in_location = { building = scope:mnt_seize_btype value = local_var:mnt_seize_neg_lv owner = scope:mnt_seize_bank }
-		mnt_bw_seize_convert_to_burgher = yes
+		change_building_level_in_location = {
+			building = scope:mnt_seize_btype
+			value = local_var:mnt_seize_neg_lv
+			owner = scope:mnt_seize_bank
+		}
+		if = {
+			limit = { mnt_bw_seize_loc_can_convert_burgher = yes }
+			set_local_variable = { name = mnt_seize_bb_cur value = 0 }
+			every_buildings_in_location = {
+				limit = { building_level > 0 mnt_bw_is_burgher_bank_bldg = yes }
+				change_local_variable = { name = mnt_seize_bb_cur add = building_level }
+			}
+			set_local_variable = {
+				name = mnt_seize_bb_add
+				value = {
+					value = mnt_bank_max_level
+					subtract = local_var:mnt_seize_bb_cur
+					max = local_var:mnt_seize_this_lv
+					min = 0
+				}
+			}
+			if = {
+				limit = { local_var:mnt_seize_bb_add > 0 }
+				mnt_bw_detect_burgher_bank_tier = { OUT = mnt_seize_bb_tier DEFAULT = local_var:mnt_seize_host_max_tier }
+				mnt_bw_change_burgher_bank_tier_level = { TIER = mnt_seize_bb_tier DELTA = local_var:mnt_seize_bb_add }
+			}
+		}
 	}
 }
 
-# Scope: country (foreign bank) | computes seizable levels, book value, vault bullion, ransom & reason code vs scope:mnt_seize_host
-mnt_bw_seize_eval_exposure_body = {
+# Scope: country (foreign bank) | computes seizure asset/vault/ransom totals & cause code for scope:mnt_seize_host
+mnt_bw_seize_exposure_on_bank = {
 	mnt_bw_seize_scan_host_branches = { ON_BRANCH = mnt_bw_seize_tally_branch_val }
 	set_local_variable = { name = mnt_seize_totcap_est value = mnt_bw_nonneg_total_capital }
 	set_local_variable = {
@@ -202,11 +228,30 @@ mnt_compute_foreign_bank_seizure_exposure = {
 			scope:mnt_seize_host = { country_exists = this }
 			scope:mnt_seize_bank = { country_exists = this }
 		}
-		scope:mnt_seize_bank = { mnt_bw_seize_eval_exposure_body = yes }
+		scope:mnt_seize_bank = { mnt_bw_seize_exposure_on_bank = yes }
 	}
 }
 
-# Scope: country (foreign bank) | debits ransom, transfers gold & applies opinion hit
+# Scope: country (seizing host) | applies host stability/estate penalties & notifies human host on ransom
+mnt_bw_ransom_host_side = {
+	set_variable = { name = mnt_host_seized_bank value = 1 days = 5475 }
+	add_stability = stability_mild_penalty
+	if = {
+		limit = { country_has_estate = estate_type:burghers_estate }
+		add_estate_satisfaction = { type = estate_type:burghers_estate value = estate_satisfaction_mild_penalty }
+	}
+	if = {
+		limit = { is_ai = no }
+		save_scope_as = mnt_bw_ev_exprop
+		scope:mnt_seize_bank = { save_scope_as = mnt_bw_ev_bank }
+		save_scope_value_as = { name = mnt_bw_ev_seize_outcome value = 1 }
+		save_scope_value_as = { name = mnt_bw_ev_ransom_paid value = local_var:mnt_ransom_actual_paid }
+		save_scope_value_as = { name = mnt_bw_ev_seized_lvls value = local_var:mnt_seize_bk_lvls_est }
+		trigger_event_non_silently = { id = mnt_bank_war.21 }
+	}
+}
+
+# Scope: country (foreign bank) | debits ransom, transfers gold, adds extortion opinion & refreshes sheets
 mnt_bw_ransom_bank_side = {
 	mnt_bw_debit_real_gold = { WANT = local_var:mnt_seize_ransom_due OUT = mnt_ransom_actual_paid }
 	if = {
@@ -216,7 +261,9 @@ mnt_bw_ransom_bank_side = {
 	add_opinion = { target = scope:mnt_seize_host modifier = opinion_mnt_bank_extorted }
 	if = {
 		limit = { mnt_bw_seize_bank_patron_not_host = yes }
-		var:mnt_bank_patron = { add_opinion = { target = scope:mnt_seize_host modifier = opinion_mnt_bank_extorted } }
+		var:mnt_bank_patron = {
+			add_opinion = { target = scope:mnt_seize_host modifier = opinion_mnt_bank_extorted }
+		}
 	}
 	mnt_stock_refresh_financial_sheets = yes
 }
@@ -233,48 +280,7 @@ mnt_execute_foreign_bank_ransom = {
 			local_var:mnt_seize_ransom_due > 0
 		}
 		scope:mnt_seize_bank = { mnt_bw_ransom_bank_side = yes }
-		scope:mnt_seize_host = {
-			set_variable = { name = mnt_host_seized_bank value = 1 days = 5475 }
-			add_stability = stability_mild_penalty
-			if = {
-				limit = { country_has_estate = estate_type:burghers_estate }
-				add_estate_satisfaction = { type = estate_type:burghers_estate value = estate_satisfaction_mild_penalty }
-			}
-		}
-		if = {
-			limit = { scope:mnt_seize_host = { is_ai = no } }
-			scope:mnt_seize_host = { save_scope_as = mnt_bw_ev_exprop }
-			scope:mnt_seize_bank = { save_scope_as = mnt_bw_ev_bank }
-			save_scope_value_as = { name = mnt_bw_ev_ransom_paid value = local_var:mnt_ransom_actual_paid }
-			save_scope_value_as = { name = mnt_bw_ev_seized_lvls value = local_var:mnt_seize_bk_lvls_est }
-			scope:mnt_seize_host = { trigger_event_non_silently = { id = mnt_bank_war.21 } }
-		}
-	}
-}
-
-# Scope: location | converts confiscated foreign branch levels into domestic Burgher Bank levels
-mnt_bw_seize_convert_to_burgher = {
-	if = {
-		limit = { mnt_bw_seize_loc_can_convert_burgher = yes }
-		set_local_variable = { name = mnt_seize_bb_cur value = 0 }
-		every_buildings_in_location = {
-			limit = { building_level > 0 mnt_bw_is_burgher_bank_bldg = yes }
-			change_local_variable = { name = mnt_seize_bb_cur add = building_level }
-		}
-		set_local_variable = {
-			name = mnt_seize_bb_add
-			value = {
-				value = mnt_bank_max_level
-				subtract = local_var:mnt_seize_bb_cur
-				max = local_var:mnt_seize_this_lv
-				min = 0
-			}
-		}
-		if = {
-			limit = { local_var:mnt_seize_bb_add > 0 }
-			mnt_bw_detect_burgher_bank_tier = { OUT = mnt_seize_bb_tier DEFAULT = local_var:mnt_seize_host_max_tier }
-			mnt_bw_change_burgher_bank_tier_level = { TIER = mnt_seize_bb_tier DELTA = local_var:mnt_seize_bb_add }
-		}
+		scope:mnt_seize_host = { mnt_bw_ransom_host_side = yes }
 	}
 }
 
@@ -310,7 +316,9 @@ mnt_bw_seize_bank_penalties = {
 			overlord = { NOT = { this = scope:mnt_seize_host } }
 			NAND = { has_variable = mnt_bank_patron var:mnt_bank_patron ?= overlord }
 		}
-		overlord = { add_opinion = { target = scope:mnt_seize_host modifier = opinion_mnt_bank_assets_seized } }
+		overlord = {
+			add_opinion = { target = scope:mnt_seize_host modifier = opinion_mnt_bank_assets_seized }
+		}
 	}
 	if = {
 		limit = { has_variable = mnt_stock_sentiment }
@@ -322,15 +330,15 @@ mnt_bw_seize_bank_penalties = {
 	}
 	if = {
 		limit = {
-			OR = { NOT = { has_variable = mnt_stock_crash_hangover } var:mnt_stock_crash_hangover < 36 }
+			OR = {
+				NOT = { has_variable = mnt_stock_crash_hangover }
+				var:mnt_stock_crash_hangover < 36
+			}
 		}
 		set_variable = { name = mnt_stock_crash_hangover value = 36 }
 	}
 	set_variable = { name = mnt_bank_branch_levels_cached value = local_var:mnt_seize_bk_tot_lvls }
-	if = {
-		limit = { local_var:mnt_seize_bk_tot_lvls <= 0 }
-		mnt_bw_zero_branch_remit_vars = yes
-	}
+	if = { limit = { local_var:mnt_seize_bk_tot_lvls <= 0 } mnt_bw_zero_branch_remit_vars = yes }
 	else_if = {
 		limit = { local_var:mnt_seize_prev_tot_lvls > 0 local_var:mnt_seize_bk_tot_lvls < local_var:mnt_seize_prev_tot_lvls }
 		mnt_bw_scale_var_by_seize_ratio = { VAR = mnt_bank_branch_profit_cached }
@@ -360,16 +368,13 @@ mnt_bw_seize_host_penalties = {
 	}
 	if = {
 		limit = { giving_scripted_relation = { type = relation_type:mnt_bank_patronage target = scope:mnt_seize_bank } }
-		remove_relation = { first = this second = scope:mnt_seize_bank type = relation_type:mnt_bank_patronage }
-		save_temporary_scope_as = mnt_bw_patron
-		scope:mnt_seize_bank = { save_temporary_scope_as = mnt_bw_bank }
-		set_local_variable = { name = mnt_bw_reason_code value = 2 }
-		mnt_bank_on_patronage_ended = yes
+		mnt_bw_patron_sever_with_bank = { PATRON = this BANK = scope:mnt_seize_bank REASON = 2 }
 	}
 	mnt_ensure_all_banks_list = yes
 	every_in_global_list = {
 		variable = mnt_all_banks
 		limit = {
+			country_type = building
 			country_exists = this
 			has_reform = government_reform:banking_country
 			NOT = { this = scope:mnt_seize_bank }
@@ -378,8 +383,8 @@ mnt_bw_seize_host_penalties = {
 	}
 }
 
-# Scope: any | notifies human victim, patron & host of confiscation
-mnt_bw_seize_notify_players = {
+# Scope: any | notifies human victim bank, its patron, and seizing host on confiscation
+mnt_bw_seize_notify_parties = {
 	scope:mnt_seize_host = { save_scope_as = mnt_bw_ev_exprop }
 	save_scope_value_as = { name = mnt_bw_ev_seized_lvls value = local_var:mnt_seize_bk_lvls }
 	save_scope_value_as = { name = mnt_bw_ev_seized_gold value = local_var:mnt_seize_actual_gold }
@@ -395,7 +400,10 @@ mnt_bw_seize_notify_players = {
 			trigger_event_non_silently = { id = mnt_bank_war.15 }
 		}
 		if = {
-			limit = { mnt_bw_seize_bank_patron_not_host = yes var:mnt_bank_patron = { is_ai = no } }
+			limit = {
+				mnt_bw_seize_bank_patron_not_host = yes
+				var:mnt_bank_patron = { is_ai = no }
+			}
 			var:mnt_bank_patron = {
 				save_scope_as = mnt_bw_ev_patron
 				trigger_event_non_silently = { id = mnt_bank_war.16 }
@@ -404,7 +412,8 @@ mnt_bw_seize_notify_players = {
 	}
 	if = {
 		limit = { scope:mnt_seize_host = { is_ai = no } }
-		scope:mnt_seize_host = { trigger_event_non_silently = { id = mnt_bank_war.22 } }
+		save_scope_value_as = { name = mnt_bw_ev_seize_outcome value = 2 }
+		scope:mnt_seize_host = { trigger_event_non_silently = { id = mnt_bank_war.21 } }
 	}
 }
 
@@ -426,7 +435,7 @@ mnt_execute_foreign_bank_seizure = {
 			limit = { local_var:mnt_seize_bk_lvls > 0 }
 			scope:mnt_seize_bank = { mnt_bw_seize_bank_penalties = yes }
 			scope:mnt_seize_host = { mnt_bw_seize_host_penalties = yes }
-			mnt_bw_seize_notify_players = yes
+			mnt_bw_seize_notify_parties = yes
 		}
 	}
 }
@@ -435,7 +444,10 @@ mnt_execute_foreign_bank_seizure = {
 mnt_bw_ev20_resolve = {
 	set_local_variable = { name = mnt_suppress_debug_log value = 1 }
 	if = {
-		limit = { exists = scope:mnt_bw_ev_exprop scope:mnt_bw_ev_exprop = { country_exists = this } }
+		limit = {
+			exists = scope:mnt_bw_ev_exprop
+			scope:mnt_bw_ev_exprop = { country_exists = this }
+		}
 		scope:mnt_bw_ev_exprop = { save_temporary_scope_as = mnt_seize_host }
 		save_temporary_scope_as = mnt_seize_bank
 		if = {
@@ -452,28 +464,11 @@ mnt_bw_ev20_resolve = {
 	}
 }
 
-# Scope: building (owned foreign bank branch candidate) | verifies total branch level < cap and saves scope:mnt_buy_loc
-mnt_bw_buyout_check_one_cand = {
-	if = {
-		limit = { local_var:mnt_buy_found = 0 }
-		location = {
-			mnt_bank_count_owner_branches_in_loc = { OWNER = scope:mnt_buy_bank OUT = mnt_buy_cand_lvls }
-			if = {
-				limit = { local_var:mnt_buy_cand_lvls < mnt_bank_max_level }
-				set_local_variable = { name = mnt_buy_found value = 1 }
-				save_temporary_scope_as = mnt_buy_loc
-			}
-		}
-	}
-}
-
-# Scope: any | reads building_type:$BTYPE$ base cost clamped to [$MIN$, $MAX$] into local_var:mnt_buy_base_cost
-mnt_bw_set_clamped_bldg_cost = {
-	building_type:$BTYPE$ = {
-		set_local_variable = {
-			name = mnt_buy_base_cost
-			value = { value = building_base_cost_in_gold min = $MIN$ max = $MAX$ }
-		}
+# Scope: building_type | writes clamped building_base_cost_in_gold into local_var:mnt_buy_base_cost
+mnt_bw_set_buy_base_cost = {
+	set_local_variable = {
+		name = mnt_buy_base_cost
+		value = { value = building_base_cost_in_gold min = $MIN$ max = $MAX$ }
 	}
 }
 
@@ -482,19 +477,19 @@ mnt_bw_buyout_pick_base_cost = {
 	switch = {
 		trigger = local_var:mnt_buy_price_tier
 		5 = {
-			mnt_bw_set_clamped_bldg_cost = { BTYPE = mnt_clearing_bank MIN = 360 MAX = 1400 }
+			building_type:mnt_clearing_bank = { mnt_bw_set_buy_base_cost = { MIN = 360 MAX = 1400 } }
 		}
 		4 = {
-			mnt_bw_set_clamped_bldg_cost = { BTYPE = mnt_joint_stock_bank MIN = 280 MAX = 1150 }
+			building_type:mnt_joint_stock_bank = { mnt_bw_set_buy_base_cost = { MIN = 280 MAX = 1150 } }
 		}
 		3 = {
-			mnt_bw_set_clamped_bldg_cost = { BTYPE = mnt_public_exchange_bank MIN = 220 MAX = 950 }
+			building_type:mnt_public_exchange_bank = { mnt_bw_set_buy_base_cost = { MIN = 220 MAX = 950 } }
 		}
 		2 = {
-			mnt_bw_set_clamped_bldg_cost = { BTYPE = mnt_deposit_bank MIN = 170 MAX = 750 }
+			building_type:mnt_deposit_bank = { mnt_bw_set_buy_base_cost = { MIN = 170 MAX = 750 } }
 		}
 		fallback = {
-			mnt_bw_set_clamped_bldg_cost = { BTYPE = banking_office MIN = 120 MAX = 550 }
+			building_type:banking_office = { mnt_bw_set_buy_base_cost = { MIN = 120 MAX = 550 } }
 		}
 	}
 }
@@ -586,6 +581,16 @@ mnt_bw_buyout_price_and_fire = {
 	trigger_event_non_silently = { id = mnt_bank_war.25 }
 }
 
+# Scope: location | checks branch capacity for scope:mnt_buy_bank and saves scope:mnt_buy_loc if open
+mnt_bw_buyout_check_cand_loc = {
+	mnt_bank_count_owner_branches_in_loc = { OWNER = scope:mnt_buy_bank OUT = mnt_buy_cand_lvls }
+	if = {
+		limit = { local_var:mnt_buy_cand_lvls < mnt_bank_max_level }
+		set_local_variable = { name = mnt_buy_found value = 1 }
+		save_temporary_scope_as = mnt_buy_loc
+	}
+}
+
 # Scope: country (human bank) | scans owned foreign branches & fires buyout offer event 25 if found
 mnt_bw_buyout_scan_for_bank = {
 	set_local_variable = { name = mnt_buy_found value = 0 }
@@ -594,7 +599,10 @@ mnt_bw_buyout_scan_for_bank = {
 			building_level > 0
 			building_type = { has_tag = mnt_foreign_bank_building }
 			exists = location
-			location = { NOT = { has_variable = mnt_loc_burgher_buyout_cd } mnt_bw_buyout_loc_eligible = yes }
+			location = {
+				NOT = { has_variable = mnt_loc_burgher_buyout_cd }
+				mnt_bw_buyout_loc_eligible = yes
+			}
 			building_level < location.mnt_bank_max_level
 		}
 		order_by = {
@@ -606,7 +614,10 @@ mnt_bw_buyout_scan_for_bank = {
 		}
 		max = 200
 		check_range_bounds = no
-		mnt_bw_buyout_check_one_cand = yes
+		if = {
+			limit = { local_var:mnt_buy_found = 0 }
+			location = { mnt_bw_buyout_check_cand_loc = yes }
+		}
 	}
 	if = {
 		limit = { local_var:mnt_buy_found = 1 exists = scope:mnt_buy_loc }
@@ -614,50 +625,33 @@ mnt_bw_buyout_scan_for_bank = {
 	}
 }
 
-# Scope: any (yearly sweep) | checks human banking houses off CD (25% yearly chance) for voluntary Burgher Bank buyout offers
-mnt_bank_burgher_buyout_yearly_check = {
-	mnt_ensure_all_banks_list = yes
-	every_in_global_list = {
-		variable = mnt_all_banks
-		limit = {
-			country_exists = this
-			is_ai = no
-			has_reform = government_reform:banking_country
-			is_during_bankruptcy = no
-			mnt_bank_total_capital >= 250
-			NOT = { has_variable = mnt_bank_burgher_buyout_cd }
-		}
-		save_temporary_scope_as = mnt_buy_bank
-		save_temporary_scope_as = actor
-		random = { chance = 25 mnt_bw_buyout_scan_for_bank = yes }
+# Scope: country (location owner) | pays buyout proceeds to burghers estate (or treasury fallback)
+mnt_bw_buyout_pay_host = {
+	if = {
+		limit = { country_has_estate = estate_type:burghers_estate }
+		add_gold_to_estate = { estate_type = estate_type:burghers_estate value = local_var:mnt_buy_paid }
+		add_estate_satisfaction = { type = estate_type:burghers_estate value = estate_satisfaction_weak_bonus }
 	}
+	else = { add_gold = local_var:mnt_buy_paid }
 }
 
-# Scope: location (scope:mnt_bw_ev_loc) | converts 1 burgher bank level into +1 foreign branch & pays host Burghers estate
-mnt_bw_buyout_apply_at_loc = {
-	mnt_bw_detect_burgher_bank_tier = { OUT = mnt_buy_rm_tier DEFAULT = 1 }
-	mnt_bw_change_burgher_bank_tier_level = { TIER = mnt_buy_rm_tier DELTA = -1 }
-	mnt_bw_detect_foreign_branch_tier = { OWNER = scope:mnt_buy_bank OUT = mnt_buy_add_tier DEFAULT = local_var:mnt_buy_bank_max_tier }
-	mnt_bw_add_foreign_branch_tier_level = { OWNER = scope:mnt_buy_bank TIER = mnt_buy_add_tier DELTA = 1 }
-	owner = {
-		if = {
-			limit = { country_has_estate = estate_type:burghers_estate }
-			add_gold_to_estate = { estate_type = estate_type:burghers_estate value = local_var:mnt_buy_paid }
-			add_estate_satisfaction = { type = estate_type:burghers_estate value = estate_satisfaction_weak_bonus }
-		}
-		else = {
-			add_gold = local_var:mnt_buy_paid
-		}
-	}
-}
-
-# Scope: country (bank) | debits gold & converts burgher bank into foreign branch
-mnt_bw_buyout_commit = {
+# Scope: country (bank) | debits gold, swaps burgher bank for foreign branch & pays host estate/treasury
+mnt_bw_buyout_commit_loc = {
 	mnt_bw_get_unlocked_bank_tier = { OUT = mnt_buy_bank_max_tier }
 	mnt_bw_debit_real_gold = { WANT = scope:mnt_bw_ev_buyout_price OUT = mnt_buy_paid }
 	if = {
 		limit = { local_var:mnt_buy_paid > 0 }
-		scope:mnt_bw_ev_loc = { mnt_bw_buyout_apply_at_loc = yes }
+		scope:mnt_bw_ev_loc = {
+			mnt_bw_detect_burgher_bank_tier = { OUT = mnt_buy_rm_tier DEFAULT = 1 }
+			mnt_bw_change_burgher_bank_tier_level = { TIER = mnt_buy_rm_tier DELTA = -1 }
+			mnt_bw_detect_foreign_branch_tier = {
+				OWNER = scope:mnt_buy_bank
+				OUT = mnt_buy_add_tier
+				DEFAULT = local_var:mnt_buy_bank_max_tier
+			}
+			mnt_bw_add_foreign_branch_tier_level = { OWNER = scope:mnt_buy_bank TIER = mnt_buy_add_tier DELTA = 1 }
+			owner = { mnt_bw_buyout_pay_host = yes }
+		}
 		if = {
 			limit = { has_variable = mnt_bank_branch_levels_cached }
 			change_variable = { name = mnt_bank_branch_levels_cached add = 1 }
@@ -688,6 +682,6 @@ mnt_bank_execute_burgher_buyout = {
 				set_local_variable = { name = mnt_buy_exec_has_room value = 1 }
 			}
 		}
-		if = { limit = { local_var:mnt_buy_exec_has_room = 1 } mnt_bw_buyout_commit = yes }
+		if = { limit = { local_var:mnt_buy_exec_has_room = 1 } mnt_bw_buyout_commit_loc = yes }
 	}
 }

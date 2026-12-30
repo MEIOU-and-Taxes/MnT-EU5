@@ -1,5 +1,5 @@
 ﻿# ==============================================================================
-# MnT Bank Warfare - Shared Script Values (Capital & AI Patron Match Scoring)
+# MnT Bank Warfare - Shared Script Values (Capital, Unwind Cap & Patron Scoring)
 # ==============================================================================
 
 # Scope: country (bank) | max(gold, 0) + positive staked vault capital (negative liquid gold never erodes vault)
@@ -7,12 +7,33 @@ mnt_bw_nonneg_total_capital = {
 	value = gold
 	min = 0
 	if = {
-		limit = {
-			has_variable = mnt_bank_staked_capital
-			var:mnt_bank_staked_capital > 0
-		}
+		limit = { has_variable = mnt_bank_staked_capital var:mnt_bank_staked_capital > 0 }
 		add = var:mnt_bank_staked_capital
 	}
+}
+
+# Scope: country (bank) | expects scope:mnt_bw_sh_holder; share fraction (0..1) held by scope:mnt_bw_sh_holder
+mnt_bw_patron_share_frac = {
+	value = 0
+	if = {
+		limit = {
+			exists = scope:mnt_bw_sh_holder
+			has_variable_map = mnt_stock_shares_map
+			is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_bw_sh_holder }
+			has_variable = mnt_stock_total_shares
+			var:mnt_stock_total_shares > 0
+		}
+		value = "variable_map(mnt_stock_shares_map|scope:mnt_bw_sh_holder)"
+		divide = var:mnt_stock_total_shares
+	}
+}
+
+# Scope: country (company) | max acceptable unwind ask price = max(share_price * 0.95, 0.5) * 1.01
+mnt_bw_unwind_ask_cap = {
+	value = var:mnt_stock_share_price
+	multiply = 0.95
+	min = 0.5
+	multiply = 1.01
 }
 
 # Scope: country (bank) | expects scope:mnt_bw_cand_mloc; capital-market branch footprint score (0..45)
@@ -27,52 +48,34 @@ mnt_bw_match_branch_pts = {
 	}
 }
 
-# Scope: country (bank) | expects scope:mnt_bw_cand; shareholder alignment score (0..40)
-mnt_bw_match_share_pts = {
-	value = 0
-	if = {
-		limit = {
-			has_variable_map = mnt_stock_shares_map
-			is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_bw_cand }
-			has_variable = mnt_stock_total_shares
-			var:mnt_stock_total_shares > 0
-		}
-		value = "variable_map(mnt_stock_shares_map|scope:mnt_bw_cand)"
-		divide = var:mnt_stock_total_shares
-		multiply = 60
-		max = 40
-		min = 0
-	}
-}
-
-# Scope: country (AI candidate patron) | expects scope:mnt_bw_bank; scores candidate across 9 patronage factors (D4-P3 O(1) slot penalty)
+# Scope: country (AI candidate patron) | expects scope:actor (bank); scores candidate across 9 patronage factors
 mnt_bw_match_patron_score = {
 	save_temporary_scope_as = mnt_bw_cand
+	save_temporary_scope_as = mnt_bw_sh_holder
 	value = 15
+	if = { limit = { is_great_power = yes } value = 40 }
+	else_if = { limit = { country_rank_level >= 4 } value = 25 }
 	if = {
-		limit = { is_great_power = yes }
-		value = 40
-	}
-	else_if = {
-		limit = { country_rank_level >= 4 }
-		value = 25
-	}
-	if = {
-		limit = { scope:mnt_bw_bank = { exists = capital capital.owner ?= scope:mnt_bw_cand } }
+		limit = { scope:actor = { exists = capital capital.owner ?= scope:mnt_bw_cand } }
 		add = 35
 	}
 	if = {
 		limit = { exists = capital.market.location }
 		capital.market.location = { save_temporary_scope_as = mnt_bw_cand_mloc }
-		add = scope:mnt_bw_bank.mnt_bw_match_branch_pts
+		add = scope:actor.mnt_bw_match_branch_pts
 	}
-	add = scope:mnt_bw_bank.mnt_bw_match_share_pts
+	add = {
+		value = scope:actor.mnt_bw_patron_share_frac
+		multiply = 60
+		max = 40
+		min = 0
+	}
 	if = {
-		limit = { giving_scripted_relation = { type = relation_type:mnt_banking_charter target = scope:mnt_bw_bank } }
+		limit = { giving_scripted_relation = { type = relation_type:mnt_banking_charter target = scope:actor } }
 		add = 15
 	}
 	add = {
-		value = "scope:mnt_bw_bank.opinion(scope:mnt_bw_cand)"
+		value = "scope:actor.opinion(scope:mnt_bw_cand)"
 		divide = 5
 		max = 30
 		min = -40
@@ -87,8 +90,84 @@ mnt_bw_match_patron_score = {
 		limit = { has_variable = mnt_patron_bank_count var:mnt_patron_bank_count >= 1 }
 		subtract = 12
 	}
+	if = { limit = { religion ?= scope:actor.religion } add = 10 }
+}
+
+# Scope: war | priority score for mnt_call_patron_bank_to_war (prefers war leader + strongest opponent)
+mnt_bw_call_war_priority = {
+	value = 0
 	if = {
-		limit = { religion ?= scope:mnt_bw_bank.religion }
-		add = 10
+		limit = { OR = { attacker_leader ?= scope:actor defender_leader ?= scope:actor } }
+		add = 10000
 	}
+	if = {
+		limit = { is_an_attacker = scope:actor exists = defender_leader }
+		add = defender_leader.military_strength
+	}
+	else_if = {
+		limit = { is_a_defender = scope:actor exists = attacker_leader }
+		add = attacker_leader.military_strength
+	}
+}
+
+# Scope: country (bank) | war-score military odds modifier from local_var:mnt_bw_mil_ratio
+mnt_bw_war_score_odds = {
+	value = 0
+	if = { limit = { local_var:mnt_bw_mil_ratio >= 2.0 } value = 28 }
+	else_if = { limit = { local_var:mnt_bw_mil_ratio >= 1.4 } value = 18 }
+	else_if = { limit = { local_var:mnt_bw_mil_ratio >= 1.15 } value = 10 }
+	else_if = { limit = { local_var:mnt_bw_mil_ratio < 0.5 } value = -35 }
+	else_if = { limit = { local_var:mnt_bw_mil_ratio < 0.7 } value = -15 }
+}
+
+# Scope: country (bank) | war-score personality modifier
+mnt_bw_war_score_pers = {
+	value = 0
+	if = { limit = { mnt_pers_is_predator = yes } value = 22 }
+	else_if = { limit = { mnt_pers_is_syndicate = yes } value = 14 }
+	else_if = { limit = { mnt_pers_is_speculator = yes } value = 10 }
+	else_if = { limit = { mnt_pers_is_patron = yes } value = 4 }
+	else_if = { limit = { mnt_pers_is_vault = yes } value = -16 }
+	else_if = { limit = { mnt_pers_is_guild = yes } value = -28 }
+}
+
+# Scope: country (bank) | Tier-2 war entry probability (0..90) from local_var:mnt_bw_score_total
+mnt_bw_war_t2_prob = {
+	value = 0
+	if = { limit = { local_var:mnt_bw_score_total >= 65 } value = 90 }
+	else_if = { limit = { local_var:mnt_bw_score_total >= 50 } value = 68 }
+	else_if = { limit = { local_var:mnt_bw_score_total >= 38 } value = 38 }
+	else_if = { limit = { local_var:mnt_bw_score_total >= 28 } value = 16 }
+}
+
+# Scope: country (bank) | Tier-1 war entry probability (0..80) from local_var:mnt_bw_score_total
+mnt_bw_war_t1_prob = {
+	value = 0
+	if = { limit = { local_var:mnt_bw_score_total >= 30 } value = 80 }
+	else_if = { limit = { local_var:mnt_bw_score_total >= 15 } value = 50 }
+	else_if = { limit = { local_var:mnt_bw_score_total >= 5 } value = 20 }
+}
+
+# Scope: country (bank) | war-score share-stake component from local_var:mnt_bw_pat_sh_frac
+mnt_bw_war_score_share = {
+	value = 0
+	if = { limit = { local_var:mnt_bw_pat_sh_frac > 0.50 } value = 35 }
+	else_if = { limit = { local_var:mnt_bw_pat_sh_frac >= 0.25 } value = 18 }
+	else_if = { limit = { local_var:mnt_bw_pat_sh_frac >= 0.10 } value = 8 }
+}
+
+# Scope: country (bank) | war-score loan-exposure component from local_var:mnt_bw_loan_frac
+mnt_bw_war_score_loan = {
+	value = 0
+	if = { limit = { local_var:mnt_bw_loan_frac > 0.15 } value = 25 }
+	else_if = { limit = { local_var:mnt_bw_loan_frac >= 0.05 } value = 10 }
+}
+
+# Scope: country (bank) | war-score capital-size component from local_var:mnt_bw_tot_cap
+mnt_bw_war_score_cap = {
+	value = 0
+	if = { limit = { local_var:mnt_bw_tot_cap >= 8000 } value = 15 }
+	else_if = { limit = { local_var:mnt_bw_tot_cap >= 3500 } value = 8 }
+	else_if = { limit = { local_var:mnt_bw_tot_cap < 1000 } value = -15 }
+	else_if = { limit = { local_var:mnt_bw_tot_cap < 2000 } value = -8 }
 }

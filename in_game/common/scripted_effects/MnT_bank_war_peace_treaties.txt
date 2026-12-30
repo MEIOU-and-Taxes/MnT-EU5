@@ -2,24 +2,54 @@
 # MnT Bank Warfare - Bank Peace Treaties & War-End Compact Evaluation
 # ==============================================================================
 
-# Scope: country (loser) | scans loser's wars & adds eligible seizable enemy banks to `source`
-mnt_bw_peace_scan_loser_wars = {
-	every_current_war = {
-		limit = {
-			OR = {
-				NOT = { exists = scope:mnt_bw_sel_winner }
-				any_war_participant = { this = scope:mnt_bw_sel_winner }
-			}
+# Scope: country (candidate active T2 bank) | tests shared war with loser/winner and adds to `source`
+mnt_bw_peace_check_one_t2_cand = {
+	save_temporary_scope_as = mnt_bw_sel_cand
+	set_local_variable = { name = mnt_bw_sel_ok value = 0 }
+	scope:mnt_bw_sel_loser = {
+		random_current_war = {
+			limit = { is_in_war = scope:mnt_bw_sel_cand mnt_bw_war_matches_sel_winner = yes }
+			save_temporary_scope_as = mnt_bw_sel_war
+			set_local_variable = { name = mnt_bw_sel_ok value = 1 }
 		}
-		save_temporary_scope_as = mnt_bw_sel_war
-		every_war_participant = {
-			limit = { mnt_bw_peace_sel_bank_eligible = yes }
-			add_to_list = source
+	}
+	if = {
+		limit = { local_var:mnt_bw_sel_ok = 1 mnt_bw_peace_sel_bank_eligible = yes }
+		add_to_list = source
+	}
+}
+
+# Scope: any | legacy fallback when mnt_bw_t2_list_ready is not yet populated
+mnt_bw_peace_populate_legacy = {
+	scope:mnt_bw_sel_loser = {
+		every_current_war = {
+			limit = { mnt_bw_war_matches_sel_winner = yes }
+			save_temporary_scope_as = mnt_bw_sel_war
+			every_war_participant = {
+				limit = { mnt_bw_peace_sel_bank_eligible = yes }
+				add_to_list = source
+			}
 		}
 	}
 }
 
-# Scope: peace_treaty select_trigger | populates `source` list with seizable enemy co-belligerent banks
+# Scope: any | scans mnt_bw_active_t2_banks for peace-treaty target candidates
+mnt_bw_peace_populate_active = {
+	if = {
+		limit = { has_global_variable_list = mnt_bw_active_t2_banks }
+		every_in_global_list = {
+			variable = mnt_bw_active_t2_banks
+			limit = {
+				mnt_bank_is_seizable_belligerent = yes
+				NOT = { is_at_war_with = scope:mnt_bw_sel_loser }
+				mnt_bw_cand_at_war_with_sel_winner = yes
+			}
+			mnt_bw_peace_check_one_t2_cand = yes
+		}
+	}
+}
+
+# Scope: peace_treaty select_trigger | P2: populates `source` with seizable enemy Tier-2 banks via active index
 mnt_bw_peace_populate_target_banks = {
 	# Always prefer explicit loser/winner scopes first (loser-initiated peace has scope:recipient == winner).
 	if = {
@@ -40,7 +70,8 @@ mnt_bw_peace_populate_target_banks = {
 	}
 	if = {
 		limit = { exists = scope:mnt_bw_sel_loser }
-		scope:mnt_bw_sel_loser = { mnt_bw_peace_scan_loser_wars = yes }
+		if = { limit = { has_global_variable = mnt_bw_t2_list_ready } mnt_bw_peace_populate_active = yes }
+		else = { mnt_bw_peace_populate_legacy = yes }
 	}
 }
 
@@ -48,7 +79,10 @@ mnt_bw_peace_populate_target_banks = {
 mnt_bw_peace_exec_dispatch = {
 	set_local_variable = { name = mnt_suppress_debug_log value = 1 }
 	if = {
-		limit = { exists = scope:target scope:target = { country_exists = this } }
+		limit = {
+			exists = scope:target
+			scope:target = { country_exists = this }
+		}
 		scope:winner = { save_temporary_scope_as = mnt_bw_winner }
 		scope:loser = { save_temporary_scope_as = mnt_bw_loser }
 		scope:war = { save_temporary_scope_as = mnt_bw_war }
@@ -80,35 +114,6 @@ mnt_bank_war_exec_vault_indemnity = {
 	}
 }
 
-# Scope: country (target bank) | Priority 1 - transfers up to 50% (min 1, capped at bt_max) of occupied branches
-mnt_bw_bt_priority1_occupied = {
-	if = {
-		limit = { has_variable_list = mnt_bank_war_occupied_branches }
-		set_local_variable = { name = mnt_bw_occ_tot value = 0 }
-		every_in_list = {
-			variable = mnt_bank_war_occupied_branches
-			change_local_variable = { name = mnt_bw_occ_tot add = 1 }
-		}
-		set_local_variable = {
-			name = mnt_bw_occ_quota
-			value = {
-				value = local_var:mnt_bw_occ_tot
-				multiply = 0.5
-				floor = yes
-				min = 1
-				max = local_var:mnt_bw_bt_max
-			}
-		}
-		every_in_list = {
-			variable = mnt_bank_war_occupied_branches
-			if = {
-				limit = { local_var:mnt_bw_bt_removed < local_var:mnt_bw_occ_quota }
-				mnt_bw_take_one_branch = { REM = mnt_bw_bt_removed MOV = mnt_bw_bt_moved }
-			}
-		}
-	}
-}
-
 # Scope: country (target bank) | Peace Treaty 2: Branch Transfer / Seizure per Seizure Compact
 mnt_bank_war_exec_branch_transfer = {
 	mnt_bank_war_find_allied_bank = yes
@@ -135,11 +140,37 @@ mnt_bank_war_exec_branch_transfer = {
 	}
 	set_local_variable = { name = mnt_bw_bt_removed value = 0 }
 	set_local_variable = { name = mnt_bw_bt_moved value = 0 }
-	mnt_bw_bt_priority1_occupied = yes
+	if = {
+		limit = { has_variable_list = mnt_bank_war_occupied_branches }
+		set_local_variable = { name = mnt_bw_occ_tot value = 0 }
+		every_in_list = {
+			variable = mnt_bank_war_occupied_branches
+			change_local_variable = { name = mnt_bw_occ_tot add = 1 }
+		}
+		set_local_variable = {
+			name = mnt_bw_occ_quota
+			value = {
+				value = local_var:mnt_bw_occ_tot
+				multiply = 0.5
+				floor = yes
+				min = 1
+				max = local_var:mnt_bw_bt_max
+			}
+		}
+		every_in_list = {
+			variable = mnt_bank_war_occupied_branches
+			if = {
+				limit = { local_var:mnt_bw_bt_removed < local_var:mnt_bw_occ_quota }
+				mnt_bw_take_one_branch = { REM = mnt_bw_bt_removed MOV = mnt_bw_bt_moved }
+			}
+		}
+	}
 	every_owned_foreign_building_location = {
 		limit = {
 			exists = owner
-			owner = { OR = { this = scope:mnt_bw_winner overlord ?= scope:mnt_bw_winner } }
+			owner = {
+				OR = { this = scope:mnt_bw_winner overlord ?= scope:mnt_bw_winner }
+			}
 		}
 		if = {
 			limit = { local_var:mnt_bw_bt_removed < local_var:mnt_bw_bt_max }
@@ -174,8 +205,40 @@ mnt_bank_war_exec_branch_transfer = {
 	}
 }
 
-# Scope: country (winner) | revokes charters in winner & subjects and adds block_foreign_building
-mnt_bw_ce_revoke_winner_charters = {
+# Scope: country (loser) | queues 1-day delayed charter grant to scope:mnt_bw_ally_bank if eligible
+mnt_bw_ce_queue_loser_charter = {
+	save_temporary_scope_as = mnt_bw_ch_host
+	if = {
+		limit = {
+			country_exists = this
+			NOT = { this = scope:mnt_bw_loser_bank }
+			mnt_bw_host_can_grant_ally_charter = yes
+		}
+		scope:mnt_bw_ally_bank = { save_scope_as = mnt_bw_delayed_charter_bank }
+		trigger_event_silently = { on_action = mnt_bank_war_grant_delayed_charter days = 1 }
+	}
+}
+
+# Scope: country (target bank) | grants allied bank charter in winner (immediate) & loser (1-day delayed)
+mnt_bw_ce_grant_ally_charters = {
+	scope:mnt_bw_winner = { save_temporary_scope_as = mnt_bw_ch_host }
+	if = {
+		limit = {
+			scope:mnt_bw_winner = {
+				NOT = { is_at_war_with = scope:mnt_bw_ally_bank }
+				mnt_bw_host_can_grant_ally_charter = yes
+			}
+		}
+		mnt_bw_grant_charter_silent = { HOST = scope:mnt_bw_winner BANK = scope:mnt_bw_ally_bank }
+	}
+	if = {
+		limit = { exists = scope:mnt_bw_loser }
+		scope:mnt_bw_loser = { mnt_bw_ce_queue_loser_charter = yes }
+	}
+}
+
+# Scope: country (winner) | revokes charter on winner & subjects and creates block_foreign_building vs scope:mnt_bw_loser_bank
+mnt_bw_ce_winner_revoke_and_block = {
 	if = {
 		limit = { giving_scripted_relation = { type = relation_type:mnt_banking_charter target = scope:mnt_bw_loser_bank } }
 		remove_relation = { first = scope:mnt_bw_winner second = scope:mnt_bw_loser_bank type = relation_type:mnt_banking_charter }
@@ -198,50 +261,19 @@ mnt_bw_ce_revoke_winner_charters = {
 	}
 }
 
-# Scope: country (target bank) | schedules 1-day delayed charter for scope:mnt_bw_ally_bank in scope:mnt_bw_loser
-mnt_bw_ce_grant_loser_delayed_charter = {
-	scope:mnt_bw_loser = { save_temporary_scope_as = mnt_bw_ch_host }
-	if = {
-		limit = {
-			scope:mnt_bw_loser = {
-				country_exists = this
-				NOT = { this = scope:mnt_bw_loser_bank }
-				mnt_bw_host_can_grant_ally_charter = yes
-			}
-		}
-		scope:mnt_bw_ally_bank = { save_scope_as = mnt_bw_delayed_charter_bank }
-		scope:mnt_bw_loser = { trigger_event_silently = { on_action = mnt_bank_war_grant_delayed_charter days = 1 } }
-	}
-}
-
-# Scope: country (target bank) | grants allied bank charter access in winner (immediate) and loser (1-day delayed)
-mnt_bw_ce_grant_ally_charters = {
-	scope:mnt_bw_winner = { save_temporary_scope_as = mnt_bw_ch_host }
-	if = {
-		limit = {
-			scope:mnt_bw_winner = { NOT = { is_at_war_with = scope:mnt_bw_ally_bank } mnt_bw_host_can_grant_ally_charter = yes }
-		}
-		scope:mnt_bw_ally_bank = { set_variable = { name = mnt_bc_skip_offer_cb value = 1 } }
-		create_relation = { first = scope:mnt_bw_winner second = scope:mnt_bw_ally_bank type = relation_type:mnt_banking_charter }
-		scope:mnt_bw_ally_bank = { remove_variable = mnt_bc_skip_offer_cb }
-	}
-	if = {
-		limit = { exists = scope:mnt_bw_loser }
-		mnt_bw_ce_grant_loser_delayed_charter = yes
-	}
-}
-
 # Scope: country (target bank) | Peace Treaty 3: Charter Revocation & 15-Year Market Exclusion
 mnt_bank_war_exec_charter_exclusion = {
 	mnt_bank_war_find_allied_bank = yes
 	set_local_variable = { name = mnt_bw_ce_revoked value = 0 }
-	scope:mnt_bw_winner = { mnt_bw_ce_revoke_winner_charters = yes }
+	scope:mnt_bw_winner = { mnt_bw_ce_winner_revoke_and_block = yes }
 	set_local_variable = {
 		name = mnt_bw_ce_until
 		value = { value = current_year add = 15 }
 	}
 	if = {
-		limit = { scope:mnt_bw_winner = { NOT = { country_type = building } } }
+		limit = {
+			scope:mnt_bw_winner = { NOT = { country_type = building } }
+		}
 		add_to_variable_map = { name = mnt_bank_excluded_until_map key = scope:mnt_bw_winner value = local_var:mnt_bw_ce_until }
 		add_to_variable_list = { name = mnt_bank_excluded_hosts target = scope:mnt_bw_winner }
 		set_local_variable = { name = mnt_bw_ex_cnt value = 0 }
@@ -265,27 +297,6 @@ mnt_bank_war_exec_charter_exclusion = {
 		limit = { mnt_bank_war_debug_enabled = yes }
 		scope:mnt_bw_winner = {
 			debug_log = "MNT-BankWar [GetCurrentYear] PEACE-CHARTER-EXCLUSION target=[PREV.GetCountry.GetTag] winner=[THIS.GetCountry.GetTag] revoked=[SCOPE.GetLocalVariable('mnt_bw_ce_revoked').GetValue|0] until=[SCOPE.GetLocalVariable('mnt_bw_ce_until').GetValue|0]"
-		}
-	}
-}
-
-# Scope: country (liquidated bank) | transfers external stock portfolio to allied bank (or winner) before liquidation
-mnt_bw_hl_transfer_portfolio = {
-	if = {
-		limit = { has_variable_list = mnt_stock_portfolio }
-		save_temporary_scope_as = mnt_stock_port_from
-		if = {
-			limit = { exists = scope:mnt_bw_ally_bank }
-			scope:mnt_bw_ally_bank = { save_temporary_scope_as = mnt_stock_port_to }
-		}
-		else_if = {
-			limit = { exists = scope:mnt_bw_winner }
-			scope:mnt_bw_winner = { save_temporary_scope_as = mnt_stock_port_to }
-		}
-		if = {
-			limit = { exists = scope:mnt_stock_port_to scope:mnt_stock_port_to = { country_exists = this } }
-			mnt_stock_transfer_country_portfolio = yes
-			scope:mnt_stock_port_to = { mnt_stock_refresh_investor_summary = yes }
 		}
 	}
 }
@@ -392,15 +403,16 @@ mnt_bw_hl_cancel_loan_clean = {
 			mnt_bank_refresh_creditor_debt_cache = yes
 		}
 	}
-	else = {
-		cancel_loan = this
-	}
+	else = { cancel_loan = this }
 }
 
-# Scope: loan | transfers loan to scope:mnt_bw_ally_bank or cancels self-loan
-mnt_bw_hl_xfer_one_loan_to_ally = {
+# Scope: loan | transfers one loan to scope:mnt_bw_ally_bank (or cancels if ally is the borrower)
+mnt_bw_hl_transfer_one_loan = {
 	if = {
-		limit = { exists = borrower borrower = { this = scope:mnt_bw_ally_bank } }
+		limit = {
+			exists = borrower
+			borrower = { this = scope:mnt_bw_ally_bank }
+		}
 		mnt_bw_hl_cancel_loan_clean = yes
 	}
 	else = {
@@ -488,7 +500,10 @@ mnt_bw_hl_transfer_bprof_to_ally = {
 
 # Scope: country (liquidated bank) | transfers loans, <= 15 branches & cached profit to scope:mnt_bw_ally_bank
 mnt_bw_hl_transfer_assets_to_ally = {
-	every_in_local_list = { variable = mnt_hl_loans_snap mnt_bw_hl_xfer_one_loan_to_ally = yes }
+	every_in_local_list = {
+		variable = mnt_hl_loans_snap
+		mnt_bw_hl_transfer_one_loan = yes
+	}
 	set_local_variable = { name = mnt_bw_has_recv value = 1 }
 	scope:mnt_bw_ally_bank = { save_temporary_scope_as = mnt_bw_recv_bank }
 	every_owned_foreign_building_location = {
@@ -508,10 +523,14 @@ mnt_bw_hl_transfer_assets_to_ally = {
 	}
 	else_if = {
 		limit = { local_var:mnt_bw_hl_branches > 0 }
-		scope:mnt_bw_ally_bank = { mnt_bw_add_init_var = { VAR = mnt_bank_branch_levels_cached DELTA = mnt_bw_hl_branches } }
+		scope:mnt_bw_ally_bank = {
+			mnt_bw_add_init_var = { VAR = mnt_bank_branch_levels_cached DELTA = mnt_bw_hl_branches }
+		}
 	}
 	if = {
-		limit = { OR = { local_var:mnt_bw_hl_branches > 0 local_var:mnt_bw_hl_loans > 0 } }
+		limit = {
+			OR = { local_var:mnt_bw_hl_branches > 0 local_var:mnt_bw_hl_loans > 0 }
+		}
 		scope:mnt_bw_ally_bank = {
 			set_variable = { name = mnt_bank_bprof_dirty value = 1 }
 			mnt_stock_refresh_financial_sheets = yes
@@ -524,7 +543,26 @@ mnt_bank_war_exec_hostile_liquidation = {
 	mnt_bank_war_find_allied_bank = yes
 	set_local_variable = { name = mnt_bw_hl_loans value = 0 }
 	set_local_variable = { name = mnt_bw_hl_branches value = 0 }
-	mnt_bw_hl_transfer_portfolio = yes
+	if = {
+		limit = { has_variable_list = mnt_stock_portfolio }
+		save_temporary_scope_as = mnt_stock_port_from
+		if = {
+			limit = { exists = scope:mnt_bw_ally_bank }
+			scope:mnt_bw_ally_bank = { save_temporary_scope_as = mnt_stock_port_to }
+		}
+		else_if = {
+			limit = { exists = scope:mnt_bw_winner }
+			scope:mnt_bw_winner = { save_temporary_scope_as = mnt_stock_port_to }
+		}
+		if = {
+			limit = {
+				exists = scope:mnt_stock_port_to
+				scope:mnt_stock_port_to = { country_exists = this }
+			}
+			mnt_stock_transfer_country_portfolio = yes
+			scope:mnt_stock_port_to = { mnt_stock_refresh_investor_summary = yes }
+		}
+	}
 	set_local_variable = { name = mnt_bw_want_gold value = mnt_bw_nonneg_total_capital }
 	mnt_bw_debit_real_gold = { WANT = local_var:mnt_bw_want_gold OUT = mnt_bw_actual_gold }
 	mnt_bw_hl_snapshot_and_zero_vars = yes
@@ -544,7 +582,10 @@ mnt_bank_war_exec_hostile_liquidation = {
 		mnt_bw_hl_transfer_assets_to_ally = yes
 	}
 	else = {
-		every_in_local_list = { variable = mnt_hl_loans_snap mnt_bw_hl_cancel_loan_clean = yes }
+		every_in_local_list = {
+			variable = mnt_hl_loans_snap
+			mnt_bw_hl_cancel_loan_clean = yes
+		}
 	}
 	clear_local_variable_list = mnt_hl_loans_snap
 	if = {
@@ -555,26 +596,28 @@ mnt_bank_war_exec_hostile_liquidation = {
 	}
 }
 
-# Scope: country (betrayed Tier-2 bank) | executes Compact Betrayal (private flip or state opinion hit)
+# Scope: country (winning patron's Tier-2 bank) | executes Seizure Compact betrayal penalty & human notification
 mnt_bw_ending_war_handle_betrayal = {
 	set_variable = { name = mnt_bank_compact_checked value = 1 days = 10 }
 	set_local_variable = { name = mnt_bw_flipped_priv value = 0 }
-	save_temporary_scope_as = mnt_bw_bank
 	if = {
 		limit = {
 			mnt_bank_is_private_bank = yes
-			scope:winner = { giving_scripted_relation = { type = relation_type:mnt_bank_patronage target = scope:mnt_bw_bank } }
+			scope:winner = {
+				giving_scripted_relation = { type = relation_type:mnt_bank_patronage target = scope:mnt_bw_chk_bank }
+			}
 		}
-		scope:winner = { save_temporary_scope_as = mnt_bw_patron }
-		remove_relation = { first = scope:winner second = scope:mnt_bw_chk_bank type = relation_type:mnt_bank_patronage }
-		set_local_variable = { name = mnt_bw_reason_code value = 7 }
-		mnt_bank_on_patronage_ended = yes
+		mnt_bw_patron_sever_with_bank = { PATRON = scope:winner BANK = scope:mnt_bw_chk_bank REASON = 7 }
 		set_variable = { name = mnt_bank_betrayal_flip_pending value = 1 days = 730 }
 		set_local_variable = { name = mnt_bw_flipped_priv value = 1 }
 		if = {
 			limit = { scope:winner = { is_human = yes } }
 			save_scope_as = mnt_bw_ev_bank
-			scope:winner = { save_scope_as = mnt_bw_ev_patron trigger_event_non_silently = { id = mnt_bank_war.5 } }
+			save_scope_value_as = { name = mnt_bw_ev_break_reason value = 4 }
+			scope:winner = {
+				save_scope_as = mnt_bw_ev_patron
+				trigger_event_non_silently = { id = mnt_bank_war.18 }
+			}
 		}
 	}
 	else = {
@@ -596,7 +639,11 @@ mnt_bw_ending_war_check_winner_bank = {
 		limit = {
 			OR = {
 				AND = { has_variable = mnt_bank_war_saw_enemy_bank var:mnt_bank_war_saw_enemy_bank = 1 }
-				scope:loser = { has_reform = government_reform:banking_country has_variable = mnt_bank_war_tier var:mnt_bank_war_tier = 2 }
+				scope:loser = {
+					has_reform = government_reform:banking_country
+					has_variable = mnt_bank_war_tier
+					var:mnt_bank_war_tier = 2
+				}
 			}
 		}
 		set_local_variable = { name = mnt_bw_had_enemy_bank value = 1 }
@@ -616,7 +663,10 @@ mnt_bw_ending_war_check_winner_bank = {
 		limit = {
 			local_var:mnt_bw_had_enemy_bank = 1
 			scope:winner = { mnt_bw_winner_has_warscore_15 = yes }
-			OR = { NOT = { has_variable = mnt_bank_compact_honored } var:mnt_bank_compact_honored = 0 }
+			OR = {
+				NOT = { has_variable = mnt_bank_compact_honored }
+				var:mnt_bank_compact_honored = 0
+			}
 		}
 		mnt_bw_ending_war_handle_betrayal = yes
 	}
@@ -625,46 +675,73 @@ mnt_bw_ending_war_check_winner_bank = {
 		set_variable = { name = mnt_bank_compact_checked value = 1 days = 10 }
 		if = {
 			limit = { mnt_bank_war_debug_enabled = yes }
-			scope:winner = { debug_log = "MNT-BankWar [GetCurrentYear] COMPACT-HONORED bank=[PREV.GetCountry.GetTag] patron=[THIS.GetCountry.GetTag]" }
+			scope:winner = {
+				debug_log = "MNT-BankWar [GetCurrentYear] COMPACT-HONORED bank=[PREV.GetCountry.GetTag] patron=[THIS.GetCountry.GetTag]"
+			}
 		}
 	}
 }
 
-# Scope: country (root loser on war end) | stamps mnt_bank_last_war_loss_year on defeated Tier-2 banks
-mnt_bw_ending_war_loser_pass = {
+# Scope: any | fast-path scan of mnt_bw_active_t2_banks for ending war
+mnt_bw_for_each_t2_ending_fast = {
+	if = {
+		limit = { has_global_variable_list = mnt_bw_active_t2_banks }
+		every_in_global_list = {
+			variable = mnt_bw_active_t2_banks
+			limit = { mnt_bw_bank_matches_ending_war = { PATRON = $PATRON$ OPP = $OPP$ } }
+			$EFFECT$ = yes
+		}
+	}
+}
+
+# Scope: any | iterates active Tier-2 banks (or mnt_all_banks on legacy saves) running $EFFECT$ with $PATRON$/$OPP$
+mnt_bw_for_each_t2_bank_ending = {
+	if = {
+		limit = { has_global_variable = mnt_bw_t2_list_ready }
+		mnt_bw_for_each_t2_ending_fast = { PATRON = $PATRON$ OPP = $OPP$ EFFECT = $EFFECT$ }
+	}
+	else = {
+		mnt_ensure_all_banks_list = yes
+		every_in_global_list = {
+			variable = mnt_all_banks
+			limit = { mnt_bw_bank_matches_ending_war = { PATRON = $PATRON$ OPP = $OPP$ } }
+			$EFFECT$ = yes
+		}
+	}
+}
+
+# Scope: country (loser's Tier-2 bank) | stamps last_war_loss_year & debug logs
+mnt_bw_stamp_loser_bank_loss = {
+	set_variable = { name = mnt_bank_last_war_loss_year value = current_year }
+	if = {
+		limit = { mnt_bank_war_debug_enabled = yes }
+		scope:loser = {
+			debug_log = "MNT-BankWar [GetCurrentYear] WAR-LOSS-STAMPED bank=[PREV.GetCountry.GetTag] patron=[THIS.GetCountry.GetTag]"
+		}
+	}
+}
+
+# Scope: country (winner's Tier-2 bank) | checks compact if not yet checked
+mnt_bw_check_winner_bank_if_unchecked = {
+	if = {
+		limit = { NOT = { has_variable = mnt_bank_compact_checked } }
+		mnt_bw_ending_war_check_winner_bank = yes
+	}
+}
+
+# Scope: country (loser on on_losing_war) | stamps war-loss year on self (if T2 bank) & patronized T2 banks
+mnt_bw_ending_war_loser_side = {
 	if = {
 		limit = { has_reform = government_reform:banking_country has_variable = mnt_bank_war_tier var:mnt_bank_war_tier = 2 }
 		set_variable = { name = mnt_bank_last_war_loss_year value = current_year }
 	}
 	if = {
 		limit = { scope:winner = { is_war_leader_of = scope:war } }
-		mnt_ensure_all_banks_list = yes
-		every_in_global_list = {
-			variable = mnt_all_banks
-			limit = { mnt_bw_bank_matches_ending_war = { PATRON = scope:loser OPP = scope:winner } }
-			set_variable = { name = mnt_bank_last_war_loss_year value = current_year }
-			if = {
-				limit = { mnt_bank_war_debug_enabled = yes }
-				scope:loser = { debug_log = "MNT-BankWar [GetCurrentYear] WAR-LOSS-STAMPED bank=[PREV.GetCountry.GetTag] patron=[THIS.GetCountry.GetTag]" }
-			}
-		}
+		mnt_bw_for_each_t2_bank_ending = { PATRON = scope:loser OPP = scope:winner EFFECT = mnt_bw_stamp_loser_bank_loss }
 	}
 }
 
-# Scope: country (root winner on war end) | checks all winner Tier-2 banks for Compact Honored/Betrayed
-mnt_bw_ending_war_winner_pass = {
-	mnt_ensure_all_banks_list = yes
-	every_in_global_list = {
-		variable = mnt_all_banks
-		limit = {
-			NOT = { has_variable = mnt_bank_compact_checked }
-			mnt_bw_bank_matches_ending_war = { PATRON = scope:winner OPP = scope:loser }
-		}
-		mnt_bw_ending_war_check_winner_bank = yes
-	}
-}
-
-# Scope: country (root on on_winning_war / on_losing_war) | evaluates Compact betrayal & stamps war-loss year
+# Scope: country (root on on_winning_war / on_losing_war) | P2: evaluates Compact betrayal & stamps war-loss year via T2 index
 mnt_bank_war_on_ending_war = {
 	if = {
 		limit = { exists = scope:war exists = scope:winner exists = scope:loser }
@@ -674,9 +751,13 @@ mnt_bank_war_on_ending_war = {
 				scope:winner = { is_war_leader_of = scope:war }
 				scope:loser = { is_war_leader_of = scope:war }
 			}
-			mnt_bw_ending_war_winner_pass = yes
+			mnt_bw_for_each_t2_bank_ending = {
+				PATRON = scope:winner
+				OPP = scope:loser
+				EFFECT = mnt_bw_check_winner_bank_if_unchecked
+			}
 		}
-		if = { limit = { scope:loser = root } mnt_bw_ending_war_loser_pass = yes }
+		if = { limit = { scope:loser = root } mnt_bw_ending_war_loser_side = yes }
 	}
 	else_if = {
 		limit = { mnt_bank_war_debug_enabled = yes }
@@ -684,16 +765,36 @@ mnt_bank_war_on_ending_war = {
 	}
 }
 
-# Scope: any (hooked on on_ending_war) | D4-PERF-4: defers cleanup by 1 day onto each bank bound to scope:war
+# Scope: country (bank) | queues 1-day deferred war cleanup on this bank
+mnt_bw_queue_deferred_clean = {
+	set_variable = { name = mnt_bw_defer_clean value = 1 days = 2 }
+	trigger_event_silently = { on_action = mnt_bank_war_deferred_ending_cleanup days = 1 }
+}
+
+# Scope: any | fast-path scan of mnt_bw_active_war_banks for deferred ending-war cleanup
+mnt_bw_ending_cleanup_scan_active = {
+	if = {
+		limit = { has_global_variable_list = mnt_bw_active_war_banks }
+		every_in_global_list = {
+			variable = mnt_bw_active_war_banks
+			limit = { mnt_bw_bank_needs_deferred_clean = yes }
+			mnt_bw_queue_deferred_clean = yes
+		}
+	}
+}
+
+# Scope: any (hooked on on_ending_war) | P2: defers cleanup by 1 day using mnt_bw_active_war_banks index
 mnt_bank_war_on_ending_war_cleanup = {
 	if = {
 		limit = { exists = scope:war }
-		mnt_ensure_all_banks_list = yes
-		every_in_global_list = {
-			variable = mnt_all_banks
-			limit = { mnt_bw_bank_needs_deferred_clean = yes }
-			set_variable = { name = mnt_bw_defer_clean value = 1 days = 2 }
-			trigger_event_silently = { on_action = mnt_bank_war_deferred_ending_cleanup days = 1 }
+		if = { limit = { has_global_variable = mnt_bw_t2_list_ready } mnt_bw_ending_cleanup_scan_active = yes }
+		else = {
+			mnt_ensure_all_banks_list = yes
+			every_in_global_list = {
+				variable = mnt_all_banks
+				limit = { mnt_bw_bank_needs_deferred_clean = yes }
+				mnt_bw_queue_deferred_clean = yes
+			}
 		}
 	}
 }

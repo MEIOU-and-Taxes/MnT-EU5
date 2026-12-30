@@ -31,52 +31,44 @@ mnt_bank_refresh_patron_slot_count = {
 	}
 }
 
-# Scope: any | logs patron auto-charter outcome if debug enabled
-mnt_bw_log_patron_charter_result = {
+# Scope: any | shared primitive: severs mnt_bank_patronage between $PATRON$ and $BANK$ with reason code $REASON$
+mnt_bw_patron_sever_with_bank = {
+	$PATRON$ = { save_temporary_scope_as = mnt_bw_patron }
+	$BANK$ = { save_temporary_scope_as = mnt_bw_bank }
+	remove_relation = { first = scope:mnt_bw_patron second = scope:mnt_bw_bank type = relation_type:mnt_bank_patronage }
+	set_local_variable = { name = mnt_bw_reason_code value = $REASON$ }
+	mnt_bank_on_patronage_ended = yes
+}
+
+# Scope: any | debug-logs result of auto-charter grant from scope:mnt_bw_patron to scope:mnt_bw_bank
+mnt_bw_ensure_charter_log = {
 	if = {
-		limit = { NOT = { mnt_bank_war_debug_enabled = yes } }
-	}
-	else_if = {
 		limit = {
 			scope:mnt_bw_patron = {
 				giving_scripted_relation = { type = relation_type:mnt_banking_charter target = scope:mnt_bw_bank }
 			}
 		}
 		scope:mnt_bw_patron = {
-			scope:mnt_bw_bank = { debug_log = "MNT-BankWar [GetCurrentYear] PATRON-AUTO-CHARTER patron=[PREV.GetCountry.GetTag] bank=[THIS.GetCountry.GetTag]" }
+			scope:mnt_bw_bank = {
+				debug_log = "MNT-BankWar [GetCurrentYear] PATRON-AUTO-CHARTER patron=[PREV.GetCountry.GetTag] bank=[THIS.GetCountry.GetTag]"
+			}
 		}
 	}
 	else = {
 		scope:mnt_bw_patron = {
-			scope:mnt_bw_bank = { debug_log = "MNT-BankWar [GetCurrentYear] PATRON-AUTO-CHARTER-FAILED patron=[PREV.GetCountry.GetTag] bank=[THIS.GetCountry.GetTag] note=create_relation_rejected" }
+			scope:mnt_bw_bank = {
+				debug_log = "MNT-BankWar [GetCurrentYear] PATRON-AUTO-CHARTER-FAILED patron=[PREV.GetCountry.GetTag] bank=[THIS.GetCountry.GetTag] note=create_relation_rejected"
+			}
 		}
 	}
 }
 
-# Scope: any | creates mnt_banking_charter from scope:mnt_bw_patron to scope:mnt_bw_bank if eligible & logs result
-mnt_bw_try_create_patron_charter = {
-	scope:mnt_bw_patron = { save_temporary_scope_as = mnt_bw_host }
-	if = {
-		limit = {
-			scope:mnt_bw_patron = { giving_scripted_relation = { type = relation_type:mnt_banking_charter target = scope:mnt_bw_bank } }
-		}
+# Scope: any | attempts charter grant from scope:mnt_bw_patron to scope:mnt_bw_bank & logs result
+mnt_bw_ensure_charter_do_grant = {
+	scope:mnt_bw_patron = {
+		create_relation = { first = scope:mnt_bw_patron second = scope:mnt_bw_bank type = relation_type:mnt_banking_charter }
 	}
-	else_if = {
-		limit = {
-			scope:mnt_bw_bank = { NOT = { mnt_bank_is_excluded_from_country = yes } is_during_bankruptcy = no }
-			scope:mnt_bw_patron = { mnt_bw_patron_can_grant_charter = yes }
-		}
-		scope:mnt_bw_patron = {
-			create_relation = { first = scope:mnt_bw_patron second = scope:mnt_bw_bank type = relation_type:mnt_banking_charter }
-		}
-		mnt_bw_log_patron_charter_result = yes
-	}
-	else_if = {
-		limit = { mnt_bank_war_debug_enabled = yes }
-		scope:mnt_bw_patron = {
-			scope:mnt_bw_bank = { debug_log = "MNT-BankWar [GetCurrentYear] PATRON-AUTO-CHARTER-SKIP patron=[PREV.GetCountry.GetTag] bank=[THIS.GetCountry.GetTag] reason=blocked_embargo_or_bankrupt" }
-		}
-	}
+	if = { limit = { mnt_bank_war_debug_enabled = yes } mnt_bw_ensure_charter_log = yes }
 }
 
 # Scope: any | ensures scope:mnt_bw_patron grants mnt_banking_charter to scope:mnt_bw_bank
@@ -85,37 +77,62 @@ mnt_bank_ensure_charter_with_patron = {
 		limit = {
 			exists = scope:mnt_bw_patron
 			exists = scope:mnt_bw_bank
-			scope:mnt_bw_patron = { country_exists = this }
+			scope:mnt_bw_patron = { mnt_bw_patron_lacks_charter = yes }
 			scope:mnt_bw_bank = { country_exists = this }
 		}
-		mnt_bw_try_create_patron_charter = yes
+		scope:mnt_bw_patron = { save_temporary_scope_as = mnt_bw_host }
+		if = {
+			limit = {
+				scope:mnt_bw_bank = { mnt_bw_bank_can_receive_charter = yes }
+				scope:mnt_bw_patron = { mnt_bw_patron_can_grant_charter = yes }
+			}
+			mnt_bw_ensure_charter_do_grant = yes
+		}
+		else_if = {
+			limit = { mnt_bank_war_debug_enabled = yes }
+			scope:mnt_bw_patron = {
+				scope:mnt_bw_bank = {
+					debug_log = "MNT-BankWar [GetCurrentYear] PATRON-AUTO-CHARTER-SKIP patron=[PREV.GetCountry.GetTag] bank=[THIS.GetCountry.GetTag] reason=blocked_embargo_or_bankrupt"
+				}
+			}
+		}
+	}
+}
+
+# Scope: country (bank) | writes scope:mnt_bw_bl_target into 10-year Patron blacklist & logs
+mnt_bw_add_bl_10y_apply = {
+	set_local_variable = {
+		name = mnt_bw_bl_until
+		value = { value = current_year add = 10 }
+	}
+	if = {
+		limit = {
+			NOT = { is_target_in_variable_list = { name = mnt_bank_patron_blacklist target = scope:mnt_bw_bl_target } }
+		}
+		add_to_variable_list = { name = mnt_bank_patron_blacklist target = scope:mnt_bw_bl_target }
+	}
+	add_to_variable_map = { name = mnt_bank_patron_bl_until_map key = scope:mnt_bw_bl_target value = local_var:mnt_bw_bl_until }
+	if = {
+		limit = { mnt_bank_war_debug_enabled = yes }
+		scope:mnt_bw_bl_target = {
+			debug_log = "MNT-BankWar [GetCurrentYear] PATRON-BLACKLIST-ADD bank=[PREV.GetCountry.GetTag] target=[THIS.GetCountry.GetTag] until_year=[SCOPE.GetLocalVariable('mnt_bw_bl_until').GetValue|0]"
+		}
 	}
 }
 
 # Scope: country (bank) | adds scope:mnt_bw_bl_target to this bank's 10-year Patron blacklist
 mnt_bank_add_patron_blacklist_10y = {
 	if = {
-		limit = { exists = scope:mnt_bw_bl_target scope:mnt_bw_bl_target = { country_exists = this } }
-		set_local_variable = {
-			name = mnt_bw_bl_until
-			value = { value = current_year add = 10 }
+		limit = {
+			exists = scope:mnt_bw_bl_target
+			scope:mnt_bw_bl_target = { country_exists = this }
 		}
-		if = {
-			limit = { is_target_in_variable_list = { name = mnt_bank_patron_blacklist target = scope:mnt_bw_bl_target } }
-		}
-		else = {
-			add_to_variable_list = { name = mnt_bank_patron_blacklist target = scope:mnt_bw_bl_target }
-		}
-		add_to_variable_map = { name = mnt_bank_patron_bl_until_map key = scope:mnt_bw_bl_target value = local_var:mnt_bw_bl_until }
-		if = {
-			limit = { mnt_bank_war_debug_enabled = yes }
-			scope:mnt_bw_bl_target = { debug_log = "MNT-BankWar [GetCurrentYear] PATRON-BLACKLIST-ADD bank=[PREV.GetCountry.GetTag] target=[THIS.GetCountry.GetTag] until_year=[SCOPE.GetLocalVariable('mnt_bw_bl_until').GetValue|0]" }
-		}
+		mnt_bw_add_bl_10y_apply = yes
 	}
 }
 
-# Scope: country (bank) | updates bank state, sentiment, telemetry & multi-patron check on patronage formation
-mnt_bw_patronage_formed_bank_side = {
+# Scope: country (bank) | records patronage vars, sentiment bump & debug invariant check on formation
+mnt_bw_on_patronage_formed_bank = {
 	add_opinion = { target = scope:mnt_bw_patron modifier = opinion_mnt_bank_patronage_formed }
 	set_variable = { name = mnt_bank_patron value = scope:mnt_bw_patron }
 	set_variable = { name = mnt_bank_patron_since_year value = current_year }
@@ -128,16 +145,20 @@ mnt_bw_patronage_formed_bank_side = {
 		limit = { has_variable = mnt_stock_sentiment var:mnt_stock_sentiment < 1.35 }
 		change_variable = { name = mnt_stock_sentiment add = 0.03 }
 	}
-	set_local_variable = { name = mnt_bw_dbg_gold value = gold }
-	mnt_bank_read_pos = { VAR = mnt_bank_staked_capital LOCAL = mnt_bw_dbg_vault }
-	mnt_bank_read_pos = { VAR = mnt_bank_stake_total_branches LOCAL = mnt_bw_dbg_br }
 	if = {
-		limit = {
-			NOT = { is_subject_type = state_bank }
-			any_related_country = { type = mnt_bank_patronage count >= 2 }
-			mnt_bank_war_debug_enabled = yes
+		limit = { mnt_bank_war_debug_enabled = yes }
+		set_local_variable = { name = mnt_bw_dbg_gold value = gold }
+		mnt_bank_read_pos = { VAR = mnt_bank_staked_capital LOCAL = mnt_bw_dbg_vault }
+		mnt_bank_read_pos = { VAR = mnt_bank_stake_total_branches LOCAL = mnt_bw_dbg_br }
+		if = {
+			limit = {
+				NOT = { is_subject_type = state_bank }
+				any_related_country = { type = mnt_bank_patronage count >= 2 }
+			}
+			scope:mnt_bw_patron = {
+				debug_log = "MNT-BankWar [GetCurrentYear] INVARIANT-ERR type=multi_patron_on_sign bank=[PREV.GetCountry.GetTag] new_patron=[THIS.GetCountry.GetTag]"
+			}
 		}
-		scope:mnt_bw_patron = { debug_log = "MNT-BankWar [GetCurrentYear] INVARIANT-ERR type=multi_patron_on_sign bank=[PREV.GetCountry.GetTag] new_patron=[THIS.GetCountry.GetTag]" }
 	}
 }
 
@@ -155,7 +176,7 @@ mnt_bank_on_patronage_formed = {
 				set_local_variable = { name = mnt_bw_dbg_gp value = 1 }
 			}
 		}
-		scope:mnt_bw_bank = { mnt_bw_patronage_formed_bank_side = yes }
+		scope:mnt_bw_bank = { mnt_bw_on_patronage_formed_bank = yes }
 		mnt_bank_ensure_charter_with_patron = yes
 		if = {
 			limit = { mnt_bank_war_debug_enabled = yes }
@@ -182,7 +203,9 @@ mnt_bw_patronage_ended_bank_side = {
 		set_variable = { name = mnt_bank_patron_is_state value = 0 }
 	}
 	if = {
-		limit = { OR = { local_var:mnt_bw_reason_code = 1 local_var:mnt_bw_reason_code = 2 } }
+		limit = {
+			OR = { local_var:mnt_bw_reason_code = 1 local_var:mnt_bw_reason_code = 2 }
+		}
 		add_opinion = { target = scope:mnt_bw_patron modifier = opinion_mnt_bank_patronage_broken }
 		scope:mnt_bw_patron = {
 			add_opinion = { target = scope:mnt_bw_bank modifier = opinion_mnt_bank_patronage_broken }
@@ -191,7 +214,9 @@ mnt_bw_patronage_ended_bank_side = {
 		mnt_bank_add_patron_blacklist_10y = yes
 	}
 	else_if = {
-		limit = { OR = { local_var:mnt_bw_reason_code = 4 local_var:mnt_bw_reason_code = 5 } }
+		limit = {
+			OR = { local_var:mnt_bw_reason_code = 4 local_var:mnt_bw_reason_code = 5 }
+		}
 		add_opinion = { target = scope:mnt_bw_patron modifier = opinion_mnt_bank_patron_flipped }
 		scope:mnt_bw_patron = {
 			add_opinion = { target = scope:mnt_bw_bank modifier = opinion_mnt_bank_patron_flipped }
@@ -217,7 +242,11 @@ mnt_bank_on_patronage_ended = {
 		}
 		if = {
 			limit = { mnt_bank_war_debug_enabled = yes }
-			scope:mnt_bw_patron = { scope:mnt_bw_bank = { debug_log = "MNT-BankWar [GetCurrentYear] PATRON-BROKEN patron=[PREV.GetCountry.GetTag] bank=[THIS.GetCountry.GetTag] reason=[SCOPE.GetLocalVariable('mnt_bw_reason_code').GetValue|0]" } }
+			scope:mnt_bw_patron = {
+				scope:mnt_bw_bank = {
+					debug_log = "MNT-BankWar [GetCurrentYear] PATRON-BROKEN patron=[PREV.GetCountry.GetTag] bank=[THIS.GetCountry.GetTag] reason=[SCOPE.GetLocalVariable('mnt_bw_reason_code').GetValue|0]"
+				}
+			}
 		}
 	}
 	else_if = {
@@ -226,44 +255,57 @@ mnt_bank_on_patronage_ended = {
 	}
 }
 
-# Scope: country (bank) | severs patronage with scope:mnt_bw_bankrupt_patron & notifies human patron
-mnt_bw_drop_bankrupt_patron_one = {
-	save_temporary_scope_as = mnt_bw_bank
-	scope:mnt_bw_bankrupt_patron = {
-		save_temporary_scope_as = mnt_bw_patron
-		remove_relation = { first = scope:mnt_bw_patron second = scope:mnt_bw_bank type = relation_type:mnt_bank_patronage }
-	}
-	set_local_variable = { name = mnt_bw_reason_code value = 4 }
-	scope:mnt_bw_bank = { set_variable = { name = mnt_bank_recently_flipped value = 1 } }
-	mnt_bank_on_patronage_ended = yes
+# Scope: country (private bank) | severs patronage with bankrupt scope:mnt_bw_bankrupt_patron & notifies if human
+mnt_bw_bankrupt_sever_one_bank = {
+	set_variable = { name = mnt_bank_recently_flipped value = 1 }
+	mnt_bw_patron_sever_with_bank = { PATRON = scope:mnt_bw_bankrupt_patron BANK = this REASON = 4 }
 	if = {
-		limit = { scope:mnt_bw_patron = { country_exists = this is_ai = no } }
-		scope:mnt_bw_bank = { save_scope_as = mnt_bw_ev_bank }
+		limit = {
+			scope:mnt_bw_bankrupt_patron = { country_exists = this is_ai = no }
+		}
+		save_scope_as = mnt_bw_ev_bank
 		save_scope_value_as = { name = mnt_bw_ev_break_reason value = 1 }
-		scope:mnt_bw_patron = { save_scope_as = mnt_bw_ev_patron trigger_event_non_silently = { id = mnt_bank_war.18 } }
+		scope:mnt_bw_bankrupt_patron = {
+			save_scope_as = mnt_bw_ev_patron
+			trigger_event_non_silently = { id = mnt_bank_war.18 }
+		}
 	}
 	if = {
 		limit = { mnt_bank_war_debug_enabled = yes }
-		scope:mnt_bw_bank = { scope:mnt_bw_patron = { debug_log = "MNT-BankWar [GetCurrentYear] PATRON-FLIP-TRIGGER bank=[PREV.GetCountry.GetTag] old_patron=[THIS.GetCountry.GetTag] cause=bankruptcy" } }
+		scope:mnt_bw_bankrupt_patron = {
+			debug_log = "MNT-BankWar [GetCurrentYear] PATRON-FLIP-TRIGGER bank=[PREV.GetCountry.GetTag] old_patron=[THIS.GetCountry.GetTag] cause=bankruptcy"
+		}
 	}
 }
 
 # Scope: country (bankrupt sovereign, hooked on on_bankruptcy) | breaks all Private Bank patronage pacts & blacklists 10y
 mnt_bank_war_handle_patron_bankruptcy = {
 	if = {
-		limit = { country_exists = this NOT = { has_reform = government_reform:banking_country } }
+		limit = {
+			country_exists = this
+			NOT = { country_type = building }
+			NOT = { has_reform = government_reform:banking_country }
+		}
 		save_temporary_scope_as = mnt_bw_bankrupt_patron
-		clear_variable_list = mnt_bw_tmp_drop_banks
+		clear_local_variable_list = mnt_bw_tmp_drop_banks
 		every_related_country = {
 			type = mnt_bank_patronage
 			limit = { country_exists = this }
-			scope:mnt_bw_bankrupt_patron = { add_to_variable_list = { name = mnt_bw_tmp_drop_banks target = prev } }
+			add_to_local_variable_list = { name = mnt_bw_tmp_drop_banks target = this }
 		}
-		every_in_list = { variable = mnt_bw_tmp_drop_banks mnt_bw_drop_bankrupt_patron_one = yes }
-		clear_variable_list = mnt_bw_tmp_drop_banks
-		every_subject = {
-			limit = { is_subject_type = state_bank mnt_bank_war_debug_enabled = yes }
-			scope:mnt_bw_bankrupt_patron = { debug_log = "MNT-BankWar [GetCurrentYear] STATE-BANK-HOST-BANKRUPT host=[THIS.GetCountry.GetTag] bank=[PREV.GetCountry.GetTag] status=remains_locked" }
+		every_in_local_list = {
+			variable = mnt_bw_tmp_drop_banks
+			mnt_bw_bankrupt_sever_one_bank = yes
+		}
+		clear_local_variable_list = mnt_bw_tmp_drop_banks
+		if = {
+			limit = { mnt_bank_war_debug_enabled = yes }
+			every_subject = {
+				limit = { is_subject_type = state_bank }
+				scope:mnt_bw_bankrupt_patron = {
+					debug_log = "MNT-BankWar [GetCurrentYear] STATE-BANK-HOST-BANKRUPT host=[THIS.GetCountry.GetTag] bank=[PREV.GetCountry.GetTag] status=remains_locked"
+				}
+			}
 		}
 	}
 }
@@ -281,13 +323,19 @@ mnt_bw_strip_all_private_patrons = {
 		variable = mnt_bw_strip_patrons
 		save_temporary_scope_as = mnt_bw_strip_p
 		remove_relation = { first = scope:mnt_bw_strip_p second = scope:mnt_bw_strip_bank type = relation_type:mnt_bank_patronage }
-		scope:mnt_bw_strip_p = {
-			if = { limit = { country_exists = this } mnt_bank_refresh_patron_slot_count = yes }
-		}
+		if = { limit = { country_exists = this } mnt_bank_refresh_patron_slot_count = yes }
 		change_local_variable = { name = mnt_bw_stripped_cnt add = 1 }
 		if = {
-			limit = { has_local_variable = mnt_bw_log_stray_strip local_var:mnt_bw_log_stray_strip = 1 mnt_bank_war_debug_enabled = yes }
-			scope:mnt_bw_strip_bank = { scope:mnt_bw_strip_p = { debug_log = "MNT-BankWar [GetCurrentYear] AUDIT-HEAL-STRAY-STATE-PATRON bank=[PREV.GetCountry.GetTag] removed=[THIS.GetCountry.GetTag]" } }
+			limit = {
+				has_local_variable = mnt_bw_log_stray_strip
+				local_var:mnt_bw_log_stray_strip = 1
+				mnt_bank_war_debug_enabled = yes
+			}
+			scope:mnt_bw_strip_bank = {
+				scope:mnt_bw_strip_p = {
+					debug_log = "MNT-BankWar [GetCurrentYear] AUDIT-HEAL-STRAY-STATE-PATRON bank=[PREV.GetCountry.GetTag] removed=[THIS.GetCountry.GetTag]"
+				}
+			}
 		}
 	}
 	clear_local_variable_list = mnt_bw_strip_patrons
@@ -298,26 +346,16 @@ mnt_bw_abort_war_if_patron_differs = {
 	if = {
 		limit = {
 			has_variable = mnt_bank_war_tier
-			var:mnt_bank_war_tier = 1
+			var:mnt_bank_war_tier >= 1
 			has_variable = mnt_bank_active_war_patron
 			NOT = { var:mnt_bank_active_war_patron ?= $EXPECTED$ }
 		}
-		set_local_variable = { name = mnt_bw_clean_reason value = 3 }
-		mnt_bank_war_cleanup = yes
-	}
-	else_if = {
-		limit = {
-			has_variable = mnt_bank_war_tier
-			var:mnt_bank_war_tier >= 2
-			has_variable = mnt_bank_active_war_patron
-			NOT = { var:mnt_bank_active_war_patron ?= $EXPECTED$ }
-		}
-		mnt_bank_war_abort_foreign_tier2_support = yes
+		mnt_bw_abort_active_war_support = yes
 	}
 }
 
-# Scope: country (banking_country) | locks subjugated State Bank to scope:mnt_bw_sb_overlord
-mnt_bw_lock_subjugated_state_bank = {
+# Scope: country (state bank) | locks newly subjugated state bank to scope:mnt_bw_sb_overlord
+mnt_bw_state_bank_lock_overlord = {
 	set_local_variable = { name = mnt_bw_log_stray_strip value = 0 }
 	mnt_bw_strip_all_private_patrons = yes
 	set_variable = { name = mnt_bank_patron value = scope:mnt_bw_sb_overlord }
@@ -333,34 +371,18 @@ mnt_bw_lock_subjugated_state_bank = {
 	}
 }
 
-# Scope: country (state bank) | enforces max 1 State Bank per overlord, cancelling excess or locking in
-mnt_bw_sb_enforce_subjugation_cap = {
-	if = {
-		limit = {
-			scope:mnt_bw_sb_overlord = {
-				any_subject = { is_subject_type = state_bank count >= 2 }
-			}
-		}
-		scope:mnt_bw_sb_overlord = { cancel_subject = scope:mnt_bw_sb_bank }
-		mnt_bank_on_state_bank_emancipated = yes
-	}
-	else = {
-		mnt_bw_lock_subjugated_state_bank = yes
-	}
-}
-
 # Scope: country (banking_country) | normalizes State Bank state on subjugation (max 1 State Bank per overlord)
 mnt_bank_on_state_bank_subjugated = {
 	if = {
-		limit = {
-			country_exists = this
-			has_reform = government_reform:banking_country
-			is_subject_type = state_bank
-			exists = overlord
-		}
+		limit = { mnt_bank_is_state_bank = yes }
 		save_temporary_scope_as = mnt_bw_sb_bank
 		overlord = { save_temporary_scope_as = mnt_bw_sb_overlord }
-		mnt_bw_sb_enforce_subjugation_cap = yes
+		if = {
+			limit = { scope:mnt_bw_sb_overlord = { mnt_bw_overlord_has_dup_state_bank = yes } }
+			scope:mnt_bw_sb_overlord = { cancel_subject = scope:mnt_bw_sb_bank }
+			mnt_bank_on_state_bank_emancipated = yes
+		}
+		else = { mnt_bw_state_bank_lock_overlord = yes }
 	}
 }
 
@@ -371,15 +393,7 @@ mnt_bank_on_state_bank_emancipated = {
 	set_variable = { name = mnt_bank_patron_is_state value = 0 }
 	if = { limit = { has_variable = mnt_stock_founding_overlord } remove_variable = mnt_stock_founding_overlord }
 	mnt_bw_clear_lobby_war_vars = yes
-	if = {
-		limit = { has_variable = mnt_bank_war_tier var:mnt_bank_war_tier = 1 }
-		set_local_variable = { name = mnt_bw_clean_reason value = 3 }
-		mnt_bank_war_cleanup = yes
-	}
-	else_if = {
-		limit = { has_variable = mnt_bank_war_tier var:mnt_bank_war_tier >= 2 }
-		mnt_bank_war_abort_foreign_tier2_support = yes
-	}
+	mnt_bw_abort_active_war_support = yes
 }
 
 # Scope: location | prunes dead bank IDs (and scope:mnt_bw_occ_rm_bank when $DROP_SAVED$ = yes) from mnt_bw_occ_seized_banks
@@ -400,14 +414,16 @@ mnt_bw_occ_seized_banks_prune = {
 		every_in_local_list = {
 			variable = mnt_bw_occ_keep_banks
 			save_temporary_scope_as = mnt_bw_occ_kb
-			scope:mnt_bw_occ_prune_loc = { add_to_variable_list = { name = mnt_bw_occ_seized_banks target = scope:mnt_bw_occ_kb } }
+			scope:mnt_bw_occ_prune_loc = {
+				add_to_variable_list = { name = mnt_bw_occ_seized_banks target = scope:mnt_bw_occ_kb }
+			}
 		}
 		clear_local_variable_list = mnt_bw_occ_keep_banks
 	}
 }
 
-# Scope: country (parent bank) | removes scope:mnt_bw_dissolve_bank from parent's mnt_bank_subsidiaries
-mnt_bw_dissolve_unlink_from_parent = {
+# Scope: country (parent bank) | removes scope:mnt_bw_dissolve_bank from mnt_bank_subsidiaries if present
+mnt_bw_dissolve_detach_parent = {
 	if = {
 		limit = {
 			country_exists = this
@@ -423,30 +439,24 @@ mnt_bw_dissolve_cleanup_links = {
 		limit = { has_variable_list = mnt_bank_subsidiaries }
 		every_in_list = {
 			variable = mnt_bank_subsidiaries
-			limit = { country_exists = this has_variable = mnt_bank_parent_company var:mnt_bank_parent_company ?= scope:mnt_bw_dissolve_bank }
+			limit = {
+				country_exists = this
+				has_variable = mnt_bank_parent_company
+				var:mnt_bank_parent_company ?= scope:mnt_bw_dissolve_bank
+			}
 			remove_variable = mnt_bank_parent_company
 		}
 		clear_variable_list = mnt_bank_subsidiaries
 	}
 	if = {
 		limit = { has_variable = mnt_bank_parent_company }
-		var:mnt_bank_parent_company ?= { mnt_bw_dissolve_unlink_from_parent = yes }
+		var:mnt_bank_parent_company ?= { mnt_bw_dissolve_detach_parent = yes }
 		remove_variable = mnt_bank_parent_company
 	}
-	if = {
-		limit = {
-			has_global_variable_list = mnt_all_banks
-			is_target_in_global_variable_list = { name = mnt_all_banks target = scope:mnt_bw_dissolve_bank }
-		}
-		remove_list_global_variable = { name = mnt_all_banks target = scope:mnt_bw_dissolve_bank }
-	}
-	if = {
-		limit = {
-			has_global_variable_list = mnt_stock_building_investors
-			is_target_in_global_variable_list = { name = mnt_stock_building_investors target = scope:mnt_bw_dissolve_bank }
-		}
-		remove_list_global_variable = { name = mnt_stock_building_investors target = scope:mnt_bw_dissolve_bank }
-	}
+	mnt_bw_remove_from_global_list = { LIST = mnt_all_banks TARGET = scope:mnt_bw_dissolve_bank }
+	mnt_bw_remove_from_global_list = { LIST = mnt_stock_building_investors TARGET = scope:mnt_bw_dissolve_bank }
+	mnt_bw_remove_from_global_list = { LIST = mnt_bw_active_t2_banks TARGET = scope:mnt_bw_dissolve_bank }
+	mnt_bw_remove_from_global_list = { LIST = mnt_bw_active_war_banks TARGET = scope:mnt_bw_dissolve_bank }
 }
 
 # Scope: country (banking_country) | cleans up staking, bank-war state, patronage, links & global lists before dissolution
@@ -464,8 +474,11 @@ mnt_bank_on_bank_dissolved_cleanup = {
 		if = { limit = { has_variable = mnt_bank_retainer_target } mnt_bank_end_standing_retainer = yes }
 		if = {
 			limit = { has_variable_list = mnt_bank_war_occupied_branches }
-			scope:mnt_bw_dissolve_bank = { save_temporary_scope_as = mnt_bw_occ_rm_bank }
-			every_in_list = { variable = mnt_bank_war_occupied_branches mnt_bw_occ_seized_banks_prune = { DROP_SAVED = yes } }
+			save_temporary_scope_as = mnt_bw_occ_rm_bank
+			every_in_list = {
+				variable = mnt_bank_war_occupied_branches
+				mnt_bw_occ_seized_banks_prune = { DROP_SAVED = yes }
+			}
 			clear_variable_list = mnt_bank_war_occupied_branches
 			set_variable = { name = mnt_bank_war_occ_branch_count value = 0 }
 		}
@@ -506,94 +519,85 @@ mnt_bank_prune_patron_blacklist = {
 			limit = { country_exists = this }
 			save_temporary_scope_as = mnt_bw_bl_rm
 			scope:mnt_bw_prune_bank = {
-				scope:mnt_bw_bl_rm = { debug_log = "MNT-BankWar [GetCurrentYear] PATRON-BLACKLIST-EXPIRED bank=[PREV.GetCountry.GetTag] target=[THIS.GetCountry.GetTag]" }
+				scope:mnt_bw_bl_rm = {
+					debug_log = "MNT-BankWar [GetCurrentYear] PATRON-BLACKLIST-EXPIRED bank=[PREV.GetCountry.GetTag] target=[THIS.GetCountry.GetTag]"
+				}
 			}
 		}
 	}
 	clear_local_variable_list = mnt_bw_tmp_yr_drop
 }
 
-# Scope: location | adds min(branches_a, branches_b) for scope:mnt_bw_ov_mloc into local_var:mnt_bw_ov_score
-mnt_bw_rival_add_min_branches = {
+# Scope: location | adds min(br_iter, br_other) for confirmed shared market scope:mnt_bw_ov_mloc
+mnt_bw_rival_add_shared_br = {
+	change_local_variable = { name = mnt_bw_shared_mkts add = 1 }
 	set_local_variable = { name = mnt_bw_br_a value = 0 }
 	if = {
 		limit = {
-			scope:mnt_bw_rb_a = {
-				mnt_bw_bank_has_stake_in = { LOC = scope:mnt_bw_ov_mloc }
-			}
+			scope:mnt_bw_rb_iter = { mnt_bw_bank_has_stake_in = { LOC = scope:mnt_bw_ov_mloc } }
 		}
-		set_local_variable = { name = mnt_bw_br_a value = "scope:mnt_bw_rb_a.variable_map(mnt_bank_stake_co_branches_map|scope:mnt_bw_ov_mloc)" }
+		set_local_variable = { name = mnt_bw_br_a value = "scope:mnt_bw_rb_iter.variable_map(mnt_bank_stake_co_branches_map|scope:mnt_bw_ov_mloc)" }
 	}
-	set_local_variable = { name = mnt_bw_br_b value = "scope:mnt_bw_rb_b.variable_map(mnt_bank_stake_co_branches_map|scope:mnt_bw_ov_mloc)" }
+	set_local_variable = { name = mnt_bw_br_b value = "scope:mnt_bw_rb_other.variable_map(mnt_bank_stake_co_branches_map|scope:mnt_bw_ov_mloc)" }
 	if = {
 		limit = { local_var:mnt_bw_br_a < local_var:mnt_bw_br_b }
 		change_local_variable = { name = mnt_bw_ov_score add = local_var:mnt_bw_br_a }
 	}
-	else = {
-		change_local_variable = { name = mnt_bw_ov_score add = local_var:mnt_bw_br_b }
-	}
+	else = { change_local_variable = { name = mnt_bw_ov_score add = local_var:mnt_bw_br_b } }
 }
 
-# Scope: location (staked market of bank A) | increments mnt_bw_shared_mkts & mnt_bw_ov_score if bank B stakes here
+# Scope: location (staked market of scope:mnt_bw_rb_iter) | tallies shared market & min(br_iter, br_other) vs scope:mnt_bw_rb_other
 mnt_bw_rival_tally_shared_market = {
 	save_temporary_scope_as = mnt_bw_ov_mloc
 	if = {
 		limit = {
-			scope:mnt_bw_rb_b = {
-				mnt_bw_bank_has_stake_in = { LOC = scope:mnt_bw_ov_mloc }
-			}
+			scope:mnt_bw_rb_other = { mnt_bw_bank_has_stake_in = { LOC = scope:mnt_bw_ov_mloc } }
 		}
-		change_local_variable = { name = mnt_bw_shared_mkts add = 1 }
-		mnt_bw_rival_add_min_branches = yes
+		mnt_bw_rival_add_shared_br = yes
 	}
 }
 
-# Scope: country (patron of bank A) | adds +25 hostile-patron overlap bonus if rival or at war with scope:mnt_bw_pat_b
-mnt_bw_rival_add_hostile_patron_bonus = {
+# Scope: country (candidate rival bank B) | adds +25 rivalry bonus if A and B patrons are rivals or at war
+mnt_bw_rival_add_patron_bonus = {
+	var:mnt_bank_patron = { save_temporary_scope_as = mnt_bw_pat_b }
 	if = {
 		limit = {
-			country_exists = this
-			OR = {
-				is_rival_of = scope:mnt_bw_pat_b
-				is_at_war_with = scope:mnt_bw_pat_b
+			scope:mnt_bw_pat_a = {
+				OR = { is_rival_of = scope:mnt_bw_pat_b is_at_war_with = scope:mnt_bw_pat_b }
 			}
 		}
 		change_local_variable = { name = mnt_bw_ov_score add = 25 }
 	}
 }
 
-# Scope: country (candidate rival bank B) | scans market overlap + hostile-patron bonus vs scope:mnt_bw_rb_a & updates best rival
-mnt_bw_rival_score_candidate_scan = {
+# Scope: country (candidate rival bank B) | iterates smaller staked market list, adds patron-rivalry bonus & updates best rival
+mnt_bw_rival_score_pair = {
 	save_temporary_scope_as = mnt_bw_rb_b
 	set_local_variable = { name = mnt_bw_shared_mkts value = 0 }
 	set_local_variable = { name = mnt_bw_ov_score value = 0 }
-	scope:mnt_bw_rb_a = {
-		every_in_list = {
-			variable = mnt_bank_stake_markets
-			mnt_bw_rival_tally_shared_market = yes
-		}
+	if = {
+		limit = { var:mnt_bank_stake_market_count < scope:mnt_bw_rb_a.var:mnt_bank_stake_market_count }
+		save_temporary_scope_as = mnt_bw_rb_iter
+		scope:mnt_bw_rb_a = { save_temporary_scope_as = mnt_bw_rb_other }
+	}
+	else = {
+		scope:mnt_bw_rb_a = { save_temporary_scope_as = mnt_bw_rb_iter }
+		save_temporary_scope_as = mnt_bw_rb_other
+	}
+	scope:mnt_bw_rb_iter = {
+		every_in_list = { variable = mnt_bank_stake_markets mnt_bw_rival_tally_shared_market = yes }
 	}
 	if = {
 		limit = {
 			local_var:mnt_bw_shared_mkts >= 2
+			local_var:mnt_bw_a_has_pat = 1
 			has_variable = mnt_bank_patron
-			exists = var:mnt_bank_patron
-			scope:mnt_bw_rb_a = {
-				has_variable = mnt_bank_patron
-				exists = var:mnt_bank_patron
-			}
+			var:mnt_bank_patron ?= { country_exists = this }
 		}
-		var:mnt_bank_patron = { save_temporary_scope_as = mnt_bw_pat_b }
-		if = {
-			limit = { scope:mnt_bw_pat_b = { country_exists = this } }
-			scope:mnt_bw_rb_a.var:mnt_bank_patron = { mnt_bw_rival_add_hostile_patron_bonus = yes }
-		}
+		mnt_bw_rival_add_patron_bonus = yes
 	}
 	if = {
-		limit = {
-			local_var:mnt_bw_shared_mkts >= 2
-			local_var:mnt_bw_ov_score > local_var:mnt_bw_best_ov_score
-		}
+		limit = { local_var:mnt_bw_shared_mkts >= 2 local_var:mnt_bw_ov_score > local_var:mnt_bw_best_ov_score }
 		set_local_variable = { name = mnt_bw_best_ov_score value = local_var:mnt_bw_ov_score }
 		set_local_variable = { name = mnt_bw_best_ov_mkts value = local_var:mnt_bw_shared_mkts }
 		set_local_variable = { name = mnt_bw_found_rival value = 1 }
@@ -601,15 +605,11 @@ mnt_bw_rival_score_candidate_scan = {
 	}
 }
 
-# Scope: country (candidate rival bank B) | D4-P2: O(1) branch-and-bound upper bound before scanning markets
+# Scope: country (candidate rival bank B) | P4: branch-and-bound upper bound gate before market-overlap scan
 mnt_bw_rival_score_candidate = {
 	set_local_variable = { name = mnt_bw_ub_ok value = 1 }
 	if = {
-		limit = {
-			local_var:mnt_bw_best_ov_score > 0
-			local_var:mnt_bw_a_tot_br >= 0
-			has_variable = mnt_bank_stake_total_branches
-		}
+		limit = { local_var:mnt_bw_best_ov_score > 0 local_var:mnt_bw_a_tot_br >= 0 has_variable = mnt_bank_stake_total_branches }
 		# max = ceiling in value blocks -> min(B_branches, A_branches)
 		set_local_variable = {
 			name = mnt_bw_ub
@@ -624,13 +624,10 @@ mnt_bw_rival_score_candidate = {
 			set_local_variable = { name = mnt_bw_ub_ok value = 0 }
 		}
 	}
-	if = {
-		limit = { local_var:mnt_bw_ub_ok = 1 }
-		mnt_bw_rival_score_candidate_scan = yes
-	}
+	if = { limit = { local_var:mnt_bw_ub_ok = 1 } mnt_bw_rival_score_pair = yes }
 }
 
-# Scope: country (bank A) | finds top commercial rival for bank A and writes mnt_bank_top_rival/overlap/score
+# Scope: country (bank A) | finds top commercial rival for bank A from descending-branch-sorted mnt_bw_rival_pool
 mnt_bw_rival_eval_one_bank = {
 	save_temporary_scope_as = mnt_bw_rb_a
 	set_local_variable = { name = mnt_bw_best_ov_score value = 0 }
@@ -648,16 +645,15 @@ mnt_bw_rival_eval_one_bank = {
 		set_local_variable = { name = mnt_bw_a_has_pat value = 1 }
 	}
 	if = {
-		limit = { has_variable_list = mnt_bank_stake_markets has_variable = mnt_bank_stake_market_count var:mnt_bank_stake_market_count >= 2 }
-		every_in_global_list = {
-			variable = mnt_all_banks
+		limit = {
+			has_variable_list = mnt_bank_stake_markets
+			has_variable = mnt_bank_stake_market_count
+			var:mnt_bank_stake_market_count >= 2
+		}
+		every_in_local_list = {
+			variable = mnt_bw_rival_pool
 			limit = {
-				country_exists = this
-				has_reform = government_reform:banking_country
 				NOT = { this = scope:mnt_bw_rb_a }
-				has_variable_list = mnt_bank_stake_markets
-				has_variable = mnt_bank_stake_market_count
-				var:mnt_bank_stake_market_count >= 2
 				NOT = { mnt_bw_rival_excluded_kin_or_patron = yes }
 			}
 			mnt_bw_rival_score_candidate = yes
@@ -665,12 +661,10 @@ mnt_bw_rival_eval_one_bank = {
 	}
 	if = {
 		limit = { local_var:mnt_bw_found_rival = 1 exists = scope:mnt_bw_best_rival }
-		set_local_variable = { name = mnt_bw_rival_changed value = 0 }
+		set_local_variable = { name = mnt_bw_rival_changed value = 1 }
 		if = {
 			limit = { has_variable = mnt_bank_top_rival var:mnt_bank_top_rival ?= scope:mnt_bw_best_rival }
-		}
-		else = {
-			set_local_variable = { name = mnt_bw_rival_changed value = 1 }
+			set_local_variable = { name = mnt_bw_rival_changed value = 0 }
 		}
 		set_variable = { name = mnt_bank_top_rival value = scope:mnt_bw_best_rival }
 		set_variable = { name = mnt_bank_top_rival_overlap value = local_var:mnt_bw_best_ov_mkts }
@@ -690,13 +684,33 @@ mnt_bw_rival_eval_one_bank = {
 	}
 }
 
-# Scope: any (world) | caches var:mnt_bank_top_rival & overlap for all banks; outputs local_var:mnt_bw_rivals_cached
+# Scope: any (world) | P4: caches var:mnt_bank_top_rival via descending-branch-sorted mnt_bw_rival_pool
 mnt_bank_cache_commercial_rivals = {
 	mnt_ensure_all_banks_list = yes
 	set_local_variable = { name = mnt_bw_rivals_cached value = 0 }
+	clear_local_variable_list = mnt_bw_rival_pool
+	ordered_in_global_list = {
+		variable = mnt_all_banks
+		limit = {
+			country_type = building
+			country_exists = this
+			has_reform = government_reform:banking_country
+			has_variable_list = mnt_bank_stake_markets
+			has_variable = mnt_bank_stake_market_count
+			var:mnt_bank_stake_market_count >= 2
+		}
+		order_by = {
+			value = 0
+			if = { limit = { has_variable = mnt_bank_stake_total_branches } value = var:mnt_bank_stake_total_branches }
+		}
+		max = 1000
+		check_range_bounds = no
+		add_to_local_variable_list = { name = mnt_bw_rival_pool target = this }
+	}
 	every_in_global_list = {
 		variable = mnt_all_banks
-		limit = { country_exists = this has_reform = government_reform:banking_country }
+		limit = { country_type = building country_exists = this has_reform = government_reform:banking_country }
 		mnt_bw_rival_eval_one_bank = yes
 	}
+	clear_local_variable_list = mnt_bw_rival_pool
 }
