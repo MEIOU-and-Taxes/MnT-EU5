@@ -220,8 +220,18 @@ mnt_stock_monthly_v3_backfill_one = {
 }
 
 # Scope: any
-# In/Out: runs one-time save migrations (v3 backfill, personality backfill, escrow cancel, v4 pers, naming v2/v3, flags)
+# In/Out: runs one-time save migrations (gated by single mnt_stock_migrations_v4_done flag after first pass)
 mnt_stock_monthly_run_migrations = {
+	if = {
+		limit = { NOT = { has_global_variable = mnt_stock_migrations_v4_done } }
+		mnt_stock_monthly_run_migrations_body = yes
+		set_global_variable = { name = mnt_stock_migrations_v4_done value = 1 }
+	}
+}
+
+# Scope: any
+# In/Out: inner migration checks (v3 backfill, personality backfill, escrow cancel, v4 pers, naming v2/v3, flags)
+mnt_stock_monthly_run_migrations_body = {
 	if = {
 		limit = { NOT = { has_global_variable = mnt_stock_v3_backfill_done } }
 		set_global_variable = { name = mnt_stock_v3_backfill_done value = 1 }
@@ -349,6 +359,23 @@ mnt_stock_monthly_transfer_overlord_one = {
 	}
 }
 
+# Scope: country (scope:mnt_stock_xfer_co). Notifies a human overlord of share transfer via mnt_stock_ev.9.
+mnt_stock_ovl_xfer_notify_human = {
+	if = {
+		limit = {
+			$RECIPIENT$ = {
+				country_exists = this
+				is_ai = no
+			}
+		}
+		scope:mnt_stock_xfer_co = { save_scope_as = mnt_ev_co }
+		$OTHER$ = { save_scope_as = mnt_ev_ovl_other }
+		save_scope_value_as = { name = mnt_ev_ovl_dir value = $DIR$ }
+		save_scope_value_as = { name = mnt_ev_ovl_qty value = local_var:mnt_stock_ovl_xfer_qty }
+		$RECIPIENT$ = { trigger_event_non_silently = { id = mnt_stock_ev.9 } }
+	}
+}
+
 # Scope: country (scope:mnt_stock_xfer_co)
 # In/Out: moves local_var:mnt_stock_ovl_xfer_qty shares from old_ovl to new_ovl and fires mnt_stock_ev.9
 mnt_stock_monthly_apply_ovl_xfer = {
@@ -357,32 +384,8 @@ mnt_stock_monthly_apply_ovl_xfer = {
 	mnt_stock_set_holding = yes
 	mnt_stock_add_shares = { TARGET = scope:mnt_stock_new_ovl DELTA = local_var:mnt_stock_ovl_xfer_qty }
 	mnt_stock_refresh_shareholder_pcts = yes
-	if = {
-		limit = {
-			scope:mnt_stock_old_ovl = {
-				country_exists = this
-				is_ai = no
-			}
-		}
-		scope:mnt_stock_xfer_co = { save_scope_as = mnt_ev_co }
-		scope:mnt_stock_new_ovl = { save_scope_as = mnt_ev_ovl_other }
-		save_scope_value_as = { name = mnt_ev_ovl_dir value = 0 }
-		save_scope_value_as = { name = mnt_ev_ovl_qty value = local_var:mnt_stock_ovl_xfer_qty }
-		scope:mnt_stock_old_ovl = { trigger_event_non_silently = { id = mnt_stock_ev.9 } }
-	}
-	if = {
-		limit = {
-			scope:mnt_stock_new_ovl = {
-				country_exists = this
-				is_ai = no
-			}
-		}
-		scope:mnt_stock_xfer_co = { save_scope_as = mnt_ev_co }
-		scope:mnt_stock_old_ovl = { save_scope_as = mnt_ev_ovl_other }
-		save_scope_value_as = { name = mnt_ev_ovl_dir value = 1 }
-		save_scope_value_as = { name = mnt_ev_ovl_qty value = local_var:mnt_stock_ovl_xfer_qty }
-		scope:mnt_stock_new_ovl = { trigger_event_non_silently = { id = mnt_stock_ev.9 } }
-	}
+	mnt_stock_ovl_xfer_notify_human = { RECIPIENT = scope:mnt_stock_old_ovl OTHER = scope:mnt_stock_new_ovl DIR = 0 }
+	mnt_stock_ovl_xfer_notify_human = { RECIPIENT = scope:mnt_stock_new_ovl OTHER = scope:mnt_stock_old_ovl DIR = 1 }
 	if = {
 		limit = { mnt_stock_market_debug_logging = yes }
 		scope:mnt_stock_new_ovl = {
@@ -416,9 +419,7 @@ mnt_stock_monthly_inelig_liquidate = {
 			scope:mnt_stock_inelig_co = { mnt_stock_monthly_inelig_count_crown = yes }
 		}
 	}
-	mnt_stock_inelig_estate_count_shares = { PREFIX = burgher ESTATE = estate_type:burghers_estate GETTER = mnt_stock_get_burgher_shares }
-	mnt_stock_inelig_estate_count_shares = { PREFIX = noble ESTATE = estate_type:nobles_estate GETTER = mnt_stock_get_noble_shares }
-	mnt_stock_inelig_estate_count_shares = { PREFIX = commoner ESTATE = estate_type:peasants_estate GETTER = mnt_stock_get_commoner_shares }
+	mnt_stock_est_count_shares_all_3 = { CO_SCOPE = mnt_stock_inelig_co SUM_VAR = mnt_stock_delist_ext_sh }
 	set_local_variable = { name = mnt_stock_delist_pps value = 0 }
 	if = {
 		limit = { local_var:mnt_stock_delist_ext_sh > 0 }
@@ -440,9 +441,11 @@ mnt_stock_monthly_inelig_liquidate = {
 	}
 	if = {
 		limit = { local_var:mnt_stock_delist_pps > 0 }
-		mnt_stock_inelig_estate_pay_shares = { PREFIX = burgher ESTATE = estate_type:burghers_estate GETTER = mnt_stock_get_burgher_shares }
-		mnt_stock_inelig_estate_pay_shares = { PREFIX = noble ESTATE = estate_type:nobles_estate GETTER = mnt_stock_get_noble_shares }
-		mnt_stock_inelig_estate_pay_shares = { PREFIX = commoner ESTATE = estate_type:peasants_estate GETTER = mnt_stock_get_commoner_shares }
+		mnt_stock_est_pay_pro_rata_all_3 = {
+			CO_SCOPE = mnt_stock_inelig_co
+			PPS_VAR = mnt_stock_delist_pps
+			PAID_VAR = mnt_stock_delist_paid
+		}
 	}
 	if = {
 		limit = { local_var:mnt_stock_delist_paid > 0 }
@@ -556,13 +559,17 @@ mnt_stock_monthly_teardown_inelig_one = {
 }
 
 # Scope: country (company in mnt_stock_all_companies)
-# In/Out: classifies one company into dead, overlord-transfer, or ineligible snapshot lists
+# In/Out: clears monthly co_div_paid_map and classifies one company into dead, overlord-transfer, or ineligible snapshot lists
 mnt_stock_monthly_classify_one_company = {
 	if = {
 		limit = { NOT = { country_exists = this } }
 		add_to_local_variable_list = { name = mnt_stock_tmp_dead target = this }
 	}
 	else = {
+		if = {
+			limit = { has_variable_map = mnt_stock_co_div_paid_map }
+			clear_variable_map = mnt_stock_co_div_paid_map
+		}
 		if = {
 			limit = {
 				is_subject = yes
@@ -619,8 +626,24 @@ mnt_stock_monthly_prune_and_xfer = {
 	clear_local_variable_list = mnt_stock_tmp_inelig
 }
 
-# Scope: country
-# In/Out: assigns investor day, updates human/BBC/bank lists, ticks stress, resets monthly dividend caches
+# Scope: country (any). Zeroes variable VAR if already set.
+mnt_stock_zero_var_if_set = {
+	if = {
+		limit = { has_variable = $VAR$ }
+		set_variable = { name = $VAR$ value = 0 }
+	}
+}
+
+# Scope: any. Clears global variable map MAP if present.
+mnt_stock_clear_gmap = {
+	if = {
+		limit = { has_global_variable_map = $MAP$ }
+		clear_global_variable_map = $MAP$
+	}
+}
+
+# Scope: country (called inside every_country; country_exists is guaranteed)
+# In/Out: caches investor day once, updates human/BBC/bank lists, ticks stress, resets monthly dividend caches
 mnt_stock_monthly_sweep_one_country = {
 	if = {
 		limit = {
@@ -636,14 +659,17 @@ mnt_stock_monthly_sweep_one_country = {
 				has_variable_list = mnt_stock_bid_companies
 			}
 		}
-		set_local_variable = { name = mnt_stock_day_seed value = 0 }
-		capital ?= {
-			mnt_schedule_ensure_location_id = yes
-			set_local_variable = { name = mnt_stock_day_seed value = var:mnt_schedule_location_id }
-		}
-		set_variable = {
-			name = mnt_stock_investor_day
-			value = { value = local_var:mnt_stock_day_seed modulo = 28 }
+		if = {
+			limit = { NOT = { has_variable = mnt_stock_investor_day } }
+			set_local_variable = { name = mnt_stock_day_seed value = 0 }
+			capital ?= {
+				mnt_schedule_ensure_location_id = yes
+				set_local_variable = { name = mnt_stock_day_seed value = var:mnt_schedule_location_id }
+			}
+			set_variable = {
+				name = mnt_stock_investor_day
+				value = { value = local_var:mnt_stock_day_seed modulo = 28 }
+			}
 		}
 		mnt_stock_file_day_bucket = { DAY_VAR = mnt_stock_investor_day PREFIX = mnt_stock_day_investors }
 	}
@@ -652,16 +678,18 @@ mnt_stock_monthly_sweep_one_country = {
 		add_to_global_variable_list = { name = mnt_stock_human_countries target = this }
 	}
 	if = {
-		limit = {
-			country_exists = this
-			country_type = building
-		}
+		limit = { country_type = building }
 		save_temporary_scope_as = mnt_bbc_inv_tmp
 		add_to_global_variable_list = { name = mnt_stock_building_investors target = scope:mnt_bbc_inv_tmp }
 		if = {
 			limit = { has_reform = government_reform:banking_country }
 			add_to_global_variable_list = { name = mnt_all_banks target = scope:mnt_bbc_inv_tmp }
 		}
+	}
+	else = {
+		mnt_stock_zero_var_if_set = { VAR = mnt_stock_burgher_monthly_dividends }
+		mnt_stock_zero_var_if_set = { VAR = mnt_stock_noble_monthly_dividends }
+		mnt_stock_zero_var_if_set = { VAR = mnt_stock_commoner_monthly_dividends }
 	}
 	if = {
 		limit = {
@@ -675,19 +703,9 @@ mnt_stock_monthly_sweep_one_country = {
 		set_variable = { name = mnt_stock_prev_div_income value = var:mnt_stock_monthly_dividends }
 		set_variable = { name = mnt_stock_monthly_dividends value = 0 }
 	}
-	mnt_bank_clear_var_map = { MAP = mnt_stock_inv_div_map }
-	mnt_bank_clear_var_map = { MAP = mnt_stock_co_div_paid_map }
 	if = {
-		limit = { has_variable = mnt_stock_burgher_monthly_dividends }
-		set_variable = { name = mnt_stock_burgher_monthly_dividends value = 0 }
-	}
-	if = {
-		limit = { has_variable = mnt_stock_noble_monthly_dividends }
-		set_variable = { name = mnt_stock_noble_monthly_dividends value = 0 }
-	}
-	if = {
-		limit = { has_variable = mnt_stock_commoner_monthly_dividends }
-		set_variable = { name = mnt_stock_commoner_monthly_dividends value = 0 }
+		limit = { has_variable_map = mnt_stock_inv_div_map }
+		clear_variable_map = mnt_stock_inv_div_map
 	}
 }
 
@@ -697,22 +715,10 @@ mnt_stock_monthly_init_and_country_sweep = {
 	clear_global_variable_list = mnt_all_banks
 	clear_global_variable_list = mnt_stock_building_investors
 	mnt_stock_clear_day_lists = yes
-	if = {
-		limit = { has_global_variable_map = mnt_sw_loc_go_cache }
-		clear_global_variable_map = mnt_sw_loc_go_cache
-	}
-	if = {
-		limit = { has_global_variable_map = mnt_sw_loc_rubble_cache }
-		clear_global_variable_map = mnt_sw_loc_rubble_cache
-	}
-	if = {
-		limit = { has_global_variable_map = mnt_sw_loc_charter_cache }
-		clear_global_variable_map = mnt_sw_loc_charter_cache
-	}
-	if = {
-		limit = { has_global_variable_map = mnt_sw_loc_neglect_cache }
-		clear_global_variable_map = mnt_sw_loc_neglect_cache
-	}
+	mnt_stock_clear_gmap = { MAP = mnt_sw_loc_go_cache }
+	mnt_stock_clear_gmap = { MAP = mnt_sw_loc_rubble_cache }
+	mnt_stock_clear_gmap = { MAP = mnt_sw_loc_charter_cache }
+	mnt_stock_clear_gmap = { MAP = mnt_sw_loc_neglect_cache }
 	set_local_variable = { name = mnt_stock_defer_idx_stamp value = 1 }
 	every_country = {
 		if = {
@@ -731,7 +737,6 @@ mnt_stock_monthly_init_and_country_sweep = {
 # The stock day (day 4): discovery, pruning, the country sweep, the company lists and the exchange benchmarks.
 # It gives each company its stock day and each country its investor day, then starts the 28 stock days (mnt_stock_world_daily_step).
 mnt_stock_world_monthly_valuation_phase = {
-	mnt_stock_rebuild_viewed_companies = yes
 	set_global_variable = {
 		name = mnt_stock_fade_roll_factor
 		value = { integer_range = { min = 1 max = 672 } }
@@ -745,6 +750,7 @@ mnt_stock_world_monthly_valuation_phase = {
 		debug_log = "MNT-Stock [GetCurrentYear] MONTHLY-TICK-START"
 	}
 	mnt_stock_monthly_init_and_country_sweep = yes
+	mnt_stock_rebuild_viewed_companies = yes
 	mnt_stock_monthly_run_migrations = yes
 	mnt_stock_monthly_prune_and_xfer = yes
 	set_local_variable = { name = mnt_stock_file_days_now value = 1 }
