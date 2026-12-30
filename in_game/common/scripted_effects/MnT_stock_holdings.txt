@@ -120,6 +120,60 @@ mnt_stock_set_holding = {
 }
 
 # Scope: country (company)
+# In/Out: scope:mnt_stock_port_from, scope:mnt_stock_port_to -> transfers one Crown/BBC holding between countries
+mnt_stock_transfer_one_portfolio_pos = {
+	set_local_variable = { name = mnt_xfer_qty value = "variable_map(mnt_stock_shares_map|scope:mnt_stock_port_from)" }
+	if = {
+		limit = { local_var:mnt_xfer_qty > 0 }
+		set_local_variable = { name = mnt_xfer_to_prev value = 0 }
+		if = {
+			limit = { is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_stock_port_to } }
+			set_local_variable = { name = mnt_xfer_to_prev value = "variable_map(mnt_stock_shares_map|scope:mnt_stock_port_to)" }
+		}
+		scope:mnt_stock_port_from = { save_temporary_scope_as = mnt_stock_investor }
+		set_local_variable = { name = mnt_stock_new_shares value = 0 }
+		mnt_stock_set_holding = yes
+		scope:mnt_stock_port_to = { save_temporary_scope_as = mnt_stock_investor }
+		set_local_variable = {
+			name = mnt_stock_new_shares
+			value = { value = local_var:mnt_xfer_to_prev add = local_var:mnt_xfer_qty }
+		}
+		mnt_stock_set_holding = yes
+	}
+}
+
+# Scope: any
+# In/Out: scope:mnt_stock_port_from, scope:mnt_stock_port_to -> transfers entire Crown/BBC equity portfolio between countries
+mnt_stock_transfer_country_portfolio = {
+	if = {
+		limit = {
+			exists = scope:mnt_stock_port_from
+			exists = scope:mnt_stock_port_to
+			NOT = { scope:mnt_stock_port_from = scope:mnt_stock_port_to }
+			scope:mnt_stock_port_to = { country_exists = this }
+			scope:mnt_stock_port_from = { has_variable_list = mnt_stock_portfolio }
+		}
+		clear_local_variable_list = mnt_xfer_port_snap
+		scope:mnt_stock_port_from = {
+			every_in_list = {
+				variable = mnt_stock_portfolio
+				add_to_local_variable_list = { name = mnt_xfer_port_snap target = this }
+			}
+		}
+		every_in_local_list = {
+			variable = mnt_xfer_port_snap
+			limit = {
+				country_exists = this
+				has_variable_map = mnt_stock_shares_map
+				is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_stock_port_from }
+			}
+			mnt_stock_transfer_one_portfolio_pos = yes
+		}
+		clear_local_variable_list = mnt_xfer_port_snap
+	}
+}
+
+# Scope: country (company)
 # In/Out: scope:mnt_stock_investor, local_var:mnt_stock_new_shares -> sets Burgher Estate share holding
 mnt_stock_set_burgher_holding = {
 	mnt_stock_set_estate_holding_core = { PREFIX = burgher }
@@ -539,56 +593,68 @@ mnt_stock_inherit_dead_overlord_shares = {
 }
 
 # Scope: country (company)
-# In/Out: scope:mnt_stock_sh_holder, scope:mnt_stock_company -> prunes dead Crown/BBC holder and reclaims shares
-mnt_stock_prune_dead_crown_holder = {
+# In/Out: DEFER_JOIN, scope:mnt_dead_cr_h, local_var:mnt_stock_reclaimed -> routes reclaimed shares to overlord, float, or treasury
+mnt_stock_reclaim_dead_crown_dispatch = {
+	if = {
+		limit = {
+			is_subject = yes
+			exists = overlord
+			overlord = { country_exists = this }
+			has_variable = mnt_stock_founding_overlord
+			var:mnt_stock_founding_overlord = scope:mnt_dead_cr_h
+		}
+		mnt_stock_inherit_dead_overlord_shares = { DEFER_JOIN = $DEFER_JOIN$ }
+	}
+	else_if = {
+		limit = {
+			has_variable = mnt_stock_is_listed
+			var:mnt_stock_is_listed = 1
+		}
+		change_variable = { name = mnt_stock_public_float add = local_var:mnt_stock_reclaimed }
+		set_variable = { name = mnt_stock_audit_dirty value = 1 }
+		if = {
+			limit = {
+				NOT = { always = $DEFER_JOIN$ }
+				mnt_stock_market_debug_logging = yes
+			}
+			debug_log = "MNT-Stock [GetCurrentYear] DEAD-HOLDER-RECLAIM company=[THIS.GetCountry.GetTag] shares_returned=[SCOPE.GetLocalVariable('mnt_stock_reclaimed').GetValue]"
+		}
+	}
+	else = {
+		set_local_variable = { name = mnt_se_reclaim_qty value = local_var:mnt_stock_reclaimed }
+		mnt_stock_reclaim_to_self_core = { SET_INV_DIRTY = no DEFER_JOIN = $DEFER_JOIN$ }
+	}
+}
+
+# Scope: country (company)
+# In/Out: HOLDER_SCOPE, DEFER_JOIN, REMOVE_FROM_LIST -> reclaims dead Crown/BBC holder shares and cleans maps
+mnt_stock_reclaim_dead_crown_core = {
+	scope:$HOLDER_SCOPE$ = { save_temporary_scope_as = mnt_dead_cr_h }
 	if = {
 		limit = {
 			has_variable_map = mnt_stock_shares_map
-			is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_stock_sh_holder }
+			is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_dead_cr_h }
 		}
-		set_local_variable = { name = mnt_stock_reclaimed value = "variable_map(mnt_stock_shares_map|scope:mnt_stock_sh_holder)" }
-		remove_from_variable_map = { name = mnt_stock_shares_map key = scope:mnt_stock_sh_holder }
+		set_local_variable = { name = mnt_stock_reclaimed value = "variable_map(mnt_stock_shares_map|scope:mnt_dead_cr_h)" }
+		remove_from_variable_map = { name = mnt_stock_shares_map key = scope:mnt_dead_cr_h }
 		if = {
-			limit = {
-				local_var:mnt_stock_reclaimed > 0
-				is_subject = yes
-				exists = overlord
-				overlord = { country_exists = this }
-				has_variable = mnt_stock_founding_overlord
-				var:mnt_stock_founding_overlord = scope:mnt_stock_sh_holder
-			}
-			mnt_stock_inherit_dead_overlord_shares = { DEFER_JOIN = no }
-		}
-		else_if = {
-			limit = {
-				has_variable = mnt_stock_is_listed
-				var:mnt_stock_is_listed = 1
-			}
-			change_variable = { name = mnt_stock_public_float add = local_var:mnt_stock_reclaimed }
-			set_variable = { name = mnt_stock_audit_dirty value = 1 }
-			if = {
-				limit = { mnt_stock_market_debug_logging = yes }
-				debug_log = "MNT-Stock [GetCurrentYear] DEAD-HOLDER-RECLAIM company=[THIS.GetCountry.GetTag] shares_returned=[SCOPE.GetLocalVariable('mnt_stock_reclaimed').GetValue]"
-			}
-		}
-		else = {
-			set_local_variable = { name = mnt_se_reclaim_qty value = local_var:mnt_stock_reclaimed }
-			mnt_stock_reclaim_to_self_core = { SET_INV_DIRTY = no DEFER_JOIN = no }
+			limit = { local_var:mnt_stock_reclaimed > 0 }
+			mnt_stock_reclaim_dead_crown_dispatch = { DEFER_JOIN = $DEFER_JOIN$ }
 		}
 	}
 	if = {
 		limit = {
 			has_variable_map = mnt_stock_shares_pct_map
-			is_key_in_variable_map = { name = mnt_stock_shares_pct_map target = scope:mnt_stock_sh_holder }
+			is_key_in_variable_map = { name = mnt_stock_shares_pct_map target = scope:mnt_dead_cr_h }
 		}
-		remove_from_variable_map = { name = mnt_stock_shares_pct_map key = scope:mnt_stock_sh_holder }
+		remove_from_variable_map = { name = mnt_stock_shares_pct_map key = scope:mnt_dead_cr_h }
 	}
 	if = {
 		limit = {
 			has_variable_map = mnt_stock_frozen_shares_map
-			is_key_in_variable_map = { name = mnt_stock_frozen_shares_map target = scope:mnt_stock_sh_holder }
+			is_key_in_variable_map = { name = mnt_stock_frozen_shares_map target = scope:mnt_dead_cr_h }
 		}
-		remove_from_variable_map = { name = mnt_stock_frozen_shares_map key = scope:mnt_stock_sh_holder }
+		remove_from_variable_map = { name = mnt_stock_frozen_shares_map key = scope:mnt_dead_cr_h }
 		if = {
 			limit = { has_variable = mnt_stock_has_frozen_shares }
 			set_variable = {
@@ -597,7 +663,10 @@ mnt_stock_prune_dead_crown_holder = {
 			}
 		}
 	}
-	remove_list_variable = { name = mnt_stock_shareholders target = scope:mnt_stock_sh_holder }
+	if = {
+		limit = { always = $REMOVE_FROM_LIST$ }
+		remove_list_variable = { name = mnt_stock_shareholders target = scope:mnt_dead_cr_h }
+	}
 }
 
 # Scope: country (company)
@@ -653,7 +722,13 @@ mnt_stock_refresh_shareholder_pcts = {
 		save_temporary_scope_as = mnt_stock_sh_holder
 		if = {
 			limit = { NOT = { country_exists = this } }
-			scope:mnt_stock_company = { mnt_stock_prune_dead_crown_holder = yes }
+			scope:mnt_stock_company = {
+				mnt_stock_reclaim_dead_crown_core = {
+					HOLDER_SCOPE = mnt_stock_sh_holder
+					DEFER_JOIN = no
+					REMOVE_FROM_LIST = yes
+				}
+			}
 		}
 		else = {
 			scope:mnt_stock_company = { mnt_stock_refresh_live_crown_holder = yes }

@@ -20,14 +20,7 @@ mnt_stock_apply_float_buy_slippage = {
 			value = { value = var:mnt_stock_share_price divide = local_var:mnt_buy_slip_den min = 0.5 }
 		}
 		set_variable = { name = mnt_stock_share_price value = local_var:mnt_buy_new_px }
-		set_variable = {
-			name = mnt_stock_market_cap
-			value = {
-				value = var:mnt_stock_share_price
-				multiply = { value = var:mnt_stock_total_shares min = 1 }
-				max = 100000000
-			}
-		}
+		mnt_stock_ob_update_market_cap = yes
 		set_variable = { name = mnt_stock_traded_this_month value = 1 }
 		set_variable = { name = mnt_stock_last_trade_price value = var:mnt_stock_share_price }
 	}
@@ -42,88 +35,46 @@ mnt_stock_apply_float_buy_slippage = {
 }
 
 # Scope: country (company)
-# In/Out: local_var:mnt_stock_dbg_price, local_var:mnt_stock_trade_qty -> sets base_val, fee, total_cost
-mnt_stock_compute_buy_quote = {
+# In/Out: local_var:mnt_stock_dbg_price, local_var:mnt_stock_trade_qty; params $OP$ (add|subtract), $OUT$ -> sets base_val, fee, $OUT$
+mnt_stock_compute_float_quote = {
 	set_local_variable = {
 		name = mnt_stock_base_val
-		value = {
-			value = local_var:mnt_stock_dbg_price
-			multiply = local_var:mnt_stock_trade_qty
-		}
+		value = { value = local_var:mnt_stock_dbg_price multiply = local_var:mnt_stock_trade_qty }
 	}
 	set_local_variable = {
 		name = mnt_stock_fee
-		value = {
-			value = local_var:mnt_stock_base_val
-			multiply = mnt_stock_brokerage_fee_rate
-		}
+		value = { value = local_var:mnt_stock_base_val multiply = mnt_stock_brokerage_fee_rate }
 	}
 	set_local_variable = {
-		name = mnt_stock_total_cost
-		value = {
-			value = local_var:mnt_stock_base_val
-			add = local_var:mnt_stock_fee
-		}
+		name = $OUT$
+		value = { value = local_var:mnt_stock_base_val $OP$ = local_var:mnt_stock_fee min = 0 }
 	}
 }
 
 # Scope: country (company)
-# In/Out: local_var:mnt_stock_dbg_price, local_var:mnt_stock_trade_qty -> sets base_val, fee, net_proceeds
-mnt_stock_compute_sell_quote = {
-	set_local_variable = {
-		name = mnt_stock_base_val
-		value = {
-			value = local_var:mnt_stock_dbg_price
-			multiply = local_var:mnt_stock_trade_qty
-		}
-	}
-	set_local_variable = {
-		name = mnt_stock_fee
-		value = {
-			value = local_var:mnt_stock_base_val
-			multiply = mnt_stock_brokerage_fee_rate
-		}
-	}
-	set_local_variable = {
-		name = mnt_stock_net_proceeds
-		value = {
-			value = local_var:mnt_stock_base_val
-			subtract = local_var:mnt_stock_fee
-			min = 0
-		}
-	}
-}
-
-# Scope: country (company)
-# In/Out: scope:mnt_stock_buyer, local_var:mnt_stock_trade_qty/base_val/fee/total_cost -> settles Crown float buy
-mnt_stock_settle_crown_float_buy = {
+# In/Out: scope:mnt_stock_buyer, local_var:mnt_ob_gold_wallet (0..3), local_var:mnt_stock_trade_qty/base_val/fee/total_cost -> unified float buy settlement
+mnt_stock_float_settle_buy = {
 	set_local_variable = { name = mnt_stock_buy_ok value = 1 }
-	scope:mnt_stock_buyer = {
-		add_gold = { value = local_var:mnt_stock_total_cost multiply = -1 }
+	set_local_variable = {
+		name = mnt_ob_gold_amt
+		value = { value = local_var:mnt_stock_total_cost multiply = -1 }
 	}
+	scope:mnt_stock_buyer = { mnt_stock_ob_transfer_wallet_gold = yes }
 	add_gold = local_var:mnt_stock_base_val
 	if = {
 		limit = { exists = capital.market.owner }
 		capital.market.owner = { add_gold = local_var:mnt_stock_fee }
 	}
-	change_variable = {
-		name = mnt_stock_public_float
-		subtract = local_var:mnt_stock_trade_qty
-	}
-	set_local_variable = { name = mnt_stock_cur_shares value = 0 }
-	if = {
-		limit = {
-			has_variable_map = mnt_stock_shares_map
-			is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_stock_buyer }
-		}
-		set_local_variable = { name = mnt_stock_cur_shares value = "variable_map(mnt_stock_shares_map|scope:mnt_stock_buyer)" }
-	}
+	change_variable = { name = mnt_stock_public_float subtract = local_var:mnt_stock_trade_qty }
+	scope:mnt_stock_buyer = { save_temporary_scope_as = mnt_ob_share_actor }
+	set_local_variable = { name = mnt_ob_share_wallet value = local_var:mnt_ob_gold_wallet }
+	mnt_stock_ob_read_wallet_shares = yes
 	set_local_variable = {
 		name = mnt_stock_new_shares
-		value = { value = local_var:mnt_stock_cur_shares add = local_var:mnt_stock_trade_qty }
+		value = { value = local_var:mnt_ob_share_held add = local_var:mnt_stock_trade_qty }
 	}
 	scope:mnt_stock_buyer = { save_temporary_scope_as = mnt_stock_investor }
-	mnt_stock_set_holding = yes
+	mnt_stock_ob_set_wallet_holding = yes
 	mnt_stock_apply_float_buy_slippage = yes
 	if = {
 		limit = { NOT = { has_local_variable = mnt_stock_defer_inv_refresh } }
@@ -133,31 +84,31 @@ mnt_stock_settle_crown_float_buy = {
 		limit = { mnt_stock_market_debug_logging = yes }
 		set_local_variable = { name = mnt_stock_dbg_float value = var:mnt_stock_public_float }
 		scope:mnt_stock_buyer = {
-			debug_log = "MNT-Stock [GetCurrentYear] BUY buyer=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_trade_qty').GetValue] price=[SCOPE.GetLocalVariable('mnt_stock_dbg_price').GetValue] cost=[SCOPE.GetLocalVariable('mnt_stock_total_cost').GetValue] fee=[SCOPE.GetLocalVariable('mnt_stock_fee').GetValue] new_shares=[SCOPE.GetLocalVariable('mnt_stock_new_shares').GetValue] float_after=[SCOPE.GetLocalVariable('mnt_stock_dbg_float').GetValue]"
+			debug_log = "MNT-Stock [GetCurrentYear] BUY wallet=[SCOPE.GetLocalVariable('mnt_ob_gold_wallet').GetValue|0] buyer=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_trade_qty').GetValue] price=[SCOPE.GetLocalVariable('mnt_stock_dbg_price').GetValue] cost=[SCOPE.GetLocalVariable('mnt_stock_total_cost').GetValue] fee=[SCOPE.GetLocalVariable('mnt_stock_fee').GetValue] new_shares=[SCOPE.GetLocalVariable('mnt_stock_new_shares').GetValue] float_after=[SCOPE.GetLocalVariable('mnt_stock_dbg_float').GetValue]"
 		}
 	}
 }
 
 # Scope: country (company)
-# In/Out: scope:mnt_stock_buyer, local_var:mnt_stock_trade_qty -> executes Crown float buy in company scope
-mnt_stock_execute_buy_shares_body = {
+# In/Out: scope:mnt_stock_buyer, local_var:mnt_stock_trade_qty, local_var:mnt_ob_gold_wallet (0..3) -> validates & settles float buy
+mnt_stock_float_exec_buy_wallet = {
 	set_local_variable = { name = mnt_bw_emb_result value = 0 }
 	if = {
 		limit = {
+			local_var:mnt_ob_gold_wallet = 0
 			country_exists = this
 			NOT = { this = scope:mnt_stock_buyer }
-			mnt_stock_is_embargoed_pair_fast = yes
 		}
-		set_local_variable = { name = mnt_bw_emb_result value = 1 }
-	}
-	if = {
-		limit = {
-			country_exists = this
-			mnt_bank_war_debug_enabled = yes
-			local_var:mnt_bw_emb_result = 1
-		}
-		scope:mnt_stock_buyer = {
-			debug_log = "MNT-BankWar [GetCurrentYear] STOCK-EMBARGO-FLOAT-BLOCK company=[PREV.GetCountry.GetTag] buyer=[THIS.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_trade_qty').GetValue|0]"
+		scope:mnt_stock_buyer = { save_temporary_scope_as = mnt_stock_check_buyer }
+		if = {
+			limit = { mnt_stock_is_embargoed_pair_fast = yes }
+			set_local_variable = { name = mnt_bw_emb_result value = 1 }
+			if = {
+				limit = { mnt_bank_war_debug_enabled = yes }
+				scope:mnt_stock_buyer = {
+					debug_log = "MNT-BankWar [GetCurrentYear] STOCK-EMBARGO-FLOAT-BLOCK company=[PREV.GetCountry.GetTag] buyer=[THIS.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_trade_qty').GetValue|0]"
+				}
+			}
 		}
 	}
 	if = {
@@ -167,81 +118,52 @@ mnt_stock_execute_buy_shares_body = {
 			var:mnt_stock_is_listed = 1
 			has_variable = mnt_stock_public_float
 			var:mnt_stock_public_float >= local_var:mnt_stock_trade_qty
-			NOT = { this = scope:mnt_stock_buyer }
+			scope:mnt_stock_buyer = { country_exists = this }
+			OR = { local_var:mnt_ob_gold_wallet >= 1 NOT = { this = scope:mnt_stock_buyer } }
 			local_var:mnt_bw_emb_result = 0
 		}
 		set_local_variable = { name = mnt_stock_dbg_price value = mnt_stock_current_share_price }
-		mnt_stock_compute_buy_quote = yes
+		mnt_stock_compute_float_quote = { OP = add OUT = mnt_stock_total_cost }
+		scope:mnt_stock_buyer = { save_temporary_scope_as = mnt_stock_order_actor }
+		set_local_variable = { name = mnt_stock_bid_flag value = local_var:mnt_ob_gold_wallet }
+		mnt_stock_escrow_get_wallet = yes
 		if = {
-			limit = { scope:mnt_stock_buyer = { gold >= local_var:mnt_stock_total_cost } }
-			mnt_stock_settle_crown_float_buy = yes
+			limit = { local_var:mnt_stock_escrow_wallet >= local_var:mnt_stock_total_cost }
+			mnt_stock_float_settle_buy = yes
 		}
 		else_if = {
 			limit = { mnt_stock_market_debug_logging = yes }
 			scope:mnt_stock_buyer = {
-				debug_log = "MNT-Stock [GetCurrentYear] BUY-REJECTED buyer=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_trade_qty').GetValue] cost=[SCOPE.GetLocalVariable('mnt_stock_total_cost').GetValue] reason=insufficient_gold"
+				debug_log = "MNT-Stock [GetCurrentYear] BUY-REJECTED wallet=[SCOPE.GetLocalVariable('mnt_ob_gold_wallet').GetValue|0] buyer=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_trade_qty').GetValue] cost=[SCOPE.GetLocalVariable('mnt_stock_total_cost').GetValue] reason=insufficient_gold"
 			}
 		}
 	}
 	else_if = {
 		limit = { mnt_stock_market_debug_logging = yes }
 		scope:mnt_stock_buyer = {
-			debug_log = "MNT-Stock [GetCurrentYear] BUY-REJECTED buyer=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_trade_qty').GetValue] reason=unlisted_or_insufficient_float"
+			debug_log = "MNT-Stock [GetCurrentYear] BUY-REJECTED wallet=[SCOPE.GetLocalVariable('mnt_ob_gold_wallet').GetValue|0] buyer=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_trade_qty').GetValue] reason=unlisted_or_insufficient_float"
 		}
 	}
 }
 
 # Scope: any (switches to scope:mnt_stock_company)
-# In/Out: scope:mnt_stock_buyer, scope:mnt_stock_company, local_var:mnt_stock_trade_qty -> buys shares from float
+# In/Out: scope:mnt_stock_buyer, scope:mnt_stock_company, local_var:mnt_stock_trade_qty -> buys Crown shares from float
 mnt_stock_execute_buy_shares = {
-	scope:mnt_stock_buyer = { save_temporary_scope_as = mnt_stock_check_buyer }
-	scope:mnt_stock_company = { mnt_stock_execute_buy_shares_body = yes }
+	set_local_variable = { name = mnt_ob_gold_wallet value = 0 }
+	scope:mnt_stock_company = { mnt_stock_float_exec_buy_wallet = yes }
 }
 
 # Scope: country (company)
-# In/Out: local_var:mnt_stock_trade_qty, local_var:mnt_sell_after_sh -> retires shares down to 50 or puts excess in treasury, applies sell slippage
-mnt_stock_apply_buyback_retire_and_slip = {
-	set_local_variable = {
-		name = mnt_sell_retire
-		value = {
-			value = local_var:mnt_stock_trade_qty
-			max = { value = var:mnt_stock_total_shares subtract = 50 min = 0 }
-			min = 0
-		}
-	}
+# In/Out: scope:mnt_stock_seller, local_var:mnt_stock_trade_qty, local_var:mnt_stock_base_val, local_var:mnt_sell_after_sh -> retires bought-back shares & applies sell slippage
+mnt_stock_float_buyback_retire_and_slip = {
+	save_temporary_scope_as = mnt_ob_trade_buyer
+	scope:mnt_stock_seller = { save_temporary_scope_as = mnt_ob_trade_seller }
+	set_local_variable = { name = mnt_ob_trade_qty value = local_var:mnt_stock_trade_qty }
+	set_local_variable = { name = mnt_ob_buyer_pay value = local_var:mnt_stock_base_val }
+	mnt_stock_ob_retire_self_buyback = { LOG_BUYBACK = no SORT_PIE = no BOOST_DEMAND = no }
+	set_local_variable = { name = mnt_stock_new_shares value = local_var:mnt_sell_after_sh }
 	if = {
-		limit = { local_var:mnt_sell_retire >= 1 }
-		change_variable = { name = mnt_stock_total_shares subtract = local_var:mnt_sell_retire }
-		set_variable = { name = mnt_stock_audit_dirty value = 1 }
-		mnt_stock_refresh_shareholder_pcts = yes
-	}
-	set_local_variable = {
-		name = mnt_sell_trem
-		value = { value = local_var:mnt_stock_trade_qty subtract = local_var:mnt_sell_retire min = 0 }
-	}
-	if = {
-		limit = { local_var:mnt_sell_trem >= 1 }
-		set_local_variable = { name = mnt_sell_co_old value = 0 }
-		if = {
-			limit = {
-				has_variable_map = mnt_stock_shares_map
-				is_key_in_variable_map = { name = mnt_stock_shares_map target = this }
-			}
-			set_local_variable = { name = mnt_sell_co_old value = "variable_map(mnt_stock_shares_map|this)" }
-		}
-		set_local_variable = {
-			name = mnt_stock_new_shares
-			value = { value = local_var:mnt_sell_co_old add = local_var:mnt_sell_trem }
-		}
-		save_temporary_scope_as = mnt_stock_investor
-		mnt_stock_set_holding = yes
-		set_local_variable = { name = mnt_stock_new_shares value = local_var:mnt_sell_after_sh }
-	}
-	if = {
-		limit = {
-			has_variable = mnt_stock_share_price
-			var:mnt_stock_share_price > 0
-		}
+		limit = { has_variable = mnt_stock_share_price var:mnt_stock_share_price > 0 }
 		set_local_variable = {
 			name = mnt_sell_slip
 			value = {
@@ -254,55 +176,36 @@ mnt_stock_apply_buyback_retire_and_slip = {
 			value = { value = var:mnt_stock_share_price multiply = local_var:mnt_sell_slip min = 0.5 }
 		}
 		set_variable = { name = mnt_stock_share_price value = local_var:mnt_sell_new_px }
+		mnt_stock_ob_update_market_cap = yes
+		set_variable = { name = mnt_stock_traded_this_month value = 1 }
+		set_variable = { name = mnt_stock_last_trade_price value = var:mnt_stock_share_price }
 	}
 }
 
 # Scope: country (company)
-# In/Out: scope:mnt_stock_seller, local_var:mnt_stock_trade_qty/base_val/fee/net_proceeds -> settles Crown sell to company
-mnt_stock_settle_crown_sell_shares = {
+# In/Out: scope:mnt_stock_seller, local_var:mnt_ob_gold_wallet (0..3), local_var:mnt_ob_share_held, local_var:mnt_stock_trade_qty/base_val/fee/net_proceeds -> unified float/buyback sell settlement
+mnt_stock_float_settle_sell = {
 	set_local_variable = { name = mnt_stock_sell_ok value = 1 }
 	add_gold = { value = local_var:mnt_stock_base_val multiply = -1 }
-	scope:mnt_stock_seller = { add_gold = local_var:mnt_stock_net_proceeds }
+	set_local_variable = { name = mnt_ob_gold_amt value = local_var:mnt_stock_net_proceeds }
+	scope:mnt_stock_seller = { mnt_stock_ob_transfer_wallet_gold = yes }
 	if = {
 		limit = { exists = capital.market.owner }
 		capital.market.owner = { add_gold = local_var:mnt_stock_fee }
 	}
 	set_local_variable = {
 		name = mnt_stock_new_shares
-		value = {
-			value = "variable_map(mnt_stock_shares_map|scope:mnt_stock_seller)"
-			subtract = local_var:mnt_stock_trade_qty
-		}
+		value = { value = local_var:mnt_ob_share_held subtract = local_var:mnt_stock_trade_qty }
 	}
 	set_local_variable = { name = mnt_sell_after_sh value = local_var:mnt_stock_new_shares }
 	scope:mnt_stock_seller = { save_temporary_scope_as = mnt_stock_investor }
-	mnt_stock_set_holding = yes
+	set_local_variable = { name = mnt_ob_share_wallet value = local_var:mnt_ob_gold_wallet }
+	mnt_stock_ob_set_wallet_holding = yes
 	if = {
 		limit = { has_local_variable = mnt_stock_skip_sell_slippage }
-		change_variable = {
-			name = mnt_stock_public_float
-			add = local_var:mnt_stock_trade_qty
-		}
+		change_variable = { name = mnt_stock_public_float add = local_var:mnt_stock_trade_qty }
 	}
-	else = {
-		mnt_stock_apply_buyback_retire_and_slip = yes
-	}
-	if = {
-		limit = {
-			has_variable = mnt_stock_share_price
-			var:mnt_stock_share_price > 0
-		}
-		set_variable = {
-			name = mnt_stock_market_cap
-			value = {
-				value = var:mnt_stock_share_price
-				multiply = { value = var:mnt_stock_total_shares min = 1 }
-				max = 100000000
-			}
-		}
-		set_variable = { name = mnt_stock_traded_this_month value = 1 }
-		set_variable = { name = mnt_stock_last_trade_price value = var:mnt_stock_share_price }
-	}
+	else = { mnt_stock_float_buyback_retire_and_slip = yes }
 	change_variable = {
 		name = mnt_stock_demand_pressure
 		subtract = { value = local_var:mnt_stock_trade_qty multiply = 0.012 max = 0.15 }
@@ -317,29 +220,27 @@ mnt_stock_settle_crown_sell_shares = {
 	}
 	if = {
 		limit = { mnt_stock_market_debug_logging = yes }
-		set_local_variable = { name = mnt_stock_dbg_float value = 0 }
-		if = {
-			limit = { has_variable = mnt_stock_public_float }
-			set_local_variable = { name = mnt_stock_dbg_float value = var:mnt_stock_public_float }
-		}
+		mnt_stock_fs_read_pos = { LOCAL = mnt_stock_dbg_float VAR = mnt_stock_public_float }
 		scope:mnt_stock_seller = {
-			debug_log = "MNT-Stock [GetCurrentYear] SELL seller=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_trade_qty').GetValue] price=[SCOPE.GetLocalVariable('mnt_stock_dbg_price').GetValue] proceeds=[SCOPE.GetLocalVariable('mnt_stock_net_proceeds').GetValue] fee=[SCOPE.GetLocalVariable('mnt_stock_fee').GetValue] new_shares=[SCOPE.GetLocalVariable('mnt_stock_new_shares').GetValue] float_after=[SCOPE.GetLocalVariable('mnt_stock_dbg_float').GetValue]"
+			debug_log = "MNT-Stock [GetCurrentYear] SELL wallet=[SCOPE.GetLocalVariable('mnt_ob_gold_wallet').GetValue|0] seller=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_trade_qty').GetValue] price=[SCOPE.GetLocalVariable('mnt_stock_dbg_price').GetValue] proceeds=[SCOPE.GetLocalVariable('mnt_stock_net_proceeds').GetValue] fee=[SCOPE.GetLocalVariable('mnt_stock_fee').GetValue] new_shares=[SCOPE.GetLocalVariable('mnt_stock_new_shares').GetValue] float_after=[SCOPE.GetLocalVariable('mnt_stock_dbg_float').GetValue]"
 		}
 	}
 }
 
 # Scope: country (company)
-# In/Out: scope:mnt_stock_seller, local_var:mnt_stock_trade_qty -> executes Crown sell in company scope
-mnt_stock_execute_sell_shares_body = {
+# In/Out: scope:mnt_stock_seller, local_var:mnt_stock_trade_qty, local_var:mnt_ob_gold_wallet (0..3) -> validates & settles float/buyback sell
+mnt_stock_float_exec_sell_wallet = {
+	set_local_variable = { name = mnt_stock_sell_ok value = 0 }
+	scope:mnt_stock_seller = { save_temporary_scope_as = mnt_ob_share_actor }
+	set_local_variable = { name = mnt_ob_share_wallet value = local_var:mnt_ob_gold_wallet }
+	mnt_stock_ob_read_wallet_shares = yes
 	if = {
 		limit = {
 			country_exists = this
 			has_variable = mnt_stock_is_listed
 			var:mnt_stock_is_listed = 1
-			NOT = { this = scope:mnt_stock_seller }
-			has_variable_map = mnt_stock_shares_map
-			is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_stock_seller }
-			"variable_map(mnt_stock_shares_map|scope:mnt_stock_seller)" >= local_var:mnt_stock_trade_qty
+			OR = { local_var:mnt_ob_gold_wallet >= 1 NOT = { this = scope:mnt_stock_seller } }
+			local_var:mnt_ob_share_held >= local_var:mnt_stock_trade_qty
 			OR = {
 				has_local_variable = mnt_stock_skip_sell_slippage
 				NOT = { has_variable = mnt_stock_public_float }
@@ -350,27 +251,27 @@ mnt_stock_execute_sell_shares_body = {
 			limit = { has_local_variable = mnt_stock_skip_sell_slippage }
 			set_local_variable = { name = mnt_stock_dbg_price value = mnt_stock_current_share_price }
 		}
-		else = {
-			set_local_variable = { name = mnt_stock_dbg_price value = mnt_stock_instant_buyback_unit_price }
+		else = { set_local_variable = { name = mnt_stock_dbg_price value = mnt_stock_instant_buyback_unit_price } }
+		mnt_stock_compute_float_quote = { OP = subtract OUT = mnt_stock_net_proceeds }
+		set_local_variable = {
+			name = mnt_se_min_co_gold
+			value = { value = local_var:mnt_stock_base_val add = 150 }
 		}
-		mnt_stock_compute_sell_quote = yes
 		if = {
-			limit = {
-				gold >= { value = local_var:mnt_stock_base_val add = 150 }
-			}
-			mnt_stock_settle_crown_sell_shares = yes
+			limit = { gold >= local_var:mnt_se_min_co_gold }
+			mnt_stock_float_settle_sell = yes
 		}
 		else_if = {
 			limit = { mnt_stock_market_debug_logging = yes }
 			scope:mnt_stock_seller = {
-				debug_log = "MNT-Stock [GetCurrentYear] SELL-REJECTED seller=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_trade_qty').GetValue] reason=insufficient_company_buyback_cash"
+				debug_log = "MNT-Stock [GetCurrentYear] SELL-REJECTED wallet=[SCOPE.GetLocalVariable('mnt_ob_gold_wallet').GetValue|0] seller=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_trade_qty').GetValue] reason=insufficient_company_buyback_cash"
 			}
 		}
 	}
 	else_if = {
 		limit = { mnt_stock_market_debug_logging = yes }
 		scope:mnt_stock_seller = {
-			debug_log = "MNT-Stock [GetCurrentYear] SELL-REJECTED seller=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_trade_qty').GetValue] reason=unlisted_or_insufficient_shares"
+			debug_log = "MNT-Stock [GetCurrentYear] SELL-REJECTED wallet=[SCOPE.GetLocalVariable('mnt_ob_gold_wallet').GetValue|0] seller=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_trade_qty').GetValue] reason=unlisted_or_insufficient_shares"
 		}
 	}
 }
@@ -378,31 +279,20 @@ mnt_stock_execute_sell_shares_body = {
 # Scope: any (switches to scope:mnt_stock_company)
 # In/Out: scope:mnt_stock_seller, scope:mnt_stock_company, local_var:mnt_stock_trade_qty -> sells Crown shares to company
 mnt_stock_execute_sell_shares = {
-	set_local_variable = { name = mnt_stock_sell_ok value = 0 }
-	scope:mnt_stock_company = { mnt_stock_execute_sell_shares_body = yes }
+	set_local_variable = { name = mnt_ob_gold_wallet value = 0 }
+	scope:mnt_stock_company = { mnt_stock_float_exec_sell_wallet = yes }
 }
 
 # Scope: any (switches to scope:mnt_stock_company)
 # In/Out: scope:mnt_stock_buyer, scope:mnt_stock_company, local_var:mnt_stock_trade_qty -> buys float shares for Burghers
 mnt_stock_execute_burgher_buy_shares = {
-	mnt_stock_execute_estate_buy_shares = {
-		ESTATE = estate_type:burghers_estate
-		GETTER = mnt_stock_get_burgher_shares
-		SETTER = mnt_stock_set_burgher_holding
-		CODE = 1
-	}
+	mnt_stock_execute_estate_buy_shares = { CODE = 1 }
 }
 
 # Scope: any (switches to scope:mnt_stock_company)
 # In/Out: scope:mnt_stock_seller, scope:mnt_stock_company, local_var:mnt_stock_trade_qty -> sells Burgher shares into float
 mnt_stock_execute_burgher_sell_shares = {
-	mnt_stock_execute_estate_sell_shares = {
-		PREFIX = burgher
-		ESTATE = estate_type:burghers_estate
-		GETTER = mnt_stock_get_burgher_shares
-		SETTER = mnt_stock_set_burgher_holding
-		CODE = 1
-	}
+	mnt_stock_execute_estate_sell_shares = { CODE = 1 }
 }
 
 # Scope: country (company)
@@ -506,18 +396,7 @@ mnt_stock_apply_dilution_reprice_body = {
 			name = mnt_stock_share_price
 			value = { value = var:mnt_stock_share_price multiply = local_var:mnt_dil_ratio min = 0.5 }
 		}
-		set_local_variable = {
-			name = mnt_dil_mcap_sh
-			value = { value = var:mnt_stock_total_shares min = 1 }
-		}
-		set_variable = {
-			name = mnt_stock_market_cap
-			value = {
-				value = var:mnt_stock_share_price
-				multiply = local_var:mnt_dil_mcap_sh
-				max = 100000000
-			}
-		}
+		mnt_stock_ob_update_market_cap = yes
 	}
 	mnt_stock_dil_scale_pos_var = { VAR = mnt_stock_last_trade_price FLOOR = 0.5 }
 	mnt_stock_dil_scale_pos_var = { VAR = mnt_stock_prev_month_price FLOOR = 0.5 }

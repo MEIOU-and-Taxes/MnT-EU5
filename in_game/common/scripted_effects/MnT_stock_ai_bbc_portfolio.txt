@@ -287,10 +287,10 @@ mnt_stock_bbc_rotate_portfolio = {
 }
 
 # Scope: country (AI bank, scope:mnt_stock_ai_actor)
-# In/Out: CAP_PCT, REQUIRE_FILTER -> unified rejection-sampling & filtered fallback weighted draw
+# In/Out: LIST, REQUIRE_FILTER, local_var:mnt_algo_cap_pct -> unified rejection-sampling & filtered fallback weighted draw
 mnt_stock_bbc_algo_sample = {
 	random_in_local_list = {
-		variable = mnt_ai_buy_cands
+		variable = $LIST$
 		limit = {
 			mnt_stock_rej_not_seen = yes
 			trigger_if = {
@@ -304,7 +304,7 @@ mnt_stock_bbc_algo_sample = {
 				add = 120
 				scope:mnt_stock_ai_actor = { has_variable = mnt_ai_takeover_target var:mnt_ai_takeover_target = prev }
 			}
-			modifier = { factor = 0.45 mnt_stock_algo_stake_ge_pct = { PCT = $CAP_PCT$ } }
+			modifier = { factor = 0.45 mnt_stock_algo_stake_ge_pct = { PCT = local_var:mnt_algo_cap_pct } }
 			modifier = { factor = 0.20 mnt_stock_algo_stake_ge_pct = { PCT = 0.50 } }
 		}
 		set_local_variable = { name = mnt_rej_hit value = 1 }
@@ -320,45 +320,20 @@ mnt_stock_bbc_algo_sample = {
 	}
 }
 
-# Scope: country (AI bank, scope:mnt_stock_ai_actor)
-# In/Out: CAP_PCT -> 5-try rejection sampling + fallback over mnt_ai_buy_cands; sets mnt_rej_picked & scope:mnt_ai_picked_co
-mnt_stock_bbc_algo_pick_from_cands = {
-	set_local_variable = { name = mnt_rej_picked value = 0 }
-	if = {
-		limit = { has_local_variable_list = mnt_ai_buy_cands }
-		mnt_ops_clear_lmap = { MAP = mnt_rej_seen }
-		set_local_variable = { name = mnt_rej_tries value = 0 }
-		set_local_variable = { name = mnt_rej_has_seen value = 0 }
-		set_local_variable = { name = mnt_rej_exhausted value = 0 }
-		while = {
-			limit = {
-				local_var:mnt_rej_picked = 0
-				local_var:mnt_rej_exhausted = 0
-				local_var:mnt_rej_tries < 5
-			}
-			change_local_variable = { name = mnt_rej_tries add = 1 }
-			set_local_variable = { name = mnt_rej_hit value = 0 }
-			mnt_stock_bbc_algo_sample = { CAP_PCT = $CAP_PCT$ REQUIRE_FILTER = no }
-			if = {
-				limit = { local_var:mnt_rej_hit = 0 }
-				set_local_variable = { name = mnt_rej_exhausted value = 1 }
-			}
-		}
-		if = {
-			limit = { local_var:mnt_rej_picked = 0 local_var:mnt_rej_exhausted = 0 }
-			mnt_stock_bbc_algo_sample = { CAP_PCT = $CAP_PCT$ REQUIRE_FILTER = yes }
-		}
-		if = { limit = { local_var:mnt_rej_has_seen = 1 } clear_local_variable_map = mnt_rej_seen }
-		clear_local_variable_list = mnt_ai_buy_cands
-	}
-}
+# Scope: country (AI bank). Rejection-sampling callbacks for dip and momentum candidate lists.
+mnt_stock_bbc_dip_try = { mnt_stock_bbc_algo_sample = { LIST = mnt_ai_dip_cands REQUIRE_FILTER = no } }
+mnt_stock_bbc_dip_fb = { mnt_stock_bbc_algo_sample = { LIST = mnt_ai_dip_cands REQUIRE_FILTER = yes } }
+mnt_stock_bbc_mom_try = { mnt_stock_bbc_algo_sample = { LIST = mnt_ai_mom_cands REQUIRE_FILTER = no } }
+mnt_stock_bbc_mom_fb = { mnt_stock_bbc_algo_sample = { LIST = mnt_ai_mom_cands REQUIRE_FILTER = yes } }
 
-# Scope: country (listed company candidate). Appends contrarian dip-value candidate to mnt_ai_buy_cands.
-mnt_stock_bbc_algo_dip_collect = {
+# Scope: country (listed company candidate). Single-pass cheap filter + cached DR check for dip & momentum.
+mnt_stock_bbc_algo_collect_one = {
+	set_local_variable = { name = mnt_algo_dip_ok value = 0 }
+	set_local_variable = { name = mnt_algo_mom_ok value = 0 }
 	if = {
 		limit = {
+			local_var:mnt_algo_want_dip = 1
 			var:mnt_stock_share_price <= local_var:mnt_algo_a_max_price
-			mnt_stock_bbc_algo_cand_base = yes
 			OR = {
 				AND = { has_variable = mnt_stock_sentiment var:mnt_stock_sentiment <= 0.92 }
 				AND = { has_variable = mnt_stock_price_change_1y_pct var:mnt_stock_price_change_1y_pct <= -10 }
@@ -369,38 +344,55 @@ mnt_stock_bbc_algo_dip_collect = {
 				AND = { has_variable = mnt_stock_nav_cached var:mnt_stock_nav_cached >= 500 }
 			}
 		}
-		add_to_local_variable_list = { name = mnt_ai_buy_cands target = this }
+		set_local_variable = { name = mnt_algo_dip_ok value = 1 }
 	}
-}
-
-# Scope: country (listed company candidate). Appends momentum / cheap-credit candidate to mnt_ai_buy_cands.
-mnt_stock_bbc_algo_mom_collect = {
 	if = {
 		limit = {
+			local_var:mnt_algo_want_mom = 1
 			var:mnt_stock_share_price <= local_var:mnt_algo_b_max_price
-			mnt_stock_bbc_algo_cand_base = yes
 			has_variable = mnt_stock_sentiment
 			var:mnt_stock_sentiment >= 1.08
 			var:mnt_stock_sentiment < 1.55
 		}
+		mnt_stock_bbc_algo_check_mom = yes
+	}
+	if = {
+		limit = {
+			OR = { local_var:mnt_algo_dip_ok = 1 local_var:mnt_algo_mom_ok = 1 }
+			mnt_stock_is_parent_or_sibling_of_ai_actor = no
+		}
+		mnt_stock_est_ai_check_dr_cache = yes
 		if = {
-			limit = { has_variable = mnt_stock_price_change_1y_pct var:mnt_stock_price_change_1y_pct >= 5 }
-			add_to_local_variable_list = { name = mnt_ai_buy_cands target = this }
+			limit = { local_var:mnt_ai_dr_ok = 1 local_var:mnt_algo_dip_ok = 1 }
+			add_to_local_variable_list = { name = mnt_ai_dip_cands target = this }
 		}
-		else_if = {
-			limit = { has_variable = mnt_stock_price_change_pct var:mnt_stock_price_change_pct >= 2 }
-			add_to_local_variable_list = { name = mnt_ai_buy_cands target = this }
+		if = {
+			limit = { local_var:mnt_ai_dr_ok = 1 local_var:mnt_algo_mom_ok = 1 }
+			add_to_local_variable_list = { name = mnt_ai_mom_cands target = this }
 		}
-		else_if = {
-			limit = {
-				has_variable = mnt_stock_credit_price_cached
-				has_variable = mnt_stock_credit_price_ema
-				var:mnt_stock_credit_price_cached <= { value = var:mnt_stock_credit_price_ema multiply = 0.95 }
-				has_variable = mnt_stock_growth_rate
-				var:mnt_stock_growth_rate > 0
+	}
+}
+
+# Scope: country (listed company candidate). Checks momentum / cheap-credit criteria -> local_var:mnt_algo_mom_ok.
+mnt_stock_bbc_algo_check_mom = {
+	if = {
+		limit = {
+			OR = {
+				AND = { has_variable = mnt_stock_price_change_1y_pct var:mnt_stock_price_change_1y_pct >= 5 }
+				AND = { has_variable = mnt_stock_price_change_pct var:mnt_stock_price_change_pct >= 2 }
 			}
-			add_to_local_variable_list = { name = mnt_ai_buy_cands target = this }
 		}
+		set_local_variable = { name = mnt_algo_mom_ok value = 1 }
+	}
+	else_if = {
+		limit = {
+			has_variable = mnt_stock_credit_price_cached
+			has_variable = mnt_stock_credit_price_ema
+			var:mnt_stock_credit_price_cached <= { value = var:mnt_stock_credit_price_ema multiply = 0.95 }
+			has_variable = mnt_stock_growth_rate
+			var:mnt_stock_growth_rate > 0
+		}
+		set_local_variable = { name = mnt_algo_mom_ok value = 1 }
 	}
 }
 
@@ -443,18 +435,58 @@ mnt_stock_bbc_algo_exec = {
 	}
 }
 
-# Scope: country (AI bank, scope:mnt_stock_ai_actor). Runs collect -> pick -> exec for one algo buy strategy.
-mnt_stock_bbc_algo_run_buy = {
-	clear_local_variable_list = mnt_ai_buy_cands
+# Scope: country (AI bank, scope:mnt_stock_ai_actor)
+# In/Out: runs single-pass dip/momentum candidate scan and picks via shared rejection sampler
+mnt_stock_bbc_algo_scan_and_buy = {
+	scope:mnt_stock_ai_actor = { save_temporary_scope_as = mnt_stock_check_buyer }
+	set_local_variable = {
+		name = mnt_algo_a_max_price
+		value = { value = gold subtract = 1000 divide = 3.5 }
+	}
+	set_local_variable = {
+		name = mnt_algo_b_max_price
+		value = { value = gold subtract = 1050 divide = 4.0 }
+	}
+	clear_local_variable_list = mnt_ai_dip_cands
+	clear_local_variable_list = mnt_ai_mom_cands
 	every_in_global_list = {
 		variable = mnt_stock_listed_companies
-		$COLLECT$ = yes
+		limit = {
+			NOT = { this = scope:mnt_stock_ai_actor }
+			country_exists = this
+			has_variable = mnt_stock_is_listed
+			var:mnt_stock_is_listed = 1
+		}
+		mnt_stock_bbc_algo_collect_one = yes
 	}
-	mnt_stock_bbc_algo_pick_from_cands = { CAP_PCT = $CAP_PCT$ }
 	if = {
-		limit = { local_var:mnt_rej_picked = 1 }
-		scope:mnt_ai_picked_co = { mnt_stock_bbc_algo_exec = { IS_DIP = $IS_DIP$ } }
+		limit = { local_var:mnt_algo_want_dip = 1 }
+		set_local_variable = { name = mnt_algo_cap_pct value = 0.25 }
+		mnt_stock_ai_rejection_pick = {
+			LIST = mnt_ai_dip_cands
+			TRY_EFFECT = mnt_stock_bbc_dip_try
+			FALLBACK_EFFECT = mnt_stock_bbc_dip_fb
+		}
+		if = {
+			limit = { local_var:mnt_rej_picked = 1 }
+			scope:mnt_ai_picked_co = { mnt_stock_bbc_algo_exec = { IS_DIP = yes } }
+		}
 	}
+	if = {
+		limit = { local_var:mnt_algo_bought = 0 local_var:mnt_algo_want_mom = 1 }
+		set_local_variable = { name = mnt_algo_cap_pct value = 0.20 }
+		mnt_stock_ai_rejection_pick = {
+			LIST = mnt_ai_mom_cands
+			TRY_EFFECT = mnt_stock_bbc_mom_try
+			FALLBACK_EFFECT = mnt_stock_bbc_mom_fb
+		}
+		if = {
+			limit = { local_var:mnt_rej_picked = 1 }
+			scope:mnt_ai_picked_co = { mnt_stock_bbc_algo_exec = { IS_DIP = no } }
+		}
+	}
+	clear_local_variable_list = mnt_ai_dip_cands
+	clear_local_variable_list = mnt_ai_mom_cands
 }
 
 # Scope: country (AI bank, scope:mnt_stock_ai_actor)
@@ -470,38 +502,25 @@ mnt_stock_bbc_algo_step = {
 		}
 	}
 	set_local_variable = { name = mnt_algo_bought value = 0 }
+	set_local_variable = { name = mnt_algo_want_dip value = 0 }
+	set_local_variable = { name = mnt_algo_want_mom value = 0 }
 	if = {
 		limit = { mnt_stock_market_can_country_invest = yes gold >= 1250 mnt_bank_total_capital >= 2000 }
-		scope:mnt_stock_ai_actor = { save_temporary_scope_as = mnt_stock_check_buyer }
-		set_local_variable = {
-			name = mnt_algo_a_max_price
-			value = { value = gold subtract = 1000 divide = 3.5 }
-		}
 		random_list = {
-			45 = {
-				mnt_stock_bbc_algo_run_buy = { COLLECT = mnt_stock_bbc_algo_dip_collect CAP_PCT = 0.25 IS_DIP = yes }
-			}
+			45 = { set_local_variable = { name = mnt_algo_want_dip value = 1 } }
 			55 = { }
 		}
 	}
 	if = {
-		limit = {
-			mnt_stock_market_can_country_invest = yes
-			local_var:mnt_algo_bought = 0
-			gold >= 1400
-			mnt_bank_total_capital >= 2000
-		}
-		scope:mnt_stock_ai_actor = { save_temporary_scope_as = mnt_stock_check_buyer }
-		set_local_variable = {
-			name = mnt_algo_b_max_price
-			value = { value = gold subtract = 1050 divide = 4.0 }
-		}
+		limit = { mnt_stock_market_can_country_invest = yes gold >= 1400 mnt_bank_total_capital >= 2000 }
 		random_list = {
-			35 = {
-				mnt_stock_bbc_algo_run_buy = { COLLECT = mnt_stock_bbc_algo_mom_collect CAP_PCT = 0.20 IS_DIP = no }
-			}
+			35 = { set_local_variable = { name = mnt_algo_want_mom value = 1 } }
 			65 = { }
 		}
+	}
+	if = {
+		limit = { OR = { local_var:mnt_algo_want_dip = 1 local_var:mnt_algo_want_mom = 1 } }
+		mnt_stock_bbc_algo_scan_and_buy = yes
 	}
 }
 

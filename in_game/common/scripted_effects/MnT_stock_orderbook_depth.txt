@@ -645,11 +645,11 @@ mnt_stock_compute_depth_book = {
 }
 
 # ==============================================================================
-# Dilution Bid Rescaling
+# Unified Orderbook Bid Rescaling (Stock Splits & Dilution)
 # ==============================================================================
 
-# Scope: country (company). Re-posts a single bidder's bid via mnt_stock_set_bid and increments rescaled/cleared counter.
-mnt_stock_rescale_repost_bid = {
+# Scope: country (company). Re-posts one rescaled bid via mnt_stock_set_bid and tallies outcome.
+mnt_stock_ob_rescale_repost_bid = {
 	mnt_stock_set_bid = yes
 	if = {
 		limit = { local_var:mnt_stock_order_qty >= 1 }
@@ -658,11 +658,11 @@ mnt_stock_rescale_repost_bid = {
 	else = { change_local_variable = { name = mnt_dil_cleared add = 1 } }
 }
 
-# Scope: country (company). Updates rescaled bid price & escrow in place, refunding excess escrow.
-mnt_stock_rescale_adjust_escrow = {
-	set_local_variable = { name = mnt_dil_old_esc value = "variable_map(mnt_stock_bid_escrow_map|scope:mnt_dil_bidder)" }
+# Scope: country (company). Updates rescaled bid qty/price & escrow in place, refunding excess escrow.
+mnt_stock_ob_rescale_adjust_escrow = {
+	set_local_variable = { name = mnt_ob_rs_old_esc value = "variable_map(mnt_stock_bid_escrow_map|scope:mnt_ob_rs_bidder)" }
 	set_local_variable = {
-		name = mnt_dil_new_esc
+		name = mnt_ob_rs_new_esc
 		value = {
 			value = local_var:mnt_stock_order_qty
 			multiply = local_var:mnt_stock_order_price
@@ -670,63 +670,74 @@ mnt_stock_rescale_adjust_escrow = {
 		}
 	}
 	if = {
-		limit = { local_var:mnt_dil_new_esc <= local_var:mnt_dil_old_esc }
+		limit = { local_var:mnt_ob_rs_new_esc <= local_var:mnt_ob_rs_old_esc }
 		set_local_variable = {
 			name = mnt_ob_gold_amt
-			value = { value = local_var:mnt_dil_old_esc subtract = local_var:mnt_dil_new_esc min = 0 }
+			value = { value = local_var:mnt_ob_rs_old_esc subtract = local_var:mnt_ob_rs_new_esc min = 0 }
 		}
 		set_local_variable = { name = mnt_ob_gold_wallet value = local_var:mnt_stock_order_is_burgher }
-		add_to_variable_map = { name = mnt_stock_bid_price_map key = scope:mnt_dil_bidder value = local_var:mnt_stock_order_price }
-		add_to_variable_map = { name = mnt_stock_bid_escrow_map key = scope:mnt_dil_bidder value = local_var:mnt_dil_new_esc }
+		if = {
+			limit = { local_var:mnt_ob_rescale_qty_mult != 1 }
+			add_to_variable_map = { name = mnt_stock_bid_qty_map key = scope:mnt_ob_rs_bidder value = local_var:mnt_stock_order_qty }
+		}
+		add_to_variable_map = { name = mnt_stock_bid_price_map key = scope:mnt_ob_rs_bidder value = local_var:mnt_stock_order_price }
+		add_to_variable_map = { name = mnt_stock_bid_escrow_map key = scope:mnt_ob_rs_bidder value = local_var:mnt_ob_rs_new_esc }
 		if = {
 			limit = { local_var:mnt_ob_gold_amt > 0 }
-			scope:mnt_dil_bidder = { mnt_stock_ob_transfer_wallet_gold = yes }
+			scope:mnt_ob_rs_bidder = { mnt_stock_ob_transfer_wallet_gold = yes }
 		}
 		change_local_variable = { name = mnt_dil_rescaled add = 1 }
 	}
-	else = { mnt_stock_rescale_repost_bid = yes }
+	else = { mnt_stock_ob_rescale_repost_bid = yes }
 }
 
-# Scope: country (company). Checks if scope:mnt_dil_bidder's bid must be cancelled on dilution.
-mnt_stock_rescale_check_cancel = {
-	set_local_variable = { name = mnt_dil_cancel_bid value = 0 }
+# Scope: country (company). Checks if scope:mnt_ob_rs_bidder's bid must be cancelled on rescale.
+mnt_stock_ob_rescale_check_cancel = {
+	set_local_variable = { name = mnt_ob_rs_cancel value = 0 }
 	if = {
-		limit = { scope:mnt_dil_bidder = { NOT = { country_exists = this } } }
-		set_local_variable = { name = mnt_dil_cancel_bid value = 1 }
+		limit = { NOT = { country_exists = scope:mnt_ob_rs_bidder } }
+		set_local_variable = { name = mnt_ob_rs_cancel value = 1 }
 	}
 	else_if = {
-		limit = { local_var:mnt_stock_order_is_burgher = 0 NOT = { this = scope:mnt_dil_bidder } }
-		scope:mnt_dil_bidder = { save_temporary_scope_as = mnt_stock_check_buyer }
+		limit = { local_var:mnt_stock_order_is_burgher = 0 NOT = { this = scope:mnt_ob_rs_bidder } }
+		scope:mnt_ob_rs_bidder = { save_temporary_scope_as = mnt_stock_check_buyer }
 		if = {
 			limit = { mnt_stock_is_embargoed_pair_fast = yes }
-			set_local_variable = { name = mnt_dil_cancel_bid value = 1 }
+			set_local_variable = { name = mnt_ob_rs_cancel value = 1 }
 		}
 	}
 }
 
-# Scope: country (company). Rescales or cancels one bidder's resting bid by local_var:mnt_dil_ratio.
-mnt_stock_rescale_single_bid = {
+# Scope: country (company). Rescales or cancels one resting bid (qty *= qty_mult floored, price *= px_mult).
+mnt_stock_ob_rescale_one_bid = {
 	if = {
 		limit = {
 			has_variable_map = mnt_stock_bid_qty_map
-			is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = scope:mnt_dil_bidder }
+			is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = scope:mnt_ob_rs_bidder }
 			has_variable_map = mnt_stock_bid_price_map
-			is_key_in_variable_map = { name = mnt_stock_bid_price_map target = scope:mnt_dil_bidder }
+			is_key_in_variable_map = { name = mnt_stock_bid_price_map target = scope:mnt_ob_rs_bidder }
 		}
-		set_local_variable = { name = mnt_stock_order_qty value = "variable_map(mnt_stock_bid_qty_map|scope:mnt_dil_bidder)" }
+		set_local_variable = { name = mnt_stock_order_qty value = "variable_map(mnt_stock_bid_qty_map|scope:mnt_ob_rs_bidder)" }
+		if = {
+			limit = { local_var:mnt_ob_rescale_qty_mult != 1 }
+			set_local_variable = {
+				name = mnt_stock_order_qty
+				value = { value = local_var:mnt_stock_order_qty multiply = local_var:mnt_ob_rescale_qty_mult floor = yes }
+			}
+		}
 		set_local_variable = {
 			name = mnt_stock_order_price
 			value = {
-				value = "variable_map(mnt_stock_bid_price_map|scope:mnt_dil_bidder)"
-				multiply = local_var:mnt_dil_ratio
+				value = "variable_map(mnt_stock_bid_price_map|scope:mnt_ob_rs_bidder)"
+				multiply = local_var:mnt_ob_rescale_px_mult
 				min = 0.5
 			}
 		}
-		mnt_stock_ob_read_map = { ACTOR = scope:mnt_dil_bidder GETTER = mnt_stock_val_bid_wallet OUT = mnt_stock_order_is_burgher }
-		mnt_stock_rescale_check_cancel = yes
-		scope:mnt_dil_bidder = { save_temporary_scope_as = mnt_stock_order_actor }
+		mnt_stock_ob_read_map = { ACTOR = scope:mnt_ob_rs_bidder GETTER = mnt_stock_val_bid_wallet OUT = mnt_stock_order_is_burgher }
+		mnt_stock_ob_rescale_check_cancel = yes
+		scope:mnt_ob_rs_bidder = { save_temporary_scope_as = mnt_stock_order_actor }
 		if = {
-			limit = { local_var:mnt_dil_cancel_bid = 1 }
+			limit = { local_var:mnt_ob_rs_cancel = 1 }
 			set_local_variable = { name = mnt_stock_order_qty value = 0 }
 			set_local_variable = { name = mnt_stock_order_price value = 0 }
 			mnt_stock_set_bid = yes
@@ -735,17 +746,34 @@ mnt_stock_rescale_single_bid = {
 		else_if = {
 			limit = {
 				has_variable_map = mnt_stock_bid_escrow_map
-				is_key_in_variable_map = { name = mnt_stock_bid_escrow_map target = scope:mnt_dil_bidder }
+				is_key_in_variable_map = { name = mnt_stock_bid_escrow_map target = scope:mnt_ob_rs_bidder }
 			}
-			mnt_stock_rescale_adjust_escrow = yes
+			mnt_stock_ob_rescale_adjust_escrow = yes
 		}
-		else = { mnt_stock_rescale_repost_bid = yes }
+		else = { mnt_stock_ob_rescale_repost_bid = yes }
+	}
+}
+
+# Scope: country (company). Unified resting-bid rescaler for stock splits & dilution.
+# In: local_var:mnt_ob_rescale_qty_mult, local_var:mnt_ob_rescale_px_mult. Out: mnt_dil_rescaled, mnt_dil_cleared.
+mnt_stock_ob_rescale_bids = {
+	save_temporary_scope_as = mnt_ob_rs_co
+	set_local_variable = { name = mnt_dil_rescaled value = 0 }
+	set_local_variable = { name = mnt_dil_cleared value = 0 }
+	if = {
+		limit = { has_variable_list = mnt_stock_bidders }
+		mnt_stock_ob_snapshot_bidders = yes
+		every_in_local_list = {
+			variable = mnt_ob_bidders_snap
+			save_temporary_scope_as = mnt_ob_rs_bidder
+			scope:mnt_ob_rs_co = { mnt_stock_ob_rescale_one_bid = yes }
+		}
+		mnt_stock_ob_release_bidders_snap = yes
 	}
 }
 
 # Scope: country (company). Rescales all resting bids down by local_var:mnt_dil_ratio on issuance / ATM dilution.
 mnt_stock_rescale_bids_for_dilution = {
-	save_temporary_scope_as = mnt_dil_co
 	if = {
 		limit = {
 			has_local_variable = mnt_dil_ratio
@@ -753,29 +781,9 @@ mnt_stock_rescale_bids_for_dilution = {
 			local_var:mnt_dil_ratio < 1
 			has_variable_list = mnt_stock_bidders
 		}
-		clear_local_variable_list = mnt_dil_bidders_snap
-		every_in_list = {
-			variable = mnt_stock_bidders
-			add_to_local_variable_list = { name = mnt_dil_bidders_snap target = this }
-		}
-		set_local_variable = { name = mnt_dil_rescaled value = 0 }
-		set_local_variable = { name = mnt_dil_cleared value = 0 }
-		set_local_variable = { name = mnt_dil_had_in_sort value = 0 }
-		if = {
-			limit = { has_local_variable = mnt_ob_in_sort }
-			set_local_variable = { name = mnt_dil_had_in_sort value = 1 }
-		}
-		else = { set_local_variable = { name = mnt_ob_in_sort value = 1 } }
-		every_in_local_list = {
-			variable = mnt_dil_bidders_snap
-			save_temporary_scope_as = mnt_dil_bidder
-			scope:mnt_dil_co = { mnt_stock_rescale_single_bid = yes }
-		}
-		if = {
-			limit = { local_var:mnt_dil_had_in_sort = 0 }
-			remove_local_variable = mnt_ob_in_sort
-		}
-		clear_local_variable_list = mnt_dil_bidders_snap
+		set_local_variable = { name = mnt_ob_rescale_qty_mult value = 1 }
+		set_local_variable = { name = mnt_ob_rescale_px_mult value = local_var:mnt_dil_ratio }
+		mnt_stock_ob_rescale_bids = yes
 		mnt_stock_refresh_best_bid = yes
 		if = {
 			limit = {
