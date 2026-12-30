@@ -2,6 +2,32 @@
 # MnT Bank Warfare - Tier 0/1/2 Application, Subsidies, Active Lists & War Cleanup
 # ==============================================================================
 
+# Scope: any | Pillar A: seeds active war/T2 bank indices on demand if not yet ready (replaces legacy dual-path fallbacks)
+mnt_bw_ensure_active_bank_lists = {
+	if = {
+		limit = { NOT = { has_global_variable = mnt_bw_t2_list_ready } }
+		mnt_ensure_all_banks_list = yes
+		clear_global_variable_list = mnt_bw_active_t2_banks
+		clear_global_variable_list = mnt_bw_active_war_banks
+		every_in_global_list = {
+			variable = mnt_all_banks
+			limit = {
+				country_type = building
+				country_exists = this
+				has_reform = government_reform:banking_country
+				has_variable = mnt_bank_war_tier
+				var:mnt_bank_war_tier >= 1
+			}
+			add_to_global_variable_list = { name = mnt_bw_active_war_banks target = this }
+			if = {
+				limit = { var:mnt_bank_war_tier = 2 }
+				add_to_global_variable_list = { name = mnt_bw_active_t2_banks target = this }
+			}
+		}
+		set_global_variable = { name = mnt_bw_t2_list_ready value = 1 }
+	}
+}
+
 # Scope: any | adds $TARGET$ to global variable list $LIST$ if not already present
 mnt_bw_add_to_global_list = {
 	if = {
@@ -26,27 +52,21 @@ mnt_bw_remove_from_global_list = {
 	}
 }
 
-# Scope: country (giver) | removes one-way relation_type:$REL$ to scope:mnt_bw_rel_tgt if currently given
-mnt_bw_remove_one_given_relation = {
-	if = {
-		limit = { giving_scripted_relation = { type = relation_type:$REL$ target = scope:mnt_bw_rel_tgt } }
-		remove_relation = { first = scope:mnt_bw_rel_giver second = scope:mnt_bw_rel_tgt type = relation_type:$REL$ }
-	}
-}
-
 # Scope: country (giver) | removes all one-way relation_type:$REL$ given by this country
 mnt_bw_remove_all_relations = {
 	save_temporary_scope_as = mnt_bw_rel_giver
 	clear_local_variable_list = mnt_bw_rel_targets
 	every_related_country = {
 		type = $REL$
-		limit = { country_exists = this }
+		limit = {
+			country_exists = this
+			scope:mnt_bw_rel_giver = { giving_scripted_relation = { type = relation_type:$REL$ target = prev } }
+		}
 		add_to_local_variable_list = { name = mnt_bw_rel_targets target = this }
 	}
 	every_in_local_list = {
 		variable = mnt_bw_rel_targets
-		save_temporary_scope_as = mnt_bw_rel_tgt
-		scope:mnt_bw_rel_giver = { mnt_bw_remove_one_given_relation = { REL = $REL$ } }
+		remove_relation = { first = scope:mnt_bw_rel_giver second = this type = relation_type:$REL$ }
 	}
 	clear_local_variable_list = mnt_bw_rel_targets
 }
@@ -59,8 +79,13 @@ mnt_bw_abort_active_war_support = {
 		mnt_bank_war_cleanup = yes
 	}
 	else_if = {
+		limit = { has_variable = mnt_bank_war_tier var:mnt_bank_war_tier >= 2 at_war = no }
+		set_local_variable = { name = mnt_bw_clean_reason value = 3 }
+		mnt_bank_war_cleanup = yes
+	}
+	else_if = {
 		limit = { has_variable = mnt_bank_war_tier var:mnt_bank_war_tier >= 2 }
-		mnt_bank_war_abort_foreign_tier2_support = yes
+		mnt_bank_war_dismiss_mercs_and_subsidy = yes
 	}
 }
 
@@ -125,16 +150,6 @@ mnt_bw_ev1_commit_tier = {
 	}
 }
 
-# Scope: country (bank) | runs compact scoring or compelled Tier-2 entry from ev2
-mnt_bw_ev2_apply_on_bank = {
-	if = {
-		limit = { mnt_bw_bank_below_tier_2 = yes }
-		set_local_variable = { name = mnt_bw_compact_tier value = $COMPACT$ }
-		if = { limit = { always = $COMPEL$ } mnt_bank_apply_war_tier_2 = yes }
-		else = { mnt_bank_compute_war_score = yes mnt_bw_apply_chosen_tier = yes }
-	}
-}
-
 # Scope: country (patron) | evaluates bank war score with Seizure Compact $COMPACT$ (1|2|3), or compels Tier 2 ($COMPEL$ = yes)
 mnt_bw_ev2_apply_compact = {
 	set_local_variable = { name = mnt_suppress_debug_log value = 1 }
@@ -145,11 +160,16 @@ mnt_bw_ev2_apply_compact = {
 				mnt_bw_ev2_valid = { REQUIRE_LINK = no }
 			}
 			trigger_else = { mnt_bw_ev2_valid = { REQUIRE_LINK = yes } }
+			scope:mnt_bw_ev_bank = { mnt_bw_bank_below_tier_2 = yes }
 		}
 		save_temporary_scope_as = mnt_bw_patron
 		scope:mnt_bw_ev_opp = { save_temporary_scope_as = mnt_bw_opponent }
 		scope:mnt_bw_ev_war = { save_temporary_scope_as = mnt_bw_war }
-		scope:mnt_bw_ev_bank = { mnt_bw_ev2_apply_on_bank = { COMPACT = $COMPACT$ COMPEL = $COMPEL$ } }
+		scope:mnt_bw_ev_bank = {
+			set_local_variable = { name = mnt_bw_compact_tier value = $COMPACT$ }
+			if = { limit = { always = $COMPEL$ } mnt_bank_apply_war_tier_2 = yes }
+			else = { mnt_bank_compute_war_score = yes mnt_bw_apply_chosen_tier = yes }
+		}
 	}
 }
 
@@ -161,6 +181,19 @@ mnt_bw_save_war_event_scopes = {
 	if = {
 		limit = { exists = scope:mnt_bw_war }
 		scope:mnt_bw_war = { save_scope_as = mnt_bw_ev_war }
+	}
+}
+
+# Scope: country (bank) | notifies human patron via mnt_bank_war.18 on patronage break ($PATRON$, $REASON$)
+mnt_bw_fire_ev18_break = {
+	if = {
+		limit = { $PATRON$ = { country_exists = this is_ai = no } }
+		save_scope_as = mnt_bw_ev_bank
+		save_scope_value_as = { name = mnt_bw_ev_break_reason value = $REASON$ }
+		$PATRON$ = {
+			save_scope_as = mnt_bw_ev_patron
+			trigger_event_non_silently = { id = mnt_bank_war.18 }
+		}
 	}
 }
 
@@ -188,10 +221,32 @@ mnt_bw_notify_human_war_entry = {
 	}
 }
 
-# Scope: country (declining bank) | fires event 4 to human patron if patronage still active
-mnt_bw_t0_notify_human_patron = {
+# Scope: country (bank) | Tier 0 (Sit Out), opinion hit, notify human Patron
+mnt_bank_apply_war_tier_0 = {
+	set_local_variable = { name = mnt_bw_t0_declined value = 0 }
+	if = {
+		limit = { mnt_bw_bank_at_tier_0 = yes }
+		set_local_variable = { name = mnt_bw_t0_declined value = 1 }
+		save_temporary_scope_as = mnt_bw_decliner
+		set_variable = { name = mnt_bank_war_declined_cd value = 1 days = 365 }
+		scope:mnt_bw_patron = {
+			add_opinion = { target = scope:mnt_bw_decliner modifier = opinion_mnt_bank_patron_refused_cta }
+		}
+		if = {
+			limit = { mnt_bank_war_debug_enabled = yes }
+			set_local_variable = { name = mnt_bw_log_c3 value = scope:mnt_bw_opponent }
+			scope:mnt_bw_patron = {
+				debug_log = "MNT-BankWar [GetCurrentYear] BANK-DECLINE-WAR bank=[PREV.GetCountry.GetTag] patron=[THIS.GetCountry.GetTag] opp=[SCOPE.GetLocalVariable('mnt_bw_log_c3').GetCountry.GetTag] tier=0"
+			}
+		}
+	}
+	else_if = {
+		limit = { has_variable = mnt_bank_war_tier var:mnt_bank_war_tier = 1 }
+		set_variable = { name = mnt_bank_war_declined_cd value = 1 days = 365 }
+	}
 	if = {
 		limit = {
+			local_var:mnt_bw_t0_declined = 1
 			scope:mnt_bw_patron = {
 				is_human = yes
 				giving_scripted_relation = { type = relation_type:mnt_bank_patronage target = scope:mnt_bw_decliner }
@@ -205,53 +260,16 @@ mnt_bw_t0_notify_human_patron = {
 	}
 }
 
-# Scope: country (bank) | Tier 0 (Sit Out), opinion hit, notify human Patron
-mnt_bank_apply_war_tier_0 = {
-	if = {
-		limit = { mnt_bw_bank_at_tier_0 = yes }
-		save_temporary_scope_as = mnt_bw_decliner
-		set_variable = { name = mnt_bank_war_declined_cd value = 1 days = 365 }
-		scope:mnt_bw_patron = {
-			add_opinion = { target = scope:mnt_bw_decliner modifier = opinion_mnt_bank_patron_refused_cta }
-		}
-		if = {
-			limit = { mnt_bank_war_debug_enabled = yes }
-			set_local_variable = { name = mnt_bw_log_c3 value = scope:mnt_bw_opponent }
-			scope:mnt_bw_patron = {
-				debug_log = "MNT-BankWar [GetCurrentYear] BANK-DECLINE-WAR bank=[PREV.GetCountry.GetTag] patron=[THIS.GetCountry.GetTag] opp=[SCOPE.GetLocalVariable('mnt_bw_log_c3').GetCountry.GetTag] tier=0"
-			}
-		}
-		mnt_bw_t0_notify_human_patron = yes
-	}
-	else_if = {
-		limit = { has_variable = mnt_bank_war_tier var:mnt_bank_war_tier = 1 }
-		set_variable = { name = mnt_bank_war_declined_cd value = 1 days = 365 }
-	}
-}
-
 # Scope: country (bank) | clears mnt_bank_war_subsidy_rate and removes any active mnt_bank_war_subsidy relation given by this bank
 mnt_bank_war_clear_subsidy_relation = {
 	set_variable = { name = mnt_bank_war_subsidy_rate value = 0 }
 	mnt_bw_remove_all_relations = { REL = mnt_bank_war_subsidy }
 }
 
-# Scope: country (bank) | creates mnt_bank_war_subsidy relation to scope:mnt_bw_sub_target if absent
-mnt_bw_sync_subsidy_create = {
-	if = {
-		limit = {
-			NOT = { giving_scripted_relation = { type = relation_type:mnt_bank_war_subsidy target = scope:mnt_bw_sub_target } }
-		}
-		create_relation = {
-			first = scope:mnt_bw_sub_bank
-			second = scope:mnt_bw_sub_target
-			type = relation_type:mnt_bank_war_subsidy
-		}
-	}
-}
-
 # Scope: country (bank) | syncs war subsidy rate & engine relation to scope:mnt_bw_sub_target
 mnt_bank_war_sync_subsidy_relation = {
 	save_temporary_scope_as = mnt_bw_sub_bank
+	set_local_variable = { name = mnt_bw_sub_ok value = 0 }
 	if = {
 		limit = {
 			exists = scope:mnt_bw_sub_target
@@ -261,9 +279,20 @@ mnt_bank_war_sync_subsidy_relation = {
 		}
 		# Set rate BEFORE create_relation so will_expire_trigger sees a valid positive rate immediately.
 		set_variable = { name = mnt_bank_war_subsidy_rate value = local_var:mnt_bw_sub_rate }
-		mnt_bw_sync_subsidy_create = yes
+		set_local_variable = { name = mnt_bw_sub_ok value = 1 }
 	}
 	else = { mnt_bank_war_clear_subsidy_relation = yes }
+	if = {
+		limit = {
+			local_var:mnt_bw_sub_ok = 1
+			NOT = { giving_scripted_relation = { type = relation_type:mnt_bank_war_subsidy target = scope:mnt_bw_sub_target } }
+		}
+		create_relation = {
+			first = scope:mnt_bw_sub_bank
+			second = scope:mnt_bw_sub_target
+			type = relation_type:mnt_bank_war_subsidy
+		}
+	}
 }
 
 # Scope: country (bank) | pulls initial liquidity if needed and sets Day-1 Tier-1 war subsidy rate for scope:mnt_bw_patron
@@ -346,88 +375,6 @@ mnt_bank_apply_war_tier_1 = {
 	}
 }
 
-# Scope: country (war leader) | saves this country as scope:mnt_bw_side_wl if alive and distinct from patron
-mnt_bw_t2_pick_wl_if_other = {
-	if = {
-		limit = {
-			country_exists = this
-			NOT = { this = scope:mnt_bw_patron }
-		}
-		save_temporary_scope_as = mnt_bw_side_wl
-		set_local_variable = { name = mnt_bw_has_wl value = 1 }
-	}
-}
-
-# Scope: war | sets scope:mnt_bw_side_wl and local_var:mnt_bw_has_wl = 1 if patron's war leader differs
-mnt_bw_t2_find_side_war_leader = {
-	set_local_variable = { name = mnt_bw_has_wl value = 0 }
-	if = {
-		limit = {
-			any_attacker = { this = scope:mnt_bw_patron }
-			exists = attacker_leader
-		}
-		attacker_leader = { mnt_bw_t2_pick_wl_if_other = yes }
-	}
-	else_if = {
-		limit = {
-			any_defender = { this = scope:mnt_bw_patron }
-			exists = defender_leader
-		}
-		defender_leader = { mnt_bw_t2_pick_wl_if_other = yes }
-	}
-}
-
-# Scope: country (opposing Tier-2 bank) | marks both this bank and scope:mnt_bw_joiner as having seen an enemy bank
-mnt_bw_t2_mark_enemy_pair = {
-	set_variable = { name = mnt_bank_war_saw_enemy_bank value = 1 }
-	scope:mnt_bw_joiner = { set_variable = { name = mnt_bank_war_saw_enemy_bank value = 1 } }
-}
-
-# Scope: any | iterates active Tier-2 banks in scope:mnt_bw_war (or war participants on legacy saves) matching $PRED$
-mnt_bw_for_each_active_t2_in_war = {
-	if = {
-		limit = { has_global_variable = mnt_bw_t2_list_ready has_global_variable_list = mnt_bw_active_t2_banks }
-		every_in_global_list = {
-			variable = mnt_bw_active_t2_banks
-			limit = { $PRED$ = yes scope:mnt_bw_war = { is_in_war = prev } }
-			$EFFECT$ = yes
-		}
-	}
-	else_if = {
-		limit = { NOT = { has_global_variable = mnt_bw_t2_list_ready } }
-		scope:mnt_bw_war = {
-			every_war_participant = {
-				limit = { $PRED$ = yes }
-				$EFFECT$ = yes
-			}
-		}
-	}
-}
-
-# Scope: country (bank) | flags opposing Tier-2 banks in scope:mnt_bw_war with mnt_bank_war_saw_enemy_bank
-mnt_bw_t2_flag_opposing_banks = {
-	mnt_bw_for_each_active_t2_in_war = { PRED = mnt_bw_is_opposing_t2_bank EFFECT = mnt_bw_t2_mark_enemy_pair }
-}
-
-# Scope: country (bank) | releases matching 75% lobby war escrow to patron and clears lobby war vars
-mnt_bw_t2_release_lobby_escrow = {
-	if = {
-		limit = {
-			mnt_bank_is_private_bank = yes
-			has_variable = mnt_bank_lobby_war_patron
-			var:mnt_bank_lobby_war_patron ?= scope:mnt_bw_patron
-			has_variable = mnt_bank_lobby_war_escrow
-			var:mnt_bank_lobby_war_escrow > 0
-			scope:mnt_bw_patron = {
-				country_exists = this
-				giving_scripted_relation = { type = relation_type:mnt_bank_patronage target = scope:mnt_bw_joiner }
-			}
-		}
-		mnt_bw_pay_gold_keep_floor = { TARGET = scope:mnt_bw_patron AMOUNT = var:mnt_bank_lobby_war_escrow FLOOR = 100 }
-	}
-	mnt_bw_clear_lobby_war_vars = yes
-}
-
 # Scope: country (bank) | initializes Tier-2 state, registers active indices, prunes occupied branches & releases lobby escrow
 mnt_bw_t2_init_state = {
 	set_variable = { name = mnt_bank_war_tier value = 2 }
@@ -453,10 +400,40 @@ mnt_bw_t2_init_state = {
 	set_variable = { name = mnt_bank_war_seized_gold value = 0 }
 	set_variable = { name = mnt_bank_war_saw_enemy_bank value = 0 }
 	mnt_bw_prune_occ_branches = { KEEP_TRIG = mnt_bw_occ_loc_keep_on_t2_join }
-	mnt_bw_t2_flag_opposing_banks = yes
+	mnt_bw_ensure_active_bank_lists = yes
+	if = {
+		limit = { has_global_variable_list = mnt_bw_active_t2_banks }
+		every_in_global_list = {
+			variable = mnt_bw_active_t2_banks
+			limit = {
+				scope:mnt_bw_war = { is_in_war = prev }
+				NOT = { this = scope:mnt_bw_joiner }
+				mnt_bank_is_seizable_belligerent = yes
+				is_at_war_with = scope:mnt_bw_joiner
+			}
+			set_variable = { name = mnt_bank_war_saw_enemy_bank value = 1 }
+			scope:mnt_bw_joiner = { set_variable = { name = mnt_bank_war_saw_enemy_bank value = 1 } }
+		}
+	}
+	if = {
+		limit = {
+			has_variable = mnt_bank_lobby_war_target
+			var:mnt_bank_lobby_war_target ?= scope:mnt_bw_opponent
+			mnt_bank_is_private_bank = yes
+			has_variable = mnt_bank_lobby_war_patron
+			var:mnt_bank_lobby_war_patron ?= scope:mnt_bw_patron
+			has_variable = mnt_bank_lobby_war_escrow
+			var:mnt_bank_lobby_war_escrow > 0
+			scope:mnt_bw_patron = {
+				country_exists = this
+				giving_scripted_relation = { type = relation_type:mnt_bank_patronage target = scope:mnt_bw_joiner }
+			}
+		}
+		mnt_bw_pay_gold_keep_floor = { TARGET = scope:mnt_bw_patron AMOUNT = var:mnt_bank_lobby_war_escrow FLOOR = 100 }
+	}
 	if = {
 		limit = { has_variable = mnt_bank_lobby_war_target var:mnt_bank_lobby_war_target ?= scope:mnt_bw_opponent }
-		mnt_bw_t2_release_lobby_escrow = yes
+		mnt_bw_clear_lobby_war_vars = yes
 	}
 }
 
@@ -490,22 +467,16 @@ mnt_bw_t2_post_join = {
 		set_local_variable = { name = mnt_bw_is_reinforce value = 0 }
 		mnt_bank_raise_war_mercenaries = yes
 	}
+	set_local_variable = { name = mnt_bw_pat_kind value = 2 }
 	if = {
 		limit = { is_subject_type = state_bank }
-		mnt_bw_notify_human_war_entry = {
-			PAT_CD = mnt_bank_war_pat_t2_notif_cd
-			PAT_KIND = 3
-			OPP_CD = mnt_bank_war_opp_t2_notif_cd
-			TIER = 2
-		}
+		set_local_variable = { name = mnt_bw_pat_kind value = 3 }
 	}
-	else = {
-		mnt_bw_notify_human_war_entry = {
-			PAT_CD = mnt_bank_war_pat_t2_notif_cd
-			PAT_KIND = 2
-			OPP_CD = mnt_bank_war_opp_t2_notif_cd
-			TIER = 2
-		}
+	mnt_bw_notify_human_war_entry = {
+		PAT_CD = mnt_bank_war_pat_t2_notif_cd
+		PAT_KIND = local_var:mnt_bw_pat_kind
+		OPP_CD = mnt_bank_war_opp_t2_notif_cd
+		TIER = 2
 	}
 	mnt_bank_trigger_counter_calls = yes
 }
@@ -518,7 +489,25 @@ mnt_bw_t2_try_join_war = {
 			NOT = { is_at_war_with = scope:mnt_bw_opponent }
 			NOT = { scope:mnt_bw_war = { is_in_war = scope:mnt_bw_joiner } }
 		}
-		scope:mnt_bw_war = { mnt_bw_t2_find_side_war_leader = yes }
+		set_local_variable = { name = mnt_bw_has_wl value = 0 }
+		if = {
+			limit = {
+				scope:mnt_bw_war = { is_an_attacker = scope:mnt_bw_patron exists = attacker_leader }
+				NOT = { scope:mnt_bw_war.attacker_leader ?= scope:mnt_bw_patron }
+				scope:mnt_bw_war.attacker_leader ?= { country_exists = this }
+			}
+			scope:mnt_bw_war.attacker_leader = { save_temporary_scope_as = mnt_bw_side_wl }
+			set_local_variable = { name = mnt_bw_has_wl value = 1 }
+		}
+		else_if = {
+			limit = {
+				scope:mnt_bw_war = { is_a_defender = scope:mnt_bw_patron exists = defender_leader }
+				NOT = { scope:mnt_bw_war.defender_leader ?= scope:mnt_bw_patron }
+				scope:mnt_bw_war.defender_leader ?= { country_exists = this }
+			}
+			scope:mnt_bw_war.defender_leader = { save_temporary_scope_as = mnt_bw_side_wl }
+			set_local_variable = { name = mnt_bw_has_wl value = 1 }
+		}
 		if = {
 			limit = { local_var:mnt_bw_has_wl = 1 }
 			join_war_with = { target = scope:mnt_bw_side_wl war = scope:mnt_bw_war call_in_subjects = no }
@@ -529,60 +518,58 @@ mnt_bw_t2_try_join_war = {
 # Scope: country (bank) | applies Tier 2 co-belligerent entry, releases matching lobby escrow, raises mercs
 mnt_bank_apply_war_tier_2 = {
 	save_temporary_scope_as = mnt_bw_tier2_bank
+	set_local_variable = { name = mnt_bw_t2_try value = 0 }
 	if = {
 		limit = {
 			mnt_bw_bank_below_tier_2 = yes
 			NOT = { mnt_bw_has_hostile_corporate_kin = { PATRON = scope:mnt_bw_patron } }
 		}
 		save_temporary_scope_as = mnt_bw_joiner
+		set_local_variable = { name = mnt_bw_t2_try value = 1 }
 		if = {
 			limit = { NOT = { is_at_war_with = scope:mnt_bw_opponent } }
 			mnt_bw_t2_try_join_war = yes
 		}
-		if = {
-			limit = { mnt_bw_t2_joined_war_ok = yes }
-			mnt_bw_t2_init_state = yes
-			mnt_bw_t2_post_join = yes
-		}
-		else_if = {
-			limit = { mnt_bank_war_debug_enabled = yes }
-			set_local_variable = { name = mnt_bw_log_c3 value = scope:mnt_bw_opponent }
-			scope:mnt_bw_patron = {
-				debug_log = "MNT-BankWar [GetCurrentYear] BANK-JOIN-WAR-FAILED bank=[PREV.GetCountry.GetTag] patron=[THIS.GetCountry.GetTag] opp=[SCOPE.GetLocalVariable('mnt_bw_log_c3').GetCountry.GetTag] note=join_war_with_rejected_by_engine"
+	}
+	if = {
+		limit = {
+			local_var:mnt_bw_t2_try = 1
+			OR = {
+				is_at_war_with = scope:mnt_bw_opponent
+				scope:mnt_bw_war = { is_in_war = scope:mnt_bw_joiner }
 			}
 		}
+		mnt_bw_t2_init_state = yes
+		mnt_bw_t2_post_join = yes
 	}
-}
-
-# Scope: country (bank) | dismisses & destroys saved scope:mnt_bw_dm_merc
-mnt_bw_dismiss_saved_merc = {
-	if = {
-		limit = { scope:mnt_bw_dm_merc = { has_customer = yes } }
-		scope:mnt_bw_dm_merc = {
-			customer = { dismiss_mercenary = scope:mnt_bw_dm_merc }
+	else_if = {
+		limit = { local_var:mnt_bw_t2_try = 1 mnt_bank_war_debug_enabled = yes }
+		set_local_variable = { name = mnt_bw_log_c3 value = scope:mnt_bw_opponent }
+		scope:mnt_bw_patron = {
+			debug_log = "MNT-BankWar [GetCurrentYear] BANK-JOIN-WAR-FAILED bank=[PREV.GetCountry.GetTag] patron=[THIS.GetCountry.GetTag] opp=[SCOPE.GetLocalVariable('mnt_bw_log_c3').GetCountry.GetTag] note=join_war_with_rejected_by_engine"
 		}
-	}
-	if = {
-		limit = { scope:mnt_bw_dm_merc = { is_carrying_or_loaded_unit = no } }
-		destroy_mercenary = scope:mnt_bw_dm_merc
-	}
-	if = {
-		limit = { has_local_variable = mnt_bw_dismissed }
-		change_local_variable = { name = mnt_bw_dismissed add = 1 }
 	}
 }
 
 # Scope: country (bank) | dismisses, destroys, and removes merc slot variable $VAR$
 mnt_bw_dismiss_merc_slot = {
 	if = {
-		limit = { has_variable = $VAR$ }
+		limit = { has_variable = $VAR$ exists = var:$VAR$ }
+		var:$VAR$ = { save_temporary_scope_as = mnt_bw_dm_merc }
 		if = {
-			limit = { exists = var:$VAR$ }
-			var:$VAR$ = { save_temporary_scope_as = mnt_bw_dm_merc }
-			if = { limit = { exists = scope:mnt_bw_dm_merc } mnt_bw_dismiss_saved_merc = yes }
+			limit = { scope:mnt_bw_dm_merc = { has_customer = yes } }
+			scope:mnt_bw_dm_merc = { customer = { dismiss_mercenary = scope:mnt_bw_dm_merc } }
 		}
-		remove_variable = $VAR$
+		if = {
+			limit = { scope:mnt_bw_dm_merc = { is_carrying_or_loaded_unit = no } }
+			destroy_mercenary = scope:mnt_bw_dm_merc
+		}
+		if = {
+			limit = { has_local_variable = mnt_bw_dismissed }
+			change_local_variable = { name = mnt_bw_dismissed add = 1 }
+		}
 	}
+	if = { limit = { has_variable = $VAR$ } remove_variable = $VAR$ }
 }
 
 # Scope: country (bank) | prunes mnt_bank_war_occupied_branches keeping locations matching $KEEP_TRIG$ and updates count
@@ -617,18 +604,6 @@ mnt_bw_prune_occ_branches = {
 	clear_local_variable_list = mnt_bw_keep_occ
 }
 
-# Scope: country (bank) | records var:mnt_bank_active_war in finished_wars list and removes it
-mnt_bw_cleanup_record_finished_war = {
-	if = {
-		limit = {
-			exists = var:mnt_bank_active_war
-			NOT = { is_target_in_variable_list = { name = mnt_bank_war_finished_wars target = var:mnt_bank_active_war } }
-		}
-		add_to_variable_list = { name = mnt_bank_war_finished_wars target = var:mnt_bank_active_war }
-	}
-	remove_variable = mnt_bank_active_war
-}
-
 # Scope: country (bank) | local_var:mnt_bw_clean_reason (1=peace, 2=bankrupt, 3=patron_dead, 4=tier1_expired) -> cleans up mercs & war vars
 mnt_bank_war_cleanup = {
 	save_temporary_scope_as = mnt_bw_cb
@@ -653,7 +628,15 @@ mnt_bank_war_cleanup = {
 	set_variable = { name = mnt_bank_war_saw_enemy_bank value = 0 }
 	set_variable = { name = mnt_bank_compact_honored value = 0 }
 	mnt_bw_prune_occ_branches = { KEEP_TRIG = mnt_bw_occ_loc_keep_on_t1_expire }
-	if = { limit = { has_variable = mnt_bank_active_war } mnt_bw_cleanup_record_finished_war = yes }
+	if = {
+		limit = {
+			has_variable = mnt_bank_active_war
+			exists = var:mnt_bank_active_war
+			NOT = { is_target_in_variable_list = { name = mnt_bank_war_finished_wars target = var:mnt_bank_active_war } }
+		}
+		add_to_variable_list = { name = mnt_bank_war_finished_wars target = var:mnt_bank_active_war }
+	}
+	if = { limit = { has_variable = mnt_bank_active_war } remove_variable = mnt_bank_active_war }
 	if = { limit = { has_variable = mnt_bank_active_war_patron } remove_variable = mnt_bank_active_war_patron }
 	if = { limit = { has_variable = mnt_bank_active_war_opp } remove_variable = mnt_bank_active_war_opp }
 	if = { limit = { has_variable = mnt_bank_compact_tier } remove_variable = mnt_bank_compact_tier }
@@ -674,14 +657,4 @@ mnt_bank_war_dismiss_mercs_and_subsidy = {
 	set_variable = { name = mnt_bank_war_merc_mode value = 0 }
 	set_variable = { name = mnt_bank_war_merc_regs value = 0 }
 	mnt_bank_war_clear_subsidy_relation = yes
-}
-
-# Scope: country (bank) | aborts foreign Tier-2 support when bank becomes state_bank of another overlord
-mnt_bank_war_abort_foreign_tier2_support = {
-	if = {
-		limit = { at_war = no }
-		set_local_variable = { name = mnt_bw_clean_reason value = 3 }
-		mnt_bank_war_cleanup = yes
-	}
-	else = { mnt_bank_war_dismiss_mercs_and_subsidy = yes }
 }
