@@ -57,6 +57,51 @@ mnt_int_request_charter_effect = {
 
 # --- 2. mnt_offer_bank_loan ---
 
+# Scope: country (bank)
+# In/Out: $AMT$, $BUF$ -> pulls from staked vault if liquid gold < $AMT$ + $BUF$
+mnt_bank_ensure_liquid_plus_buf = {
+	set_local_variable = { name = mnt_bw_need_gold value = $AMT$ }
+	change_local_variable = { name = mnt_bw_need_gold add = $BUF$ }
+	if = {
+		limit = { gold < local_var:mnt_bw_need_gold }
+		mnt_bank_war_ensure_liquid_gold = yes
+	}
+}
+
+# Scope: any
+# In/Out: $BANK$, $HOST$ -> creates mnt_banking_charter without firing offer callback
+mnt_bank_create_charter_silent = {
+	$BANK$ = { set_variable = { name = mnt_bc_skip_offer_cb value = 1 } }
+	$HOST$ = {
+		create_relation = {
+			first = this
+			second = $BANK$
+			type = relation_type:mnt_banking_charter
+		}
+	}
+	$BANK$ = { remove_variable = mnt_bc_skip_offer_cb }
+}
+
+# Scope: country (lender bank)
+# In/Out: $BORROWER$, $AMT$, $RATE$, $OUT_GIVEN$ -> ensures liquidity (+50g), disburses tranched loan, logs ytd_loans
+mnt_bank_issue_tranched_loan_full = {
+	mnt_bank_ensure_liquid_plus_buf = { AMT = $AMT$ BUF = 50 }
+	if = {
+		limit = { gold >= $AMT$ }
+		$BORROWER$ = { save_temporary_scope_as = mnt_tl_borrower }
+		set_local_variable = { name = mnt_tl_total_amt value = $AMT$ }
+		set_local_variable = { name = mnt_tl_rate value = $RATE$ }
+		mnt_bank_give_tranched_loan = yes
+		if = {
+			limit = { local_var:mnt_tl_given = 1 }
+			mnt_bank_ai_init_telemetry = yes
+			change_variable = { name = mnt_bank_ytd_loans add = 1 }
+			save_temporary_scope_as = mnt_creditor_bank
+			set_local_variable = { name = $OUT_GIVEN$ value = 1 }
+		}
+	}
+}
+
 # Scope: any (with scope:actor = bank, scope:recipient = borrower)
 # In/Out: hidden effect body for mnt_offer_bank_loan
 mnt_int_offer_bank_loan_effect = {
@@ -65,25 +110,11 @@ mnt_int_offer_bank_loan_effect = {
 	set_local_variable = { name = mnt_loan_rate value = mnt_bank_offer_loan_interest }
 	set_local_variable = { name = mnt_loan_issued value = 0 }
 	scope:actor = {
-		set_local_variable = { name = mnt_bw_need_gold value = local_var:mnt_loan_amt }
-		change_local_variable = { name = mnt_bw_need_gold add = 50 }
-		if = {
-			limit = { gold < local_var:mnt_bw_need_gold }
-			mnt_bank_war_ensure_liquid_gold = yes
-		}
-		if = {
-			limit = { gold >= local_var:mnt_loan_amt }
-			scope:recipient = { save_temporary_scope_as = mnt_tl_borrower }
-			set_local_variable = { name = mnt_tl_total_amt value = local_var:mnt_loan_amt }
-			set_local_variable = { name = mnt_tl_rate value = local_var:mnt_loan_rate }
-			mnt_bank_give_tranched_loan = yes
-			if = {
-				limit = { local_var:mnt_tl_given = 1 }
-				mnt_bank_ai_init_telemetry = yes
-				change_variable = { name = mnt_bank_ytd_loans add = 1 }
-				save_temporary_scope_as = mnt_creditor_bank
-				set_local_variable = { name = mnt_loan_issued value = 1 }
-			}
+		mnt_bank_issue_tranched_loan_full = {
+			BORROWER = scope:recipient
+			AMT = local_var:mnt_loan_amt
+			RATE = local_var:mnt_loan_rate
+			OUT_GIVEN = mnt_loan_issued
 		}
 	}
 	if = {
@@ -95,19 +126,31 @@ mnt_int_offer_bank_loan_effect = {
 # --- 3. mnt_demand_debt_concession ---
 
 # Scope: any (with scope:actor = bank, scope:recipient = debtor)
+# In/Out: saves largest >= 30g loan owed by recipient to actor as temporary scope:loan
+mnt_int_find_largest_concession_loan = {
+	scope:actor = {
+		ordered_lent_loan = {
+			limit = {
+				borrower = scope:recipient
+				remaining_debt >= 30
+			}
+			order_by = remaining_debt
+			max = 1
+			check_range_bounds = no
+			save_temporary_scope_as = loan
+		}
+	}
+}
+
+# Scope: any (with scope:actor = bank, scope:recipient = debtor)
 # In/Out: grants Banking Charter + 1 branch in debtor's richest urban location
 mnt_int_concession_grant_charter_and_branch = {
+	mnt_bank_create_charter_silent = { BANK = scope:actor HOST = scope:recipient }
 	scope:actor = {
-		set_variable = { name = mnt_bc_skip_offer_cb value = 1 }
 		save_temporary_scope_as = mnt_credit_ai_bank_builder
 		mnt_bank_ai_pick_best_tier = yes
 	}
 	scope:recipient = {
-		create_relation = {
-			first = this
-			second = scope:actor
-			type = relation_type:mnt_banking_charter
-		}
 		ordered_owned_non_rural_location = {
 			limit = {
 				location_building_level = {
@@ -123,7 +166,6 @@ mnt_int_concession_grant_charter_and_branch = {
 		}
 	}
 	scope:actor = {
-		remove_variable = mnt_bc_skip_offer_cb
 		mnt_bank_mark_bldg_dirty = yes
 		change_variable = { name = mnt_bank_ytd_charters add = 1 }
 	}
@@ -168,22 +210,11 @@ mnt_int_concession_apply_customs_farm = {
 # Scope: any (with scope:actor = bank, scope:recipient = debtor)
 # In/Out: cancels largest qualifying loan and applies either charter+branch or customs farming
 mnt_int_demand_concession_effect = {
-	scope:actor = {
-		ordered_lent_loan = {
-			limit = {
-				borrower = scope:recipient
-				remaining_debt >= 30
-			}
-			order_by = remaining_debt
-			max = 1
-			check_range_bounds = no
-			save_temporary_scope_as = loan
-		}
-	}
+	mnt_int_find_largest_concession_loan = yes
 	if = {
 		limit = {
 			exists = scope:loan
-			scope:recipient = { NOT = { mnt_int_host_blocks_concession = yes } }
+			mnt_int_recip_allows_concession = yes
 		}
 		set_local_variable = { name = mnt_concession_debt value = scope:loan.remaining_debt }
 		scope:recipient = {
@@ -202,7 +233,7 @@ mnt_int_demand_concession_effect = {
 			mnt_int_concession_grant_charter_and_branch = yes
 		}
 		else_if = {
-			limit = { scope:recipient = { mnt_int_host_forbids_actor_access = no } }
+			limit = { mnt_int_recip_allows_actor_access = yes }
 			mnt_int_concession_apply_customs_farm = yes
 		}
 	}
@@ -211,18 +242,7 @@ mnt_int_demand_concession_effect = {
 # Scope: any (with scope:actor = bank, scope:recipient = debtor)
 # In/Out: raises interest on largest loan and cuts debtor creditworthiness on concession refusal
 mnt_int_demand_concession_reject_effect = {
-	scope:actor = {
-		ordered_lent_loan = {
-			limit = {
-				borrower = scope:recipient
-				remaining_debt >= 30
-			}
-			order_by = remaining_debt
-			max = 1
-			check_range_bounds = no
-			save_temporary_scope_as = loan
-		}
-	}
+	mnt_int_find_largest_concession_loan = yes
 	if = {
 		limit = { exists = scope:loan }
 		scope:loan = { change_loan_interest = 0.01 }
@@ -280,12 +300,7 @@ mnt_int_default_on_creditor_effect = {
 # Scope: country (bank = scope:actor)
 # In/Out: $COST$, $PAID$ -> ensures liquid gold (+50g buffer), debits $COST$, logs ytd_loans & sets local_var:$PAID$ = 1
 mnt_bank_pay_loan_purchase_cost = {
-	set_local_variable = { name = mnt_bw_need_gold value = $COST$ }
-	change_local_variable = { name = mnt_bw_need_gold add = 50 }
-	if = {
-		limit = { gold < local_var:mnt_bw_need_gold }
-		mnt_bank_war_ensure_liquid_gold = yes
-	}
+	mnt_bank_ensure_liquid_plus_buf = { AMT = $COST$ BUF = 50 }
 	if = {
 		limit = { gold >= $COST$ }
 		add_gold = { value = $COST$ multiply = -1 }
@@ -349,21 +364,10 @@ mnt_int_refinance_estate_loan_effect = {
 		limit = {
 			local_var:mnt_refi_paid = 1
 			local_var:mnt_refi_cost > 0
-			mnt_bank_lacks_charter_from = { BANK = scope:actor HOST = scope:recipient }
-			scope:recipient = { mnt_int_host_forbids_actor_access = no }
+			mnt_int_recip_can_get_concession_charter = yes
 		}
-		scope:actor = { set_variable = { name = mnt_bc_skip_offer_cb value = 1 } }
-		scope:recipient = {
-			create_relation = {
-				first = this
-				second = scope:actor
-				type = relation_type:mnt_banking_charter
-			}
-		}
-		scope:actor = {
-			remove_variable = mnt_bc_skip_offer_cb
-			change_variable = { name = mnt_bank_ytd_charters add = 1 }
-		}
+		mnt_bank_create_charter_silent = { BANK = scope:actor HOST = scope:recipient }
+		scope:actor = { change_variable = { name = mnt_bank_ytd_charters add = 1 } }
 		set_local_variable = { name = mnt_refi_charter_gained value = 1 }
 	}
 }
@@ -642,20 +646,13 @@ mnt_int_refi_populate_ai_source = {
 }
 
 # Scope: any (with scope:actor = bank)
-# In/Out: populates temporary list `source` for take_over_loan AI
+# In/Out: populates temporary list `source` for take_over_loan AI with hoisted rate/gold floors
 mnt_int_take_over_populate_ai_source = {
+	set_local_variable = { name = mnt_to_min_r value = mnt_bank_takeover_min_interest }
+	set_local_variable = { name = mnt_to_gold value = scope:actor.gold }
 	scope:actor = {
 		every_country_in_diplomatic_range = {
-			limit = {
-				NOT = { this = scope:actor }
-				num_loans > 0
-				country_tax_base > 20
-				is_during_bankruptcy = no
-				NOT = { is_at_war_with = scope:actor }
-				NOT = { is_rival_of = scope:actor }
-				NOT = { has_country_modifier = mnt_bank_credit_blacklist }
-				NOT = { has_country_modifier = recently_defaulted }
-			}
+			limit = { mnt_int_take_over_ai_source_valid = yes }
 			add_to_list = source
 		}
 	}

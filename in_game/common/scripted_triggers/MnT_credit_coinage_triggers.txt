@@ -68,38 +68,46 @@ mnt_bank_ai_debug_enabled = {
 	NOT = { has_local_variable = mnt_suppress_debug_log }
 }
 
-# Scope: country (host; expects scope:actor)
-# In/Out: $CHARTER_REL$ -> true if host already grants $CHARTER_REL$, embargoes, or blocks foreign buildings for scope:actor
-mnt_host_blocks_actor = {
-	OR = {
-		is_embargoing = scope:actor
-		giving_scripted_relation = {
-			type = relation_type:$CHARTER_REL$
-			target = scope:actor
-		}
-		giving_scripted_relation = {
-			type = relation_type:block_foreign_building
-			target = scope:actor
-		}
-	}
+# Scope: country (bank)
+# In/Out: true if banking_country is solvent and not in bank-run crisis
+mnt_bank_solvent_ready = {
+	has_reform = government_reform:banking_country
+	is_during_bankruptcy = no
+	NOT = { has_country_modifier = mnt_bank_run_crisis }
+}
+
+# Scope: country (candidate host / borrower; expects scope:actor = bank)
+# In/Out: true if real non-building, non-banking country within diplomatic range of scope:actor
+mnt_int_non_bank_in_range = {
+	is_real_country = yes
+	NOT = { country_type = building }
+	NOT = { has_reform = government_reform:banking_country }
+	within_diplomatic_range = scope:actor
 }
 
 # Scope: country (host)
-# In/Out: expects scope:actor (bank), scope:mnt_bk_allow_host -> true if host blocks bank branches
-mnt_bank_host_blocks_actor_branches = {
+# In/Out: $BANK$ -> true if host embargoes, blocks foreign buildings for, or is excluded by $BANK$
+mnt_host_blocks_bank_access = {
 	OR = {
-		is_at_war_with = scope:actor
-		scope:actor = {
-			is_subject = yes
-			overlord ?= { is_at_war_with = scope:mnt_bk_allow_host }
-		}
-		is_embargoing = scope:actor
-		has_country_modifier = mnt_bank_credit_blacklist
+		is_embargoing = $BANK$
 		giving_scripted_relation = {
 			type = relation_type:block_foreign_building
-			target = scope:actor
+			target = $BANK$
 		}
-		scope:actor = { mnt_bank_excludes_host = { HOST = scope:mnt_bk_allow_host } }
+		$BANK$ = { mnt_bank_excludes_host = { HOST = prev } }
+	}
+}
+
+# Scope: country (host / borrower)
+# In/Out: $BANK$ -> true if non-bankrupt and not defaulted, blacklisted, at war, rival, or embargoing $BANK$
+mnt_host_clean_for_bank = {
+	is_during_bankruptcy = no
+	NOR = {
+		has_country_modifier = recently_defaulted
+		has_country_modifier = mnt_bank_credit_blacklist
+		is_at_war_with = $BANK$
+		is_rival_of = $BANK$
+		is_embargoing = $BANK$
 	}
 }
 
@@ -124,7 +132,15 @@ mnt_bank_host_directly_authorizes_actor = {
 mnt_bank_host_allows_branches = {
 	exists = scope:actor
 	save_temporary_scope_as = mnt_bk_allow_host
-	NOT = { mnt_bank_host_blocks_actor_branches = yes }
+	NOR = {
+		is_at_war_with = scope:actor
+		has_country_modifier = mnt_bank_credit_blacklist
+		mnt_host_blocks_bank_access = { BANK = scope:actor }
+		scope:actor = {
+			is_subject = yes
+			overlord ?= { is_at_war_with = scope:mnt_bk_allow_host }
+		}
+	}
 	OR = {
 		mnt_bank_host_directly_authorizes_actor = yes
 		AND = {
@@ -135,40 +151,45 @@ mnt_bank_host_allows_branches = {
 }
 
 # Scope: country (bank)
-# In/Out: pure tier-unlock triggers used by worker-thread bank branch generic actions
-mnt_bank_can_build_t5 = {
-	has_advance = clearing_house_advance
-	can_build_building = building_type:mnt_clearing_bank
-}
-
-mnt_bank_can_build_t4_plus = {
-	OR = {
-		mnt_bank_can_build_t5 = yes
-		AND = {
-			has_advance = stock_exchange_advance
-			can_build_building = building_type:mnt_joint_stock_bank
-		}
+# In/Out: $TIER$ (2..5) -> O(1) cached best-tier check with live unlock fallback when unset
+mnt_bank_tier_ge = {
+	trigger_if = {
+		limit = { has_variable = mnt_bank_best_tier }
+		var:mnt_bank_best_tier >= $TIER$
+	}
+	trigger_else = {
+		mnt_bank_live_best_tier >= $TIER$
 	}
 }
 
-mnt_bank_can_build_t3_plus = {
-	OR = {
-		mnt_bank_can_build_t4_plus = yes
-		AND = {
-			has_advance = global_trade_advance
-			can_build_building = building_type:mnt_public_exchange_bank
-		}
-	}
+# Scope: country (AI bank)
+# In/Out: shared potential gate for worker-thread bank branch / trade-office generic actions
+mnt_bank_ai_action_potential = {
+	is_ai = yes
+	country_type = building
+	has_reform = government_reform:banking_country
 }
 
-mnt_bank_can_build_t2_plus = {
-	OR = {
-		mnt_bank_can_build_t3_plus = yes
-		AND = {
-			has_advance = basic_financial_instruments
-			can_build_building = building_type:mnt_deposit_bank
-		}
-	}
+# Scope: country (AI bank)
+# In/Out: shared peacetime/solvent/budget allow base for worker-thread bank generic actions
+mnt_bank_ai_action_allow_base = {
+	is_during_bankruptcy = no
+	at_war = no
+	NOT = { has_country_modifier = mnt_bank_run_crisis }
+	has_variable = mnt_bank_ai_build_budget
+	var:mnt_bank_ai_build_budget > 0
+}
+
+# Scope: country (candidate host; expects scope:actor = bank)
+# In/Out: shared host visibility filter for worker-thread bank branch & trade-office actions
+mnt_bank_ai_host_visible = {
+	country_exists = this
+	NOT = { country_type = building }
+	is_real_country = yes
+	at_war = no
+	is_during_bankruptcy = no
+	NOT = { has_country_modifier = mnt_bank_credit_blacklist }
+	mnt_bank_host_allows_branches = yes
 }
 
 # Scope: country (bank)
@@ -291,47 +312,11 @@ mnt_credit_ai_bank_location_open = {
 }
 
 # Scope: market
-# In/Out: true if market cached (or live) credit deficit is strictly positive
-mnt_credit_market_deficit_positive = {
-	trigger_if = {
-		limit = {
-			exists = location
-			location = { has_variable = mnt_bank_market_credit_deficit_cached }
-		}
-		location.var:mnt_bank_market_credit_deficit_cached > 0
-	}
-	trigger_else = {
-		mnt_bank_market_credit_deficit > 0
-	}
-}
-
-# Scope: market
-# In/Out: $VAL$ -> true if market cached (or live) credit deficit is >= $VAL$
-mnt_credit_market_deficit_ge = {
-	trigger_if = {
-		limit = {
-			exists = location
-			location = { has_variable = mnt_bank_market_credit_deficit_cached }
-		}
-		location.var:mnt_bank_market_credit_deficit_cached >= $VAL$
-	}
-	trigger_else = {
-		mnt_bank_market_credit_deficit >= $VAL$
-	}
-}
-
-# Scope: market
-# In/Out: true if market cached (or live) credit deficit is >= -0.5 (upgrade floor)
-mnt_credit_market_deficit_above_neg_half = {
-	mnt_credit_market_deficit_ge = { VAL = -0.5 }
-}
-
-# Scope: market
 # In/Out: true if market is short of credit (priority tier)
 mnt_credit_ai_bank_market_short = {
 	OR = {
 		"market_price(goods:credit)" > 10.5
-		mnt_credit_market_deficit_positive = yes
+		mnt_bank_market_credit_deficit_fast > 0
 	}
 }
 
@@ -354,7 +339,7 @@ mnt_credit_ai_bank_market_profitable = {
 			scope:actor = { mnt_credit_ai_bank_has_few_branches = yes }
 		}
 	}
-	mnt_credit_market_deficit_ge = { VAL = -0.25 }
+	mnt_bank_market_credit_deficit_fast >= -0.25
 }
 
 # Scope: location
@@ -412,26 +397,21 @@ mnt_credit_ai_trade_office_location = {
 	can_build_building = building_type:trade_office
 }
 
+# Scope: location (expects scope:actor = bank)
+# In/Out: $BTYPE$, $TIER$ -> true if actor owns $BTYPE$ here and unlocked tier >= $TIER$
+mnt_loc_has_obsolete_tier = {
+	location_building_level = { building_type = building_type:$BTYPE$ owner = scope:actor value > 0 }
+	scope:actor = { mnt_bank_tier_ge = { TIER = $TIER$ } }
+}
+
 # Scope: location
 # In/Out: expects scope:actor -> pure obsolete lower-tier branch check
 mnt_credit_ai_has_obsolete_bank = {
 	OR = {
-		AND = {
-			location_building_level = { building_type = building_type:banking_office owner = scope:actor value > 0 }
-			scope:actor = { mnt_bank_can_build_t2_plus = yes }
-		}
-		AND = {
-			location_building_level = { building_type = building_type:mnt_deposit_bank owner = scope:actor value > 0 }
-			scope:actor = { mnt_bank_can_build_t3_plus = yes }
-		}
-		AND = {
-			location_building_level = { building_type = building_type:mnt_public_exchange_bank owner = scope:actor value > 0 }
-			scope:actor = { mnt_bank_can_build_t4_plus = yes }
-		}
-		AND = {
-			location_building_level = { building_type = building_type:mnt_joint_stock_bank owner = scope:actor value > 0 }
-			scope:actor = { mnt_bank_can_build_t5 = yes }
-		}
+		mnt_loc_has_obsolete_tier = { BTYPE = banking_office TIER = 2 }
+		mnt_loc_has_obsolete_tier = { BTYPE = mnt_deposit_bank TIER = 3 }
+		mnt_loc_has_obsolete_tier = { BTYPE = mnt_public_exchange_bank TIER = 4 }
+		mnt_loc_has_obsolete_tier = { BTYPE = mnt_joint_stock_bank TIER = 5 }
 	}
 }
 
@@ -477,28 +457,54 @@ mnt_bank_spawn_location_eligible = {
 }
 
 # Scope: market
-# In/Out: $COUNT$ -> true if fewer than $COUNT$ banking countries are headquartered in this market
+# In/Out: $COUNT$ -> true if fewer than $COUNT$ banking countries are HQ'd here (O(1) local map fast-path)
 mnt_market_bank_hq_count_lt = {
-	any_in_global_list = {
-		variable = mnt_all_banks
-		country_exists = this
-		has_reform = government_reform:banking_country
-		exists = capital.market
-		capital.market = prev
-		count < $COUNT$
+	trigger_if = {
+		limit = {
+			has_local_variable = mnt_mkt_hq_map_ready
+			exists = location
+		}
+		NAND = {
+			has_local_variable_map = mnt_mkt_hq_count_map
+			is_key_in_local_variable_map = { name = mnt_mkt_hq_count_map target = location }
+			"local_variable_map(mnt_mkt_hq_count_map|location)" >= $COUNT$
+		}
 	}
-}
-
-# Scope: market
-# In/Out: true if zero banking countries are headquartered in this market
-mnt_market_has_no_bank_hq = {
-	NOT = {
+	trigger_else = {
 		any_in_global_list = {
 			variable = mnt_all_banks
 			country_exists = this
 			has_reform = government_reform:banking_country
 			exists = capital.market
 			capital.market = prev
+			count < $COUNT$
+		}
+	}
+}
+
+# Scope: market
+# In/Out: true if zero banking countries are HQ'd here (O(1) local map fast-path)
+mnt_market_has_no_bank_hq = {
+	trigger_if = {
+		limit = {
+			has_local_variable = mnt_mkt_hq_map_ready
+			exists = location
+		}
+		NAND = {
+			has_local_variable_map = mnt_mkt_hq_count_map
+			is_key_in_local_variable_map = { name = mnt_mkt_hq_count_map target = location }
+			"local_variable_map(mnt_mkt_hq_count_map|location)" > 0
+		}
+	}
+	trigger_else = {
+		NOT = {
+			any_in_global_list = {
+				variable = mnt_all_banks
+				country_exists = this
+				has_reform = government_reform:banking_country
+				exists = capital.market
+				capital.market = prev
+			}
 		}
 	}
 }

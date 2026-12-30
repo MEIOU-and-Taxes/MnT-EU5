@@ -242,13 +242,7 @@ mnt_bank_grant_founding_charter = {
 	save_temporary_scope_as = mnt_ch_grant_host
 	if = {
 		limit = { NOT = { mnt_host_charters_bank = { BANK = $BANK$ } } }
-		$BANK$ = { set_variable = { name = mnt_bc_skip_offer_cb value = 1 } }
-		create_relation = {
-			first = scope:mnt_ch_grant_host
-			second = $BANK$
-			type = relation_type:mnt_banking_charter
-		}
-		$BANK$ = { remove_variable = mnt_bc_skip_offer_cb }
+		mnt_bank_create_charter_silent = { BANK = $BANK$ HOST = scope:mnt_ch_grant_host }
 	}
 	mnt_bank_boost_founding_opinion = { TARGET = $BANK$ }
 	$BANK$ = {
@@ -516,6 +510,27 @@ mnt_bank_spawn_or_prompt_in_loc = {
 	}
 }
 
+# Scope: any (floor replenishment bucket runner)
+# In/Out: $LIST$, $ORDER$ -> iterates up to 6 markets in $LIST$ until mnt_indep_bank_count >= 3
+mnt_bank_floor_run_bucket = {
+	if = {
+		limit = {
+			local_var:mnt_indep_bank_count < 3
+			has_local_variable_list = $LIST$
+		}
+		ordered_in_local_list = {
+			variable = $LIST$
+			order_by = $ORDER$
+			max = 6
+			check_range_bounds = no
+			if = {
+				limit = { local_var:mnt_indep_bank_count < 3 }
+				location = { mnt_bank_spawn_or_prompt_in_loc = yes }
+			}
+		}
+	}
+}
+
 # Scope: any (world dynamic spawn check)
 # In/Out: replenishes independent private banks up to minimum floor of 3 (single world market scan)
 mnt_bank_dynamic_spawn_floor_replenish = {
@@ -534,19 +549,7 @@ mnt_bank_dynamic_spawn_floor_replenish = {
 			add_to_local_variable_list = { name = mnt_floor_fallback_mkts target = this }
 		}
 	}
-	if = {
-		limit = { has_local_variable_list = mnt_floor_primary_mkts }
-		ordered_in_local_list = {
-			variable = mnt_floor_primary_mkts
-			order_by = mnt_bank_floor_spawn_market_order
-			max = 6
-			check_range_bounds = no
-			if = {
-				limit = { local_var:mnt_indep_bank_count < 3 }
-				location = { mnt_bank_spawn_or_prompt_in_loc = yes }
-			}
-		}
-	}
+	mnt_bank_floor_run_bucket = { LIST = mnt_floor_primary_mkts ORDER = mnt_bank_floor_spawn_market_order }
 	if = {
 		limit = {
 			local_var:mnt_indep_bank_count < 3
@@ -737,23 +740,64 @@ mnt_bank_dynamic_spawn_scarcity_pass = {
 	}
 }
 
+# Scope: country (living banking_country)
+# In/Out: increments mnt_mkt_hq_count_map for capital market center & tallies non-state independent bank count
+mnt_bank_spawn_tally_hq_map = {
+	if = {
+		limit = { NOT = { is_subject_type = state_bank } }
+		change_local_variable = { name = mnt_indep_bank_count add = 1 }
+	}
+	if = {
+		limit = { exists = capital.market.location }
+		capital.market.location = { save_temporary_scope_as = mnt_hq_mloc }
+		set_local_variable = { name = mnt_hq_prev value = 0 }
+		if = {
+			limit = {
+				has_local_variable_map = mnt_mkt_hq_count_map
+				is_key_in_local_variable_map = { name = mnt_mkt_hq_count_map target = scope:mnt_hq_mloc }
+			}
+			set_local_variable = { name = mnt_hq_prev value = "local_variable_map(mnt_mkt_hq_count_map|scope:mnt_hq_mloc)" }
+		}
+		change_local_variable = { name = mnt_hq_prev add = 1 }
+		add_to_local_variable_map = { name = mnt_mkt_hq_count_map key = scope:mnt_hq_mloc value = local_var:mnt_hq_prev }
+	}
+}
+
+# Scope: country (player host in mnt_bank_ai.30)
+# In/Out: $IS_STATE$ (0/1) -> runs hidden incorporation for Option A (private) or Option B (state_bank)
+mnt_bank_ev_spawn_option = {
+	set_local_variable = { name = mnt_suppress_debug_log value = 1 }
+	set_local_variable = { name = mnt_spawn_tier_code value = var:mnt_pending_bank_spawn_tier }
+	set_local_variable = { name = mnt_spawn_as_state_bank value = $IS_STATE$ }
+	if = {
+		limit = { local_var:mnt_spawn_as_state_bank = 1 }
+		set_local_variable = { name = mnt_spawn_crown_cofund value = 1500 }
+		set_local_variable = { name = mnt_spawn_pure_crown value = 1 }
+	}
+	scope:mnt_spawn_loc = { mnt_bank_incorporate_in_scope_loc = yes }
+}
+
 # Scope: any (yearly gated global check)
-# In/Out: rebuilds mnt_all_banks, enforces 3-bank floor or runs scarcity spawn, and checks subsidiary splits
+# In/Out: counts banks & builds O(banks) market HQ count map, enforces 3-bank floor / scarcity spawn & subsidiary splits
 mnt_bank_global_dynamic_spawn_check = {
 	if = {
 		limit = { NOT = { has_global_variable = mnt_bank_spawn_check_cooldown } }
 		set_global_variable = { name = mnt_bank_spawn_check_cooldown value = 1 days = 330 }
 		mnt_ensure_all_banks_list = yes
 		set_local_variable = { name = mnt_indep_bank_count value = 0 }
+		if = {
+			limit = { has_local_variable_map = mnt_mkt_hq_count_map }
+			clear_local_variable_map = mnt_mkt_hq_count_map
+		}
 		every_in_global_list = {
 			variable = mnt_all_banks
 			limit = {
 				country_exists = this
 				has_reform = government_reform:banking_country
-				NOT = { is_subject_type = state_bank }
 			}
-			change_local_variable = { name = mnt_indep_bank_count add = 1 }
+			mnt_bank_spawn_tally_hq_map = yes
 		}
+		set_local_variable = { name = mnt_mkt_hq_map_ready value = 1 }
 		set_local_variable = { name = mnt_bank_dynamic_cap value = 50 }
 		if = {
 			limit = {
@@ -772,6 +816,11 @@ mnt_bank_global_dynamic_spawn_check = {
 				local_var:mnt_indep_bank_count < local_var:mnt_bank_dynamic_cap
 			}
 			mnt_bank_dynamic_spawn_scarcity_pass = yes
+		}
+		remove_local_variable = mnt_mkt_hq_map_ready
+		if = {
+			limit = { has_local_variable_map = mnt_mkt_hq_count_map }
+			clear_local_variable_map = mnt_mkt_hq_count_map
 		}
 		if = {
 			limit = { local_var:mnt_indep_bank_count < local_var:mnt_bank_dynamic_cap }
@@ -927,6 +976,19 @@ mnt_burgher_bank_upgrade_one_loc = {
 	}
 }
 
+# Scope: country
+# In/Out: $ADV$, $BTYPE$, $TIER$ -> sets local_var:mnt_bb_target_tier = $TIER$ if unset and tier is unlocked
+mnt_burgher_bank_check_tier = {
+	if = {
+		limit = {
+			local_var:mnt_bb_target_tier = 0
+			has_advance = $ADV$
+			can_build_building = building_type:$BTYPE$
+		}
+		set_local_variable = { name = mnt_bb_target_tier value = $TIER$ }
+	}
+}
+
 # Scope: country (yearly pulse)
 # In/Out: upgrades up to 4 obsolete local Burgher banking house levels per year funded from Burgher gold
 mnt_burgher_bank_yearly_upgrade = {
@@ -947,34 +1009,10 @@ mnt_burgher_bank_yearly_upgrade = {
 		}
 		save_temporary_scope_as = mnt_bb_owner
 		set_local_variable = { name = mnt_bb_target_tier value = 0 }
-		if = {
-			limit = {
-				has_advance = clearing_house_advance
-				can_build_building = building_type:mnt_burgher_clearing_bank
-			}
-			set_local_variable = { name = mnt_bb_target_tier value = 5 }
-		}
-		else_if = {
-			limit = {
-				has_advance = stock_exchange_advance
-				can_build_building = building_type:mnt_burgher_joint_stock_bank
-			}
-			set_local_variable = { name = mnt_bb_target_tier value = 4 }
-		}
-		else_if = {
-			limit = {
-				has_advance = global_trade_advance
-				can_build_building = building_type:mnt_burgher_public_exchange_bank
-			}
-			set_local_variable = { name = mnt_bb_target_tier value = 3 }
-		}
-		else_if = {
-			limit = {
-				has_advance = basic_financial_instruments
-				can_build_building = building_type:mnt_burgher_deposit_bank
-			}
-			set_local_variable = { name = mnt_bb_target_tier value = 2 }
-		}
+		mnt_burgher_bank_check_tier = { ADV = clearing_house_advance BTYPE = mnt_burgher_clearing_bank TIER = 5 }
+		mnt_burgher_bank_check_tier = { ADV = stock_exchange_advance BTYPE = mnt_burgher_joint_stock_bank TIER = 4 }
+		mnt_burgher_bank_check_tier = { ADV = global_trade_advance BTYPE = mnt_burgher_public_exchange_bank TIER = 3 }
+		mnt_burgher_bank_check_tier = { ADV = basic_financial_instruments BTYPE = mnt_burgher_deposit_bank TIER = 2 }
 		if = {
 			limit = {
 				local_var:mnt_bb_target_tier >= 2

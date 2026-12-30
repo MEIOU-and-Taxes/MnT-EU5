@@ -283,8 +283,26 @@ mnt_bank_bbr_record_branch_drain = {
 	}
 }
 
+# Scope: building (foreign bank branch in Pass 1)
+# In/Out: tracks lowest-profit glutted branch (<5g credit, <0.12g profit) for deferred post-loop pruning
+mnt_bank_bbr_check_prune_cand = {
+	if = {
+		limit = {
+			exists = location.market
+			location.market = { "market_price(goods:credit)" < 5.0 }
+			OR = {
+				NOT = { location ?= scope:mnt_bbr_bank.capital }
+				building_level > 1
+			}
+		}
+		save_temporary_scope_as = mnt_bbr_prune_bldg
+		set_local_variable = { name = mnt_bbr_prune_prof value = local_var:mnt_bbr_b_prof }
+		set_local_variable = { name = mnt_bbr_prune_found value = 1 }
+	}
+}
+
 # Scope: building (foreign bank branch)
-# In/Out: tallies levels, gross profit, host repatriation share, and per-location drain map
+# In/Out: tallies levels, gross profit, host repatriation share, per-location drain map & worst glutted prune candidate
 mnt_bank_bbr_accum_one_branch = {
 	change_local_variable = { name = mnt_bbr_lvls add = building_level }
 	set_local_variable = { name = mnt_bbr_b_prof value = building_profit }
@@ -305,6 +323,14 @@ mnt_bank_bbr_accum_one_branch = {
 			mnt_bank_bbr_compute_host_share = yes
 		}
 		mnt_bank_bbr_record_branch_drain = yes
+	}
+	if = {
+		limit = {
+			local_var:mnt_bbr_want_prune = 1
+			local_var:mnt_bbr_b_prof < 0.12
+			local_var:mnt_bbr_b_prof < local_var:mnt_bbr_prune_prof
+		}
+		mnt_bank_bbr_check_prune_cand = yes
 	}
 }
 
@@ -344,43 +370,25 @@ mnt_bank_bbr_debit_loc = {
 }
 
 # Scope: location (host city in mnt_bbr_drain_locs)
-# In/Out: debits full-period branch profit zero-sum from location's mnt_wealth_pool
-mnt_bank_bbr_drain_full_one_loc = {
+# In/Out: $CAP$, $SCALE$, $ACCUM$ -> debits scaled branch profit from location's mnt_wealth_pool up to $CAP$ - $ACCUM$
+mnt_bank_bbr_drain_one_loc = {
 	mnt_bank_bbr_read_loc_avail = yes
 	if = {
 		limit = { local_var:mnt_bbr_loc_avail > 0.01 }
 		set_local_variable = {
 			name = mnt_bbr_rem_cap
-			value = { value = local_var:mnt_bbr_max_cap subtract = local_var:mnt_bbr_collected min = 0 }
+			value = { value = $CAP$ subtract = local_var:$ACCUM$ min = 0 }
 		}
 		set_local_variable = {
 			name = mnt_bbr_actual_drain
-			value = { value = local_var:mnt_bbr_loc_avail max = local_var:mnt_bbr_rem_cap min = 0 }
-		}
-		mnt_bank_bbr_debit_loc = { AMT = local_var:mnt_bbr_actual_drain ACCUM = mnt_bbr_collected }
-	}
-}
-
-# Scope: location (host city in mnt_bbr_drain_locs)
-# In/Out: debits proportional incremental delta during off-bucket dirty refresh
-mnt_bank_bbr_drain_extra_one_loc = {
-	mnt_bank_bbr_read_loc_avail = yes
-	if = {
-		limit = { local_var:mnt_bbr_loc_avail > 0.01 }
-		set_local_variable = {
-			name = mnt_bbr_need_rem
-			value = { value = local_var:mnt_bbr_need_extra subtract = local_var:mnt_bbr_extra_drained min = 0 }
-		}
-		set_local_variable = {
-			name = mnt_bbr_loc_drain
 			value = {
 				value = local_var:mnt_bbr_loc_avail
-				multiply = local_var:mnt_bbr_extra_scale
-				max = local_var:mnt_bbr_need_rem
+				multiply = $SCALE$
+				max = local_var:mnt_bbr_rem_cap
 				min = 0
 			}
 		}
-		mnt_bank_bbr_debit_loc = { AMT = local_var:mnt_bbr_loc_drain ACCUM = mnt_bbr_extra_drained }
+		mnt_bank_bbr_debit_loc = { AMT = local_var:mnt_bbr_actual_drain ACCUM = $ACCUM$ }
 	}
 }
 
@@ -419,7 +427,11 @@ mnt_bank_bbr_drain_incremental_delta = {
 		set_local_variable = { name = mnt_bbr_extra_drained value = 0 }
 		every_in_local_list = {
 			variable = mnt_bbr_drain_locs
-			mnt_bank_bbr_drain_extra_one_loc = yes
+			mnt_bank_bbr_drain_one_loc = {
+				CAP = local_var:mnt_bbr_need_extra
+				SCALE = local_var:mnt_bbr_extra_scale
+				ACCUM = mnt_bbr_extra_drained
+			}
 		}
 		set_local_variable = {
 			name = mnt_bbr_collected
@@ -431,8 +443,22 @@ mnt_bank_bbr_drain_incremental_delta = {
 	}
 }
 
+# Scope: building (worst glutted branch candidate from Pass 1, post-loop Edge-14 safe)
+# In/Out: logs glut prune if debug enabled and decrements building level by 1
+mnt_bank_bbr_apply_deferred_prune = {
+	if = {
+		limit = { mnt_bank_ai_debug_enabled = yes }
+		location = {
+			scope:mnt_bbr_bank = {
+				debug_log = "MNT-BankAI [GetCurrentYear] BRANCH-PRUNE-GLUT bank=[THIS.GetCountry.GetTag] loc=[PREV.GetLocation.GetNameWithNoTooltip] profit=[SCOPE.GetLocalVariable('mnt_bbr_prune_prof').GetValue|2]"
+			}
+		}
+	}
+	change_building_level = -1
+}
+
 # Scope: country (banking_country)
-# In/Out: writes cached monthly repatriation, 4-way live P&L breakdown, and prunes 1 glutted AI branch
+# In/Out: writes cached monthly repatriation, 4-way live P&L breakdown, and applies deferred glutted-branch prune
 mnt_bank_bbr_commit_pnl_and_prune = {
 	if = {
 		limit = { local_var:mnt_bbr_collected > 0.01 }
@@ -470,45 +496,13 @@ mnt_bank_bbr_commit_pnl_and_prune = {
 	}
 	if = {
 		limit = {
-			local_var:mnt_bbr_on_bucket = 1
-			is_ai = yes
+			local_var:mnt_bbr_prune_found = 1
 			local_var:mnt_bbr_lvls > 1
+			exists = scope:mnt_bbr_prune_bldg
 		}
-		mnt_bank_bbr_prune_glutted_branch = yes
+		scope:mnt_bbr_prune_bldg = { mnt_bank_bbr_apply_deferred_prune = yes }
 	}
 	set_variable = { name = mnt_stock_bldg_nav_dirty value = 1 }
-}
-
-# Scope: country (AI banking_country with > 1 branch level)
-# In/Out: prunes 1 unprofitable branch level in a glutted market (price < 5g, profit < 0.12g)
-mnt_bank_bbr_prune_glutted_branch = {
-	ordered_owned_foreign_building = {
-		limit = {
-			building_level > 0
-			exists = location
-			exists = location.market
-			building_type = { has_tag = mnt_foreign_bank_building }
-			building_profit < 0.12
-			location.market = { "market_price(goods:credit)" < 5.0 }
-			OR = {
-				NOT = { location ?= scope:mnt_bbr_bank.capital }
-				building_level > 1
-			}
-		}
-		order_by = { value = building_profit multiply = -1 }
-		max = 1
-		check_range_bounds = no
-		set_local_variable = { name = mnt_bbr_prune_prof value = building_profit }
-		if = {
-			limit = { mnt_bank_ai_debug_enabled = yes }
-			location = {
-				scope:mnt_bbr_bank = {
-					debug_log = "MNT-BankAI [GetCurrentYear] BRANCH-PRUNE-GLUT bank=[THIS.GetCountry.GetTag] loc=[PREV.GetLocation.GetNameWithNoTooltip] profit=[SCOPE.GetLocalVariable('mnt_bbr_prune_prof').GetValue|2]"
-				}
-			}
-		}
-		change_building_level = -1
-	}
 }
 
 # Scope: country (solvent banking_country due for repatriation)
@@ -568,6 +562,20 @@ mnt_bank_bbr_execute_repatriation = {
 		}
 		set_local_variable = { name = mnt_bbr_has_ovl value = 1 }
 	}
+	set_local_variable = { name = mnt_bbr_want_prune value = 0 }
+	set_local_variable = { name = mnt_bbr_prune_found value = 0 }
+	set_local_variable = { name = mnt_bbr_prune_prof value = 999999 }
+	if = {
+		limit = {
+			local_var:mnt_bbr_on_bucket = 1
+			is_ai = yes
+		}
+		set_local_variable = { name = mnt_bbr_want_prune value = 1 }
+	}
+	if = {
+		limit = { exists = scope:mnt_bbr_prune_bldg }
+		clear_saved_scope = mnt_bbr_prune_bldg
+	}
 	mnt_remit_compute_dist_damp = { OUT = mnt_bbr_dist_damp }
 	every_owned_foreign_building = {
 		limit = {
@@ -582,7 +590,11 @@ mnt_bank_bbr_execute_repatriation = {
 		limit = { local_var:mnt_bbr_funded_rem <= 0 }
 		every_in_local_list = {
 			variable = mnt_bbr_drain_locs
-			mnt_bank_bbr_drain_full_one_loc = yes
+			mnt_bank_bbr_drain_one_loc = {
+				CAP = local_var:mnt_bbr_max_cap
+				SCALE = 1
+				ACCUM = mnt_bbr_collected
+			}
 		}
 	}
 	else = {

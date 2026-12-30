@@ -2,23 +2,26 @@
 # Continental Bank Subsidiary Incorporation (Decomposed Phase Helpers)
 # ==============================================================================
 
-# Scope: location (candidate off-continent location)
-# In/Out: appends location to mnt_sub_cand_locs if parent lacks a living subsidiary in its sub_continent
-mnt_bank_sub_try_add_cand_loc = {
-	save_temporary_scope_as = mnt_sub_cand_loc
-	if = {
-		limit = {
-			NOT = { scope:mnt_sub_parent = { mnt_bank_sub_parent_has_sub_in_subcontinent = yes } }
-		}
-		add_to_local_variable_list = { name = mnt_sub_cand_locs target = this }
-	}
-}
-
 # Scope: country (mega-bank parent = scope:mnt_sub_parent)
-# In/Out: scans off-continent shortage markets and sets scope:mnt_sub_loc & local_var:mnt_sub_found_loc
+# In/Out: caches occupied subsidiary sub_continents, scans off-continent shortage markets & picks best HQ
 mnt_bank_sub_select_hq_location = {
 	mnt_ensure_all_banks_list = yes
 	clear_local_variable_list = mnt_sub_cand_locs
+	if = {
+		limit = { has_local_variable_map = mnt_sub_occ_sc_map }
+		clear_local_variable_map = mnt_sub_occ_sc_map
+	}
+	if = {
+		limit = { has_variable_list = mnt_bank_subsidiaries }
+		every_in_list = {
+			variable = mnt_bank_subsidiaries
+			limit = {
+				country_exists = this
+				exists = capital.sub_continent
+			}
+			add_to_local_variable_map = { name = mnt_sub_occ_sc_map key = capital.sub_continent value = 1 }
+		}
+	}
 	set_local_variable = { name = mnt_sub_found_loc value = 0 }
 	every_market_in_world = {
 		limit = {
@@ -32,11 +35,15 @@ mnt_bank_sub_select_hq_location = {
 		}
 		every_location_in_market = {
 			limit = {
-				location_tax_base >= 12
+				mnt_loc_is_urban_rank = yes
 				mnt_bank_sub_loc_eligible = yes
 			}
-			mnt_bank_sub_try_add_cand_loc = yes
+			add_to_local_variable_list = { name = mnt_sub_cand_locs target = this }
 		}
+	}
+	if = {
+		limit = { has_local_variable_map = mnt_sub_occ_sc_map }
+		clear_local_variable_map = mnt_sub_occ_sc_map
 	}
 	if = {
 		limit = { has_local_variable_list = mnt_sub_cand_locs }
@@ -107,71 +114,62 @@ mnt_bank_sub_inherit_advance = {
 	}
 }
 
-# Scope: location (parent branch location in target sub_continent)
-# In/Out: $BTYPE$ -> migrates all levels of building_type:$BTYPE$ from parent to subsidiary
-mnt_bank_sub_transfer_tier_in_loc = {
-	while = {
-		count = 20
-		limit = {
-			location_building_level = {
-				building_type = building_type:$BTYPE$
-				owner = scope:mnt_sub_parent
-				value > 0
-			}
-		}
-		change_building_level_in_location = {
-			building = building_type:$BTYPE$
-			value = -1
-			owner = scope:mnt_sub_parent
-		}
-		change_building_level_in_location = {
-			building = building_type:$BTYPE$
-			value = 1
-			owner = scope:mnt_new_subsidiary
-		}
-		set_local_variable = { name = mnt_sub_loc_xferred value = 1 }
-		change_local_variable = { name = mnt_sub_xferred_lvls add = 1 }
-	}
-}
-
-# Scope: location (parent branch location in target sub_continent)
-# In/Out: migrates all 5 foreign bank tiers in this location and records host in mnt_sub_branch_hosts
-mnt_bank_sub_migrate_one_loc = {
-	set_local_variable = { name = mnt_sub_loc_xferred value = 0 }
-	mnt_bank_sub_transfer_tier_in_loc = { BTYPE = mnt_clearing_bank }
-	mnt_bank_sub_transfer_tier_in_loc = { BTYPE = mnt_joint_stock_bank }
-	mnt_bank_sub_transfer_tier_in_loc = { BTYPE = mnt_public_exchange_bank }
-	mnt_bank_sub_transfer_tier_in_loc = { BTYPE = mnt_deposit_bank }
-	mnt_bank_sub_transfer_tier_in_loc = { BTYPE = banking_office }
+# Scope: building (snapshotted parent foreign bank branch in target sub_continent)
+# In/Out: reads level, type, location, host BEFORE mutating (Edge-14 safe), then transfers all levels in 1 pass
+mnt_bank_sub_migrate_one_bldg = {
 	if = {
 		limit = {
-			local_var:mnt_sub_loc_xferred = 1
-			exists = owner
-			owner = { country_exists = this }
+			building_level > 0
+			exists = location.owner
 		}
-		mnt_add_unique_local_target = { LIST = mnt_sub_branch_hosts TARGET = owner }
+		set_local_variable = { name = mnt_sub_b_lvl value = building_level }
+		set_local_variable = { name = mnt_sub_b_neg value = local_var:mnt_sub_b_lvl }
+		change_local_variable = { name = mnt_sub_b_neg multiply = -1 }
+		building_type = { save_temporary_scope_as = mnt_sub_b_type }
+		location = { save_temporary_scope_as = mnt_sub_b_loc }
+		location.owner = {
+			if = {
+				limit = { country_exists = this }
+				mnt_add_unique_local_target = { LIST = mnt_sub_branch_hosts TARGET = this }
+			}
+		}
+		change_local_variable = { name = mnt_sub_xferred_lvls add = local_var:mnt_sub_b_lvl }
+		scope:mnt_sub_b_loc = {
+			change_building_level_in_location = {
+				building = scope:mnt_sub_b_type
+				value = local_var:mnt_sub_b_neg
+				owner = scope:mnt_sub_parent
+			}
+			change_building_level_in_location = {
+				building = scope:mnt_sub_b_type
+				value = local_var:mnt_sub_b_lvl
+				owner = scope:mnt_new_subsidiary
+			}
+		}
 	}
 }
 
 # Scope: country (parent bank)
-# In/Out: migrates all existing parent branches in target sub_continent to scope:mnt_new_subsidiary
+# In/Out: snapshots & migrates all existing parent branches in target sub_continent to scope:mnt_new_subsidiary
 mnt_bank_sub_migrate_parent_branches = {
-	clear_local_variable_list = mnt_sub_xfer_locs
+	clear_local_variable_list = mnt_sub_xfer_bldgs
 	scope:mnt_sub_parent = {
-		every_owned_foreign_building_location = {
+		every_owned_foreign_building = {
 			limit = {
-				exists = owner
-				sub_continent = scope:mnt_sub_loc.sub_continent
+				building_level > 0
+				exists = location.owner
+				location = { sub_continent = scope:mnt_sub_loc.sub_continent }
+				building_type = { has_tag = mnt_foreign_bank_building }
 			}
-			add_to_local_variable_list = { name = mnt_sub_xfer_locs target = this }
+			add_to_local_variable_list = { name = mnt_sub_xfer_bldgs target = this }
 		}
 	}
 	if = {
-		limit = { has_local_variable_list = mnt_sub_xfer_locs }
+		limit = { has_local_variable_list = mnt_sub_xfer_bldgs }
 		scope:mnt_sub_parent = { set_variable = { name = mnt_stock_suppress_bldg_collapse value = 1 } }
 		every_in_local_list = {
-			variable = mnt_sub_xfer_locs
-			mnt_bank_sub_migrate_one_loc = yes
+			variable = mnt_sub_xfer_bldgs
+			mnt_bank_sub_migrate_one_bldg = yes
 		}
 		scope:mnt_sub_parent = {
 			if = {
@@ -194,7 +192,7 @@ mnt_bank_sub_migrate_parent_branches = {
 				set_variable = { name = mnt_bank_branch_levels_cached value = 0 }
 			}
 		}
-		clear_local_variable_list = mnt_sub_xfer_locs
+		clear_local_variable_list = mnt_sub_xfer_bldgs
 	}
 }
 

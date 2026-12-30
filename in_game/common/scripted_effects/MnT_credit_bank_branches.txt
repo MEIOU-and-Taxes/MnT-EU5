@@ -44,6 +44,78 @@ mnt_bank_clear_var_map = {
 }
 
 # Scope: any
+# In/Out: $MAP$, $KEY$ -> removes $KEY$ from variable map $MAP$ if present
+mnt_remove_map_key = {
+	if = {
+		limit = {
+			has_variable_map = $MAP$
+			is_key_in_variable_map = { name = $MAP$ target = $KEY$ }
+		}
+		remove_from_variable_map = { name = $MAP$ key = $KEY$ }
+	}
+}
+
+# Scope: any
+# In/Out: $LIST$, $TARGET$ -> removes $TARGET$ from variable list $LIST$ if present
+mnt_remove_list_member = {
+	if = {
+		limit = {
+			has_variable_list = $LIST$
+			is_target_in_variable_list = { name = $LIST$ target = $TARGET$ }
+		}
+		remove_list_variable = { name = $LIST$ target = $TARGET$ }
+	}
+}
+
+# Scope: country (bank)
+# In/Out: $WANT$, $LIQ_CAP$, $VAULT_FLOOR$, $MIN_TOTAL$, $OUT_LIQ$, $OUT_STK$ -> debits liquid up to $LIQ_CAP$, then vault above $VAULT_FLOOR$
+mnt_bank_debit_liq_then_vault = {
+	set_local_variable = {
+		name = $OUT_LIQ$
+		value = { value = $WANT$ max = $LIQ_CAP$ min = 0 }
+	}
+	set_local_variable = {
+		name = mnt_dlv_shortfall
+		value = { value = $WANT$ subtract = local_var:$OUT_LIQ$ min = 0 }
+	}
+	set_local_variable = { name = $OUT_STK$ value = 0 }
+	if = {
+		limit = {
+			local_var:mnt_dlv_shortfall > 0
+			has_variable = mnt_bank_staked_capital
+			var:mnt_bank_staked_capital > $VAULT_FLOOR$
+		}
+		set_local_variable = {
+			name = mnt_dlv_stk_avail
+			value = { value = var:mnt_bank_staked_capital subtract = $VAULT_FLOOR$ min = 0 }
+		}
+		set_local_variable = {
+			name = $OUT_STK$
+			value = { value = local_var:mnt_dlv_shortfall max = local_var:mnt_dlv_stk_avail min = 0 }
+		}
+	}
+	set_local_variable = {
+		name = mnt_dlv_total
+		value = { value = local_var:$OUT_LIQ$ add = local_var:$OUT_STK$ min = 0 }
+	}
+	if = {
+		limit = { local_var:mnt_dlv_total >= $MIN_TOTAL$ }
+		if = {
+			limit = { local_var:$OUT_LIQ$ > 0 }
+			add_gold = { value = local_var:$OUT_LIQ$ multiply = -1 }
+		}
+		if = {
+			limit = { local_var:$OUT_STK$ > 0 }
+			mnt_bank_drain_staked_capital = { AMOUNT = local_var:$OUT_STK$ }
+		}
+	}
+	else = {
+		set_local_variable = { name = $OUT_LIQ$ value = 0 }
+		set_local_variable = { name = $OUT_STK$ value = 0 }
+	}
+}
+
+# Scope: any
 # In/Out: $VAR$ -> decrements positive counter variable by 1
 mnt_bank_dec_pos_var = {
 	if = {
@@ -68,13 +140,14 @@ mnt_bank_ai_init_telemetry = {
 }
 
 # Scope: country (banking country)
-# In/Out: saves highest unlocked & buildable foreign bank tier into scope:mnt_credit_ai_bank_type
+# In/Out: saves highest unlocked & buildable foreign bank tier into scope:mnt_credit_ai_bank_type & caches mnt_bank_best_tier
 mnt_bank_ai_pick_best_tier = {
 	if = {
 		limit = {
 			has_advance = clearing_house_advance
 			can_build_building = building_type:mnt_clearing_bank
 		}
+		set_variable = { name = mnt_bank_best_tier value = 5 }
 		building_type:mnt_clearing_bank = { save_temporary_scope_as = mnt_credit_ai_bank_type }
 	}
 	else_if = {
@@ -82,6 +155,7 @@ mnt_bank_ai_pick_best_tier = {
 			has_advance = stock_exchange_advance
 			can_build_building = building_type:mnt_joint_stock_bank
 		}
+		set_variable = { name = mnt_bank_best_tier value = 4 }
 		building_type:mnt_joint_stock_bank = { save_temporary_scope_as = mnt_credit_ai_bank_type }
 	}
 	else_if = {
@@ -89,6 +163,7 @@ mnt_bank_ai_pick_best_tier = {
 			has_advance = global_trade_advance
 			can_build_building = building_type:mnt_public_exchange_bank
 		}
+		set_variable = { name = mnt_bank_best_tier value = 3 }
 		building_type:mnt_public_exchange_bank = { save_temporary_scope_as = mnt_credit_ai_bank_type }
 	}
 	else_if = {
@@ -96,9 +171,11 @@ mnt_bank_ai_pick_best_tier = {
 			has_advance = basic_financial_instruments
 			can_build_building = building_type:mnt_deposit_bank
 		}
+		set_variable = { name = mnt_bank_best_tier value = 2 }
 		building_type:mnt_deposit_bank = { save_temporary_scope_as = mnt_credit_ai_bank_type }
 	}
 	else = {
+		set_variable = { name = mnt_bank_best_tier value = 1 }
 		building_type:banking_office = { save_temporary_scope_as = mnt_credit_ai_bank_type }
 	}
 }
@@ -210,23 +287,10 @@ mnt_bank_remove_one_obsolete_level = {
 # Scope: location
 # In/Out: expects scope:mnt_credit_ai_bank_builder, scope:mnt_credit_ai_bank_type -> adds 1 level of best tier
 mnt_bank_add_one_best_tier_level = {
-	switch = {
-		trigger = scope:mnt_credit_ai_bank_type
-		building_type:mnt_clearing_bank = {
-			change_building_level_in_location = { building = building_type:mnt_clearing_bank value = 1 owner = scope:mnt_credit_ai_bank_builder }
-		}
-		building_type:mnt_joint_stock_bank = {
-			change_building_level_in_location = { building = building_type:mnt_joint_stock_bank value = 1 owner = scope:mnt_credit_ai_bank_builder }
-		}
-		building_type:mnt_public_exchange_bank = {
-			change_building_level_in_location = { building = building_type:mnt_public_exchange_bank value = 1 owner = scope:mnt_credit_ai_bank_builder }
-		}
-		building_type:mnt_deposit_bank = {
-			change_building_level_in_location = { building = building_type:mnt_deposit_bank value = 1 owner = scope:mnt_credit_ai_bank_builder }
-		}
-		building_type:banking_office = {
-			change_building_level_in_location = { building = building_type:banking_office value = 1 owner = scope:mnt_credit_ai_bank_builder }
-		}
+	change_building_level_in_location = {
+		building = scope:mnt_credit_ai_bank_type
+		value = 1
+		owner = scope:mnt_credit_ai_bank_builder
 	}
 	if = {
 		limit = {
