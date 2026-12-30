@@ -1,1232 +1,391 @@
-﻿# Global scope (called 1x/year from MnT_credit_yearly_global on MnT_april_global_pulse).
-# ==============================================================================
+﻿# ==============================================================================
 # Corporate M&A: Distressed Company Buyout & Supermajority Merger / Absorption
+# Called 1x/year from MnT_credit_yearly_global on MnT_april_global_pulse.
+# Phase helpers live in MnT_company_merger_phases.txt.
 # ==============================================================================
-# Expects:
-#   scope:mnt_merge_acquirer (surviving commercial company)
-#   scope:mnt_merge_target   (absorbed commercial company; must be AI / non-human)
-#   scope:mnt_merge_payer    (country funding minority buyout — acquirer or managing Overlord/Player)
-#   local_var:mnt_merge_mode (1 = Distressed AI Buyout, 2 = Supermajority Merger >= 75%)
+
+# Scope: global (expects scope:mnt_merge_acquirer, scope:mnt_merge_target, scope:mnt_merge_payer, local_var:mnt_merge_mode)
+# In/Out: runs Step 2 asset transfer, Step 3 annexation/refresh, and post-merger investor/global-list refreshes
+mnt_merge_commit_transfer_and_finalize = {
+	set_local_variable = { name = mnt_merge_acq_has_hq value = 0 }
+	set_local_variable = { name = mnt_merge_charters_moved value = 0 }
+	set_local_variable = { name = mnt_fprod_repat_mo value = 0 }
+	scope:mnt_merge_acquirer = {
+		if = {
+			limit = { mnt_co_has_hq_building = yes }
+			set_local_variable = { name = mnt_merge_acq_has_hq value = 1 }
+		}
+		if = {
+			limit = {
+				has_variable = mnt_co_foreign_prod_profit_cached
+				var:mnt_co_foreign_prod_profit_cached > 0
+			}
+			change_local_variable = { name = mnt_fprod_repat_mo add = var:mnt_co_foreign_prod_profit_cached }
+		}
+	}
+	scope:mnt_merge_target = { mnt_merge_transfer_target_assets = yes }
+	scope:mnt_merge_acquirer = { mnt_merge_finalize_acquirer = yes }
+	if = {
+		limit = { NOT = { scope:mnt_merge_payer = scope:mnt_merge_acquirer } }
+		scope:mnt_merge_payer = { mnt_stock_refresh_investor_summary = yes }
+	}
+	# Refresh Channel-3 equity-swap shareholders AFTER annexation, total_shares, and market_cap updates.
+	if = {
+		limit = { has_local_variable_list = mnt_merge_eq_refresh_list }
+		every_in_local_list = {
+			variable = mnt_merge_eq_refresh_list
+			limit = {
+				country_exists = this
+				NOT = { this = scope:mnt_merge_acquirer }
+				NOT = { this = scope:mnt_merge_payer }
+			}
+			mnt_stock_refresh_investor_summary = yes
+		}
+		clear_local_variable_list = mnt_merge_eq_refresh_list
+	}
+	if = {
+		limit = { NOT = { has_local_variable = mnt_merge_defer_rebuild } }
+		mnt_stock_rebuild_global_lists = yes
+	}
+}
+
+# Scope: global
+# In/Out: executes Mode 1 distressed buyout or Mode 2 supermajority merger (sets local_var:mnt_merge_proceed)
 mnt_company_execute_merger_absorption = {
 	set_local_variable = { name = mnt_merge_proceed value = 0 }
 	set_local_variable = { name = mnt_merge_channel value = 0 }
 	set_local_variable = { name = mnt_merge_loan_amt value = 0 }
 	set_local_variable = { name = mnt_merge_eq_minted value = 0 }
 	clear_local_variable_list = mnt_merge_human_notified
-	if = { limit = { has_local_variable_map = mnt_merge_h_cash } clear_local_variable_map = mnt_merge_h_cash }
-	if = { limit = { has_local_variable_map = mnt_merge_h_sh } clear_local_variable_map = mnt_merge_h_sh }
 	if = {
-		limit = {
-			exists = scope:mnt_merge_acquirer
-			exists = scope:mnt_merge_target
-			exists = scope:mnt_merge_payer
-			scope:mnt_merge_acquirer = { mnt_company_is_mergeable_company = yes }
-			scope:mnt_merge_target = {
-				mnt_company_is_mergeable_company = yes
-				is_ai = yes
-			}
-			NOT = { scope:mnt_merge_acquirer = scope:mnt_merge_target }
-		}
+		limit = { has_local_variable_map = mnt_merge_h_cash }
+		clear_local_variable_map = mnt_merge_h_cash
+	}
+	if = {
+		limit = { has_local_variable_map = mnt_merge_h_sh }
+		clear_local_variable_map = mnt_merge_h_sh
+	}
+	if = {
+		limit = { mnt_merge_pair_valid = yes }
 		set_local_variable = { name = mnt_merge_paid_out value = 0 }
 		set_local_variable = { name = mnt_merge_cash_moved value = 0 }
 		set_local_variable = { name = mnt_merge_bldgs_moved value = 0 }
-
-		# Snapshot target's cached remittance & live-cost breakdown BEFORE Step 1 buyout cleanup clears/refreshes them,
-		# so Step 3 can scale remittance cleanly by actually moved / total factory levels.
-		set_local_variable = { name = mnt_merge_tgt_repat value = 0 }
-		set_local_variable = { name = mnt_merge_tgt_gross value = 0 }
-		set_local_variable = { name = mnt_merge_tgt_charter value = 0 }
-		set_local_variable = { name = mnt_merge_tgt_dist value = 0 }
-		set_local_variable = { name = mnt_merge_tgt_war value = 0 }
-		set_local_variable = { name = mnt_merge_tgt_mat value = 0 }
-		set_local_variable = { name = mnt_merge_tgt_wage value = 0 }
-		scope:mnt_merge_target = {
-			if = {
-				limit = {
-					has_variable = mnt_co_foreign_prod_profit_cached
-					var:mnt_co_foreign_prod_profit_cached > 0
-				}
-				set_local_variable = { name = mnt_merge_tgt_repat value = var:mnt_co_foreign_prod_profit_cached }
-			}
-			if = {
-				limit = {
-					has_variable = mnt_co_fprod_gross_mo
-					var:mnt_co_fprod_gross_mo > 0
-				}
-				set_local_variable = { name = mnt_merge_tgt_gross value = var:mnt_co_fprod_gross_mo }
-			}
-			if = { limit = { has_variable = mnt_remit_live_charter_cut var:mnt_remit_live_charter_cut > 0 } set_local_variable = { name = mnt_merge_tgt_charter value = var:mnt_remit_live_charter_cut } }
-			if = { limit = { has_variable = mnt_remit_live_dist_drag var:mnt_remit_live_dist_drag > 0 } set_local_variable = { name = mnt_merge_tgt_dist value = var:mnt_remit_live_dist_drag } }
-			if = { limit = { has_variable = mnt_remit_live_war_block var:mnt_remit_live_war_block > 0 } set_local_variable = { name = mnt_merge_tgt_war value = var:mnt_remit_live_war_block } }
-			if = { limit = { has_variable = mnt_co_live_mat_cost var:mnt_co_live_mat_cost > 0 } set_local_variable = { name = mnt_merge_tgt_mat value = var:mnt_co_live_mat_cost } }
-			if = { limit = { has_variable = mnt_co_live_wage_cost var:mnt_co_live_wage_cost > 0 } set_local_variable = { name = mnt_merge_tgt_wage value = var:mnt_co_live_wage_cost } }
-		}
-
-		# --- Step 1: Zero-sum buyout payout to minority / external shareholders ---
+		scope:mnt_merge_target = { mnt_merge_snapshot_target_remittance = yes }
 		if = {
 			limit = { local_var:mnt_merge_mode = 2 }
-			# Mode 2: Supermajority Merger — payer buys out all non-payer/non-acquirer external & Burgher shares at market price.
-			scope:mnt_merge_target = {
-				set_local_variable = { name = mnt_merge_pps value = mnt_stock_current_share_price }
-				set_local_variable = { name = mnt_merge_min_shares value = 0 }
-				if = {
-					limit = { has_variable_map = mnt_stock_shares_map }
-					every_in_list = {
-						variable = mnt_stock_shareholders
-						limit = {
-							country_exists = this
-							NOT = { this = scope:mnt_merge_target }
-							NOT = { this = scope:mnt_merge_acquirer }
-							NOT = { this = scope:mnt_merge_payer }
-						}
-						save_temporary_scope_as = mnt_merge_sh
-						scope:mnt_merge_target = {
-							if = {
-								limit = { is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_merge_sh } }
-								change_local_variable = {
-									name = mnt_merge_min_shares
-									add = "variable_map(mnt_stock_shares_map|scope:mnt_merge_sh)"
-								}
-							}
-						}
-					}
-				}
-				if = {
-					limit = { has_variable_map = mnt_stock_burgher_shares_map }
-					every_in_list = {
-						variable = mnt_stock_burgher_holders
-						limit = {
-							country_exists = this
-							country_has_estate = estate_type:burghers_estate
-						}
-						save_temporary_scope_as = mnt_merge_bsh
-						scope:mnt_merge_target = {
-							if = {
-								limit = { is_key_in_variable_map = { name = mnt_stock_burgher_shares_map target = scope:mnt_merge_bsh } }
-								change_local_variable = {
-									name = mnt_merge_min_shares
-									add = "variable_map(mnt_stock_burgher_shares_map|scope:mnt_merge_bsh)"
-								}
-							}
-						}
-					}
-				}
-				mnt_stock_merger_estate_count_shares = { PREFIX = noble ESTATE = estate_type:nobles_estate GETTER = mnt_stock_get_noble_shares SUM_VAR = mnt_merge_min_shares }
-				mnt_stock_merger_estate_count_shares = { PREFIX = commoner ESTATE = estate_type:peasants_estate GETTER = mnt_stock_get_commoner_shares SUM_VAR = mnt_merge_min_shares }
-				# Unplaced public_float shares retire at 0g (consistent with AI-BUYBACK mode=float_retire; never burn real gold).
-				set_local_variable = { name = mnt_merge_float_cost value = 0 }
-				set_local_variable = {
-					name = mnt_merge_min_cost
-					value = {
-						value = local_var:mnt_merge_min_shares
-						multiply = local_var:mnt_merge_pps
-						min = 0
-					}
-				}
-			}
-			if = {
-				limit = { scope:mnt_merge_payer = { gold >= local_var:mnt_merge_min_cost } }
-				set_local_variable = { name = mnt_merge_proceed value = 1 }
-				if = {
-					limit = { local_var:mnt_merge_min_cost > 0 }
-					scope:mnt_merge_payer = {
-						add_gold = { value = local_var:mnt_merge_min_cost multiply = -1 }
-					}
-					scope:mnt_merge_target = {
-						if = {
-							limit = { has_variable_map = mnt_stock_shares_map }
-							every_in_list = {
-								variable = mnt_stock_shareholders
-								limit = {
-									country_exists = this
-									NOT = { this = scope:mnt_merge_target }
-									NOT = { this = scope:mnt_merge_acquirer }
-									NOT = { this = scope:mnt_merge_payer }
-								}
-								save_temporary_scope_as = mnt_merge_sh
-								scope:mnt_merge_target = {
-									if = {
-										limit = { is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_merge_sh } }
-										set_local_variable = {
-											name = mnt_merge_sh_pay
-											value = {
-												value = "variable_map(mnt_stock_shares_map|scope:mnt_merge_sh)"
-												multiply = local_var:mnt_merge_pps
-												min = 0
-											}
-										}
-										if = {
-											limit = { local_var:mnt_merge_sh_pay > 0 }
-											change_local_variable = { name = mnt_merge_paid_out add = local_var:mnt_merge_sh_pay }
-											scope:mnt_merge_sh = {
-												add_gold = local_var:mnt_merge_sh_pay
-												if = {
-													limit = { is_ai = no }
-													add_to_local_variable_list = { name = mnt_merge_human_notified target = this }
-													add_to_local_variable_map = { name = mnt_merge_h_cash key = this value = local_var:mnt_merge_sh_pay }
-												}
-											}
-										}
-									}
-								}
-							}
-						}
-						if = {
-							limit = { has_variable_map = mnt_stock_burgher_shares_map }
-							every_in_list = {
-								variable = mnt_stock_burgher_holders
-								limit = {
-									country_exists = this
-									country_has_estate = estate_type:burghers_estate
-								}
-								save_temporary_scope_as = mnt_merge_bsh
-								scope:mnt_merge_target = {
-									if = {
-										limit = { is_key_in_variable_map = { name = mnt_stock_burgher_shares_map target = scope:mnt_merge_bsh } }
-										set_local_variable = {
-											name = mnt_merge_bsh_pay
-											value = {
-												value = "variable_map(mnt_stock_burgher_shares_map|scope:mnt_merge_bsh)"
-												multiply = local_var:mnt_merge_pps
-												min = 0
-											}
-										}
-										if = {
-											limit = { local_var:mnt_merge_bsh_pay > 0 }
-											change_local_variable = { name = mnt_merge_paid_out add = local_var:mnt_merge_bsh_pay }
-											scope:mnt_merge_bsh = {
-												add_gold_to_estate = {
-													estate_type = estate_type:burghers_estate
-													value = local_var:mnt_merge_bsh_pay
-												}
-											}
-										}
-									}
-								}
-							}
-						}
-						mnt_stock_merger_estate_pay_shares = { PREFIX = noble ESTATE = estate_type:nobles_estate GETTER = mnt_stock_get_noble_shares }
-						mnt_stock_merger_estate_pay_shares = { PREFIX = commoner ESTATE = estate_type:peasants_estate GETTER = mnt_stock_get_commoner_shares }
-					}
-					# Refund any rounding dust (excluding public float retirement cost) so gold is strictly conserved.
-					set_local_variable = {
-						name = mnt_merge_dust
-						value = {
-							value = local_var:mnt_merge_min_cost
-							subtract = local_var:mnt_merge_paid_out
-							subtract = local_var:mnt_merge_float_cost
-							min = 0
-						}
-					}
-					if = {
-						limit = { local_var:mnt_merge_dust > 0.01 }
-						scope:mnt_merge_payer = { add_gold = local_var:mnt_merge_dust }
-					}
-				}
-				# Transfer target's remaining positive cash 1:1 into surviving acquirer, then clean-delist target.
-				scope:mnt_merge_target = {
-					if = {
-						limit = { gold > 0 }
-						set_local_variable = { name = mnt_merge_cash_moved value = gold }
-						set_gold = 0
-						scope:mnt_merge_acquirer = { add_gold = local_var:mnt_merge_cash_moved }
-					}
-					set_local_variable = { name = mnt_stock_buyout_pool value = 0 }
-					mnt_stock_distribute_buyout_proceeds = yes
-				}
-			}
+			mnt_merge_exec_mode2 = yes
 		}
 		else = {
-			# Mode 1: Principled Distressed Corporate Acquisition — 3 zero-sum financing channels:
-			#   Channel 1 (Cash): acquirer pays full fair distressed price from liquid gold
-			#   Channel 2 (Bank LBO): when credit is affordable (<9%), a wealthy independent bank lends the cash shortfall (give_loan + vault recall)
-			#   Channel 3 (Stock-for-Stock Equity Swap): acquirer pays 25% cash sweetener + mints new acquirer shares to target's shareholders
-			set_local_variable = { name = mnt_merge_channel value = 0 }
-			set_local_variable = { name = mnt_merge_loan_amt value = 0 }
-			set_local_variable = { name = mnt_merge_eq_minted value = 0 }
-			scope:mnt_merge_target = {
-				set_local_variable = { name = mnt_merge_tgt_lvls value = 0 }
-				every_owned_foreign_building = {
-					limit = {
-						building_level > 0
-						NOT = { building_type = building_type:mnt_company_factory_remittance }
-					}
-					change_local_variable = { name = mnt_merge_tgt_lvls add = building_level }
-				}
-			}
-			set_local_variable = {
-				name = mnt_merge_offer
-				value = {
-					value = local_var:mnt_merge_tgt_lvls
-					multiply = 15
-					min = 60
-					max = 450
-				}
-			}
-			scope:mnt_merge_target = {
-				if = {
-					limit = { has_variable = mnt_stock_market_cap var:mnt_stock_market_cap > 0 }
-					set_local_variable = {
-						name = mnt_merge_cap_floor
-						value = { value = var:mnt_stock_market_cap multiply = 0.15 min = 60 max = 450 }
-					}
-					if = {
-						limit = { local_var:mnt_merge_cap_floor > local_var:mnt_merge_offer }
-						set_local_variable = { name = mnt_merge_offer value = local_var:mnt_merge_cap_floor }
-					}
-				}
-			}
-
-			# Channel 1: Direct Cash Buyout (acquirer keeps >= 80g operating buffer).
-			if = {
-				limit = { scope:mnt_merge_acquirer = { gold >= { value = local_var:mnt_merge_offer add = 80 } } }
-				set_local_variable = { name = mnt_merge_channel value = 1 }
-			}
-			# Channel 2: Bank-Syndicated Leveraged Buyout (LBO) — enabled when local credit rate < 12%
-			# and acquirer satisfies Channel 3 equity-swap fallback eligibility (prevents orphaned 60m debt on partial give_loan).
-			else_if = {
-				limit = {
-					scope:mnt_merge_acquirer = {
-						is_during_bankruptcy = no
-						gold >= 60
-						estate_loan_interest < 0.12
-						has_variable = mnt_stock_initialized
-						has_variable = mnt_stock_total_shares
-						var:mnt_stock_total_shares < 9500
-						has_variable = mnt_stock_share_price
-						var:mnt_stock_share_price >= 0.5
-					}
-				}
-				set_local_variable = {
-					name = mnt_lbo_need
-					value = {
-						value = local_var:mnt_merge_offer
-						add = 80
-						subtract = scope:mnt_merge_acquirer.gold
-						min = 40
-						max = 400
-					}
-				}
-				set_local_variable = { name = mnt_lbo_bank_ok value = 0 }
-				mnt_ensure_all_banks_list = yes
-				ordered_in_global_list = {
-					variable = mnt_all_banks
-					limit = {
-						country_exists = this
-						has_reform = government_reform:banking_country
-						is_ai = yes
-						is_subject = no
-						is_during_bankruptcy = no
-						NOT = { has_country_modifier = mnt_bank_run_crisis }
-						NOT = { is_at_war_with = scope:mnt_merge_acquirer }
-						mnt_bank_total_capital >= { value = local_var:mnt_lbo_need add = 400 }
-						within_diplomatic_range = scope:mnt_merge_acquirer
-					}
-					order_by = mnt_bank_total_capital
-					max = 1
-					check_range_bounds = no
-					save_temporary_scope_as = mnt_lbo_bank
-					set_local_variable = { name = mnt_lbo_bank_ok value = 1 }
-				}
-				if = {
-					limit = { local_var:mnt_lbo_bank_ok = 1 exists = scope:mnt_lbo_bank }
-					set_local_variable = { name = mnt_lbo_rate value = { value = scope:mnt_merge_acquirer.estate_loan_interest min = 0.02 max = 0.12 } }
-					set_local_variable = { name = mnt_lbo_pre_gold value = scope:mnt_merge_acquirer.gold }
-					set_local_variable = { name = mnt_lbo_loan_given value = 0 }
-					scope:mnt_lbo_bank = {
-						set_local_variable = { name = mnt_suppress_debug_log value = 1 }
-						set_local_variable = { name = mnt_bw_need_gold value = { value = local_var:mnt_lbo_need add = 50 } }
-						if = {
-							limit = { gold < local_var:mnt_bw_need_gold }
-							mnt_bank_war_ensure_liquid_gold = yes
-						}
-						remove_local_variable = mnt_suppress_debug_log
-						if = {
-							limit = { gold >= local_var:mnt_lbo_need }
-							scope:mnt_merge_acquirer = { save_temporary_scope_as = mnt_tl_borrower }
-							set_local_variable = { name = mnt_tl_total_amt value = local_var:mnt_lbo_need }
-							set_local_variable = { name = mnt_tl_rate value = local_var:mnt_lbo_rate }
-							mnt_bank_give_tranched_loan = yes
-							if = {
-								limit = { scope:mnt_merge_acquirer = { gold > local_var:mnt_lbo_pre_gold } }
-								mnt_bank_ai_init_telemetry = yes
-								change_variable = { name = mnt_bank_ytd_loans add = 1 }
-								save_temporary_scope_as = mnt_creditor_bank
-								set_local_variable = { name = mnt_lbo_loan_given value = 1 }
-								set_local_variable = {
-									name = mnt_merge_loan_amt
-									value = {
-										value = scope:mnt_merge_acquirer.gold
-										subtract = local_var:mnt_lbo_pre_gold
-										min = 0
-									}
-								}
-								# Only commit Channel 2 when full buyout gold was delivered; if partial, allow Channel 3 fallback.
-								if = {
-									limit = { scope:mnt_merge_acquirer = { gold >= local_var:mnt_merge_offer } }
-									set_local_variable = { name = mnt_merge_channel value = 2 }
-								}
-							}
-						}
-					}
-					if = {
-						limit = { local_var:mnt_lbo_loan_given = 1 }
-						scope:mnt_merge_acquirer = { mnt_bank_register_active_creditor = yes }
-					}
-				}
-			}
-
-			# Channel 3 Fallback: Stock-for-Stock Equity Swap (25% cash sweetener + newly minted acquirer shares to target shareholders).
-			if = {
-				limit = {
-					local_var:mnt_merge_channel = 0
-					scope:mnt_merge_acquirer = {
-						gold >= 60
-						has_variable = mnt_stock_initialized
-						has_variable = mnt_stock_total_shares
-						var:mnt_stock_total_shares < 9500
-						has_variable = mnt_stock_share_price
-						var:mnt_stock_share_price >= 0.5
-					}
-				}
-				set_local_variable = { name = mnt_merge_channel value = 3 }
-			}
-
-			# Execute Cash (Channel 1) or Bank-Financed LBO (Channel 2) payout.
-			if = {
-				limit = {
-					OR = {
-						local_var:mnt_merge_channel = 1
-						local_var:mnt_merge_channel = 2
-					}
-					scope:mnt_merge_acquirer = { gold >= local_var:mnt_merge_offer }
-				}
-				set_local_variable = { name = mnt_merge_proceed value = 1 }
-				scope:mnt_merge_acquirer = {
-					add_gold = { value = local_var:mnt_merge_offer multiply = -1 }
-				}
-				scope:mnt_merge_target = {
-					if = {
-						limit = { gold > 0 }
-						set_local_variable = { name = mnt_merge_cash_moved value = gold }
-						set_gold = 0
-					}
-					set_local_variable = {
-						name = mnt_stock_buyout_pool
-						value = {
-							value = local_var:mnt_merge_offer
-							add = local_var:mnt_merge_cash_moved
-							min = 0
-						}
-					}
-					set_local_variable = { name = mnt_stock_buyout_paid value = 0 }
-					set_local_variable = { name = mnt_merge_track_human_payout value = 1 }
-					mnt_stock_distribute_buyout_proceeds = yes
-					remove_local_variable = mnt_merge_track_human_payout
-					set_local_variable = { name = mnt_merge_paid_out value = local_var:mnt_stock_buyout_paid }
-					# Conserve real gold: unpaid founder/float portion returns to acquirer.
-					set_local_variable = {
-						name = mnt_merge_unpaid
-						value = {
-							value = local_var:mnt_stock_buyout_pool
-							subtract = local_var:mnt_stock_buyout_paid
-							min = 0
-						}
-					}
-					if = {
-						limit = { local_var:mnt_merge_unpaid > 0.01 }
-						scope:mnt_merge_acquirer = { add_gold = local_var:mnt_merge_unpaid }
-					}
-				}
-			}
-			# Execute Stock-for-Stock Equity Swap (Channel 3): small cash sweetener + proportional acquirer shares minted to target holders.
-			else_if = {
-				limit = { local_var:mnt_merge_channel = 3 }
-				set_local_variable = {
-					name = mnt_eq_cash_sweet
-					value = {
-						value = scope:mnt_merge_acquirer.gold
-						multiply = 0.25
-						max = local_var:mnt_merge_offer
-						min = 15
-					}
-				}
-				set_local_variable = {
-					name = mnt_eq_val
-					value = {
-						value = local_var:mnt_merge_offer
-						subtract = local_var:mnt_eq_cash_sweet
-						min = 20
-					}
-				}
-				set_local_variable = {
-					name = mnt_eq_pool_sh
-					value = {
-						value = local_var:mnt_eq_val
-						divide = { value = scope:mnt_merge_acquirer.var:mnt_stock_share_price min = 0.5 }
-						round = yes
-						min = 5
-						max = 200
-					}
-				}
-				# Count external placed shares on target so equity swap mints shares strictly in proportion (100% share-conserving).
-				set_local_variable = { name = mnt_eq_tgt_ext value = 0 }
-				scope:mnt_merge_target = {
-					if = {
-						limit = { has_variable_map = mnt_stock_shares_map }
-						every_in_list = {
-							variable = mnt_stock_shareholders
-							limit = {
-								country_exists = this
-								NOT = { this = scope:mnt_merge_target }
-								NOT = { this = scope:mnt_merge_acquirer }
-							}
-							save_temporary_scope_as = mnt_eq_sh
-							scope:mnt_merge_target = {
-								if = {
-									limit = { is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_eq_sh } }
-									change_local_variable = { name = mnt_eq_tgt_ext add = "variable_map(mnt_stock_shares_map|scope:mnt_eq_sh)" }
-								}
-							}
-						}
-					}
-					if = {
-						limit = { has_variable_map = mnt_stock_burgher_shares_map }
-						every_in_list = {
-							variable = mnt_stock_burgher_holders
-							limit = {
-								country_exists = this
-								country_has_estate = estate_type:burghers_estate
-							}
-							save_temporary_scope_as = mnt_eq_bsh
-							scope:mnt_merge_target = {
-								if = {
-									limit = { is_key_in_variable_map = { name = mnt_stock_burgher_shares_map target = scope:mnt_eq_bsh } }
-									change_local_variable = { name = mnt_eq_tgt_ext add = "variable_map(mnt_stock_burgher_shares_map|scope:mnt_eq_bsh)" }
-								}
-							}
-						}
-					}
-					mnt_stock_merger_estate_count_shares = { PREFIX = noble ESTATE = estate_type:nobles_estate GETTER = mnt_stock_get_noble_shares SUM_VAR = mnt_eq_tgt_ext }
-					mnt_stock_merger_estate_count_shares = { PREFIX = commoner ESTATE = estate_type:peasants_estate GETTER = mnt_stock_get_commoner_shares SUM_VAR = mnt_eq_tgt_ext }
-				}
-				if = {
-					limit = { scope:mnt_merge_acquirer = { gold >= local_var:mnt_eq_cash_sweet } }
-					set_local_variable = { name = mnt_merge_proceed value = 1 }
-					scope:mnt_merge_acquirer = { add_gold = { value = local_var:mnt_eq_cash_sweet multiply = -1 } }
-					# Mint proportional acquirer shares into each external shareholder's portfolio.
-					clear_local_variable_list = mnt_merge_eq_refresh_list
-					if = {
-						limit = { local_var:mnt_eq_tgt_ext > 0 }
-						set_local_variable = { name = mnt_stock_defer_inv_refresh value = 1 }
-						scope:mnt_merge_target = {
-							if = {
-								limit = { has_variable_map = mnt_stock_shares_map }
-								every_in_list = {
-									variable = mnt_stock_shareholders
-									limit = {
-										country_exists = this
-										NOT = { this = scope:mnt_merge_target }
-										NOT = { this = scope:mnt_merge_acquirer }
-									}
-									save_temporary_scope_as = mnt_eq_sh
-									scope:mnt_merge_target = {
-										if = {
-											limit = {
-												is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_eq_sh }
-												has_variable = mnt_stock_total_shares
-												var:mnt_stock_total_shares > 0
-											}
-											set_local_variable = { name = mnt_eq_held_sh value = "variable_map(mnt_stock_shares_map|scope:mnt_eq_sh)" }
-											set_local_variable = {
-												name = mnt_eq_grant
-												value = {
-													value = local_var:mnt_eq_held_sh
-													multiply = local_var:mnt_eq_pool_sh
-													divide = var:mnt_stock_total_shares
-													floor = yes
-													min = 0
-												}
-											}
-											if = {
-												limit = { local_var:mnt_eq_grant >= 1 }
-												change_local_variable = { name = mnt_merge_eq_minted add = local_var:mnt_eq_grant }
-												scope:mnt_merge_acquirer = {
-													set_local_variable = { name = mnt_eq_cur value = 0 }
-													if = {
-														limit = {
-															has_variable_map = mnt_stock_shares_map
-															is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_eq_sh }
-														}
-														set_local_variable = { name = mnt_eq_cur value = "variable_map(mnt_stock_shares_map|scope:mnt_eq_sh)" }
-													}
-													save_temporary_scope_as = mnt_stock_company
-													scope:mnt_eq_sh = { save_temporary_scope_as = mnt_stock_investor }
-													set_local_variable = { name = mnt_stock_new_shares value = { value = local_var:mnt_eq_cur add = local_var:mnt_eq_grant } }
-													mnt_stock_set_holding = yes
-												}
-												if = {
-													limit = { scope:mnt_eq_sh = { is_ai = no } }
-													if = {
-														limit = {
-															NOT = {
-																AND = {
-																	has_local_variable_list = mnt_merge_human_notified
-																	is_target_in_local_variable_list = { name = mnt_merge_human_notified target = scope:mnt_eq_sh }
-																}
-															}
-														}
-														add_to_local_variable_list = { name = mnt_merge_human_notified target = scope:mnt_eq_sh }
-													}
-													add_to_local_variable_map = { name = mnt_merge_h_sh key = scope:mnt_eq_sh value = local_var:mnt_eq_grant }
-												}
-												add_to_local_variable_list = { name = mnt_merge_eq_refresh_list target = scope:mnt_eq_sh }
-											}
-										}
-									}
-								}
-							}
-							if = {
-								limit = { has_variable_map = mnt_stock_burgher_shares_map }
-								every_in_list = {
-									variable = mnt_stock_burgher_holders
-									limit = {
-										country_exists = this
-										country_has_estate = estate_type:burghers_estate
-									}
-									save_temporary_scope_as = mnt_eq_bsh
-									scope:mnt_merge_target = {
-										if = {
-											limit = {
-												is_key_in_variable_map = { name = mnt_stock_burgher_shares_map target = scope:mnt_eq_bsh }
-												has_variable = mnt_stock_total_shares
-												var:mnt_stock_total_shares > 0
-											}
-											set_local_variable = { name = mnt_eq_held_bsh value = "variable_map(mnt_stock_burgher_shares_map|scope:mnt_eq_bsh)" }
-											set_local_variable = {
-												name = mnt_eq_grant
-												value = {
-													value = local_var:mnt_eq_held_bsh
-													multiply = local_var:mnt_eq_pool_sh
-													divide = var:mnt_stock_total_shares
-													floor = yes
-													min = 0
-												}
-											}
-											if = {
-												limit = { local_var:mnt_eq_grant >= 1 }
-												change_local_variable = { name = mnt_merge_eq_minted add = local_var:mnt_eq_grant }
-												scope:mnt_merge_acquirer = {
-													set_local_variable = { name = mnt_eq_cur value = 0 }
-													if = {
-														limit = {
-															has_variable_map = mnt_stock_burgher_shares_map
-															is_key_in_variable_map = { name = mnt_stock_burgher_shares_map target = scope:mnt_eq_bsh }
-														}
-														set_local_variable = { name = mnt_eq_cur value = "variable_map(mnt_stock_burgher_shares_map|scope:mnt_eq_bsh)" }
-													}
-													save_temporary_scope_as = mnt_stock_company
-													scope:mnt_eq_bsh = { save_temporary_scope_as = mnt_stock_investor }
-													set_local_variable = { name = mnt_stock_new_shares value = { value = local_var:mnt_eq_cur add = local_var:mnt_eq_grant } }
-													mnt_stock_set_burgher_holding = yes
-												}
-												if = {
-													limit = {
-														scope:mnt_eq_bsh = { is_human = yes }
-														NOT = {
-															AND = {
-																has_local_variable_list = mnt_merge_eq_refresh_list
-																is_target_in_local_variable_list = { name = mnt_merge_eq_refresh_list target = scope:mnt_eq_bsh }
-															}
-														}
-													}
-													add_to_local_variable_list = { name = mnt_merge_eq_refresh_list target = scope:mnt_eq_bsh }
-												}
-											}
-										}
-									}
-								}
-							}
-							mnt_stock_merger_estate_eqswap = { PREFIX = noble ESTATE = estate_type:nobles_estate GETTER = mnt_stock_get_noble_shares SETTER = mnt_stock_set_noble_holding }
-							mnt_stock_merger_estate_eqswap = { PREFIX = commoner ESTATE = estate_type:peasants_estate GETTER = mnt_stock_get_commoner_shares SETTER = mnt_stock_set_commoner_holding }
-						}
-						remove_local_variable = mnt_stock_defer_inv_refresh
-						if = {
-							limit = { local_var:mnt_merge_eq_minted > 0 }
-							scope:mnt_merge_acquirer = {
-								change_variable = { name = mnt_stock_total_shares add = local_var:mnt_merge_eq_minted }
-								mnt_stock_refresh_shareholder_pcts = yes
-								mnt_stock_sort_shareholders_and_pie = yes
-							}
-						}
-					}
-					# Distribute cash sweetener + target cash via buyout proceeds and return any unpaid dust to acquirer.
-					scope:mnt_merge_target = {
-						if = {
-							limit = { gold > 0 }
-							set_local_variable = { name = mnt_merge_cash_moved value = gold }
-							set_gold = 0
-						}
-						set_local_variable = {
-							name = mnt_stock_buyout_pool
-							value = {
-								value = local_var:mnt_eq_cash_sweet
-								add = local_var:mnt_merge_cash_moved
-								min = 0
-							}
-						}
-						set_local_variable = { name = mnt_stock_buyout_paid value = 0 }
-						set_local_variable = { name = mnt_merge_track_human_payout value = 1 }
-						mnt_stock_distribute_buyout_proceeds = yes
-						remove_local_variable = mnt_merge_track_human_payout
-						set_local_variable = { name = mnt_merge_paid_out value = local_var:mnt_stock_buyout_paid }
-						set_local_variable = {
-							name = mnt_merge_unpaid
-							value = {
-								value = local_var:mnt_stock_buyout_pool
-								subtract = local_var:mnt_stock_buyout_paid
-								min = 0
-							}
-						}
-						if = {
-							limit = { local_var:mnt_merge_unpaid > 0.01 }
-							scope:mnt_merge_acquirer = { add_gold = local_var:mnt_merge_unpaid }
-						}
-					}
-				}
-			}
+			mnt_merge_exec_mode1 = yes
 		}
-
-		# --- Step 2: Transfer foreign factories, depots, HQ (if unique), and Commercial Charters ---
 		if = {
 			limit = { local_var:mnt_merge_proceed = 1 }
-			set_local_variable = { name = mnt_merge_acq_has_hq value = 0 }
-			set_local_variable = { name = mnt_merge_charters_moved value = 0 }
-			set_local_variable = { name = mnt_fprod_repat_mo value = 0 }
-			scope:mnt_merge_acquirer = {
-				if = {
-					limit = {
-						any_owned_foreign_building = {
-							building_type = building_type:mnt_company_headquarters
-							OR = {
-								building_level >= 1
-								building_levels_under_construction >= 1
-							}
-						}
-					}
-					set_local_variable = { name = mnt_merge_acq_has_hq value = 1 }
-				}
-				if = {
-					limit = {
-						has_variable = mnt_co_foreign_prod_profit_cached
-						var:mnt_co_foreign_prod_profit_cached > 0
-					}
-					change_local_variable = { name = mnt_fprod_repat_mo add = var:mnt_co_foreign_prod_profit_cached }
-				}
-			}
+			mnt_merge_commit_transfer_and_finalize = yes
+		}
+	}
+}
 
-			scope:mnt_merge_target = {
-				# Transfer target's own external stock portfolio holdings to the surviving acquirer before dissolution.
-				# Snapshot mnt_stock_portfolio first (mnt_stock_set_holding with 0 shares mutates the list via remove_list_variable).
-				if = {
-					limit = { has_variable_list = mnt_stock_portfolio }
-					clear_local_variable_list = mnt_m_port_snap
-					every_in_list = {
-						variable = mnt_stock_portfolio
-						add_to_local_variable_list = { name = mnt_m_port_snap target = this }
-					}
-					every_in_local_list = {
-						variable = mnt_m_port_snap
-						limit = {
-							country_exists = this
-							NOT = { this = scope:mnt_merge_target }
-							has_variable_map = mnt_stock_shares_map
-							is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_merge_target }
-						}
-						set_local_variable = { name = mnt_m_port_sh value = "variable_map(mnt_stock_shares_map|scope:mnt_merge_target)" }
-						if = {
-							limit = { local_var:mnt_m_port_sh > 0 }
-							save_temporary_scope_as = mnt_stock_company
-							set_local_variable = { name = mnt_stock_new_shares value = 0 }
-							scope:mnt_merge_target = { save_temporary_scope_as = mnt_stock_investor }
-							mnt_stock_set_holding = yes
-							set_local_variable = { name = mnt_m_acq_cur value = 0 }
-							if = {
-								limit = {
-									has_variable_map = mnt_stock_shares_map
-									is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_merge_acquirer }
-								}
-								set_local_variable = { name = mnt_m_acq_cur value = "variable_map(mnt_stock_shares_map|scope:mnt_merge_acquirer)" }
-							}
-							set_local_variable = { name = mnt_stock_new_shares value = { value = local_var:mnt_m_acq_cur add = local_var:mnt_m_port_sh } }
-							scope:mnt_merge_acquirer = { save_temporary_scope_as = mnt_stock_investor }
-							mnt_stock_set_holding = yes
-							mnt_stock_refresh_shareholder_pcts = yes
-						}
-					}
-					clear_local_variable_list = mnt_m_port_snap
-				}
-				# Remittance & live-cost vars were snapshotted before Step 1; only zero the transfer counters here.
-				set_local_variable = { name = mnt_merge_fprod_tot value = 0 }
-				set_local_variable = { name = mnt_merge_fprod_mov value = 0 }
-				# Inherit Commercial Charters BEFORE stripping buildings (building-based tags may dissolve immediately upon losing their last building).
-				scope:mnt_merge_acquirer = { set_variable = { name = mnt_cc_skip_offer_cb value = 1 } }
-				if = {
-					limit = { scope:mnt_merge_acquirer = { NOT = { mnt_co_is_closed_burgher_monopoly = yes } } }
-					every_related_country = {
-						type = mnt_commercial_charter
-						limit = {
-							country_exists = this
-							NOT = { this = scope:mnt_merge_acquirer }
-							NOT = { is_at_war_with = scope:mnt_merge_acquirer }
-							NOT = { is_embargoing = scope:mnt_merge_acquirer }
-							NOT = {
-								giving_scripted_relation = {
-									type = relation_type:block_foreign_building
-									target = scope:mnt_merge_acquirer
-								}
-							}
-							NOT = {
-								giving_scripted_relation = {
-									type = relation_type:mnt_commercial_charter
-									target = scope:mnt_merge_acquirer
-								}
-							}
-						}
-						create_relation = {
-							first = this
-							second = scope:mnt_merge_acquirer
-							type = relation_type:mnt_commercial_charter
-						}
-						change_local_variable = { name = mnt_merge_charters_moved add = 1 }
-						if = {
-							limit = {
-								is_ai = no
-								NOT = { this = scope:mnt_merge_payer }
-								NOT = { has_variable = mnt_stock_mute_minor_alerts }
-								NOT = {
-									AND = {
-										has_local_variable_list = mnt_merge_human_notified
-										is_target_in_local_variable_list = { name = mnt_merge_human_notified target = this }
-									}
-								}
-							}
-							scope:mnt_merge_target = { save_scope_as = mnt_ev_co }
-							scope:mnt_merge_acquirer = { save_scope_as = mnt_ev_acquirer }
-							save_scope_value_as = { name = mnt_ev_ma_role value = 3 }
-							save_scope_value_as = { name = mnt_ev_ma_cash value = 0 }
-							save_scope_value_as = { name = mnt_ev_ma_shares value = 0 }
-							trigger_event_non_silently = { id = mnt_stock_ev.7 }
-						}
-					}
-				}
-				scope:mnt_merge_acquirer = { remove_variable = mnt_cc_skip_offer_cb }
+# ==============================================================================
+# Yearly Probabilistic Distress Restructuring & Supermajority M&A Scan
+# ==============================================================================
 
-				# Notify affected human Crown shareholders BEFORE stripping buildings (which can dissolve target tag) and prune active orders.
-				if = {
-					limit = { has_local_variable_list = mnt_merge_human_notified }
-					every_in_local_list = {
-						variable = mnt_merge_human_notified
-						limit = {
-							country_exists = this
-							is_ai = no
-							NOT = { has_variable = mnt_stock_mute_minor_alerts }
-							NOT = { this = scope:mnt_merge_payer }
-						}
-						set_local_variable = { name = mnt_ma_h_c value = 0 }
-						if = {
-							limit = { has_local_variable_map = mnt_merge_h_cash is_key_in_local_variable_map = { name = mnt_merge_h_cash target = this } }
-							set_local_variable = { name = mnt_ma_h_c value = "local_variable_map(mnt_merge_h_cash|this)" }
-						}
-						set_local_variable = { name = mnt_ma_h_s value = 0 }
-						if = {
-							limit = { has_local_variable_map = mnt_merge_h_sh is_key_in_local_variable_map = { name = mnt_merge_h_sh target = this } }
-							set_local_variable = { name = mnt_ma_h_s value = "local_variable_map(mnt_merge_h_sh|this)" }
-						}
-						scope:mnt_merge_target = { save_scope_as = mnt_ev_co }
-						scope:mnt_merge_acquirer = { save_scope_as = mnt_ev_acquirer }
-						save_scope_value_as = { name = mnt_ev_ma_cash value = local_var:mnt_ma_h_c }
-						save_scope_value_as = { name = mnt_ev_ma_shares value = local_var:mnt_ma_h_s }
-						if = {
-							limit = { local_var:mnt_ma_h_s > 0 }
-							save_scope_value_as = { name = mnt_ev_ma_role value = 2 }
-						}
-						else = {
-							save_scope_value_as = { name = mnt_ev_ma_role value = 1 }
-						}
-						trigger_event_non_silently = { id = mnt_stock_ev.7 }
-					}
-					clear_local_variable_list = mnt_merge_human_notified
-				}
-				if = { limit = { has_local_variable_map = mnt_merge_h_cash } clear_local_variable_map = mnt_merge_h_cash }
-				if = { limit = { has_local_variable_map = mnt_merge_h_sh } clear_local_variable_map = mnt_merge_h_sh }
-				if = {
-					limit = { has_global_variable_list = mnt_stock_human_countries }
-					every_in_global_list = {
-						variable = mnt_stock_human_countries
-						limit = {
-							country_exists = this
-							has_variable_list = mnt_stock_active_orders
-							is_target_in_variable_list = { name = mnt_stock_active_orders target = scope:mnt_merge_target }
-						}
-						remove_list_variable = { name = mnt_stock_active_orders target = scope:mnt_merge_target }
-					}
-				}
+# Scope: country (distressed candidate)
+# In/Out: computes cash runway and distress roll probability (local_var:mnt_dist_runway, mnt_dist_prob)
+mnt_merge_calc_distress_prob = {
+	set_local_variable = {
+		name = mnt_dist_burn
+		value = { value = monthly_balance multiply = -1 min = 0.25 }
+	}
+	set_local_variable = {
+		name = mnt_dist_runway
+		value = { value = gold divide = local_var:mnt_dist_burn min = 0 }
+	}
+	set_local_variable = { name = mnt_dist_prob value = 0 }
+	if = {
+		limit = {
+			OR = {
+				is_during_bankruptcy = yes
+				gold < 40
+			}
+		}
+		set_local_variable = { name = mnt_dist_prob value = 65 }
+	}
+	else_if = {
+		limit = { local_var:mnt_dist_runway < 12 }
+		set_local_variable = { name = mnt_dist_prob value = 40 }
+	}
+	else_if = {
+		limit = { mnt_merge_dist_tier3_eligible = yes }
+		set_local_variable = { name = mnt_dist_prob value = 25 }
+	}
+	else_if = {
+		limit = { mnt_merge_dist_tier4_eligible = yes }
+		set_local_variable = { name = mnt_dist_prob value = 20 }
+	}
+}
 
-				# Clean up overlord trade_company_subjects / trade_company_regions BEFORE stripping buildings (which can immediately dissolve the tag).
-				if = {
-					limit = {
-						exists = overlord
-						overlord = { country_exists = this }
-					}
-					overlord = {
-						save_temporary_scope_as = mnt_merge_old_ovl
-						if = {
-							limit = {
-								has_variable_list = trade_company_subjects
-								is_target_in_variable_list = { name = trade_company_subjects target = scope:mnt_merge_target }
-							}
-							remove_list_variable = { name = trade_company_subjects target = scope:mnt_merge_target }
-						}
-					}
-					if = {
-						limit = { has_variable = trade_company_home_region }
-						var:trade_company_home_region = { save_temporary_scope_as = mnt_merge_old_reg }
-						scope:mnt_merge_old_ovl = {
-							if = {
-								limit = {
-									has_variable_list = trade_company_regions
-									is_target_in_variable_list = { name = trade_company_regions target = scope:mnt_merge_old_reg }
-								}
-								set_local_variable = { name = mnt_merge_reg_still_used value = 0 }
-								if = {
-									limit = { has_variable_list = trade_company_subjects }
-									every_in_list = {
-										variable = trade_company_subjects
-										limit = {
-											country_exists = this
-											NOT = { this = scope:mnt_merge_target }
-											is_subject_of = scope:mnt_merge_old_ovl
-											has_variable = trade_company_home_region
-											var:trade_company_home_region = scope:mnt_merge_old_reg
-										}
-										set_local_variable = { name = mnt_merge_reg_still_used value = 1 }
-									}
-								}
-								if = {
-									limit = { local_var:mnt_merge_reg_still_used = 0 }
-									remove_list_variable = { name = trade_company_regions target = scope:mnt_merge_old_reg }
-								}
-							}
-						}
-						remove_variable = trade_company_home_region
-					}
-				}
-
-				clear_local_variable_list = mnt_merge_locs
-				every_owned_foreign_building_location = {
-					limit = { exists = owner }
-					add_to_local_variable_list = { name = mnt_merge_locs target = this }
-				}
-				if = {
-					limit = { has_local_variable_list = mnt_merge_locs }
-					every_in_local_list = {
-						variable = mnt_merge_locs
-						limit = { exists = owner }
-						save_temporary_scope_as = mnt_merge_loc
-						set_local_variable = { name = mnt_merge_host_ok value = 1 }
-						if = {
-							limit = {
-								OR = {
-									owner = {
-										OR = {
-											is_at_war_with = scope:mnt_merge_acquirer
-											is_embargoing = scope:mnt_merge_acquirer
-											giving_scripted_relation = {
-												type = relation_type:block_foreign_building
-												target = scope:mnt_merge_acquirer
-											}
-										}
-									}
-									AND = {
-										scope:mnt_merge_acquirer = { mnt_co_is_closed_burgher_monopoly = yes }
-										NOT = {
-											owner = {
-												OR = {
-													scope:mnt_merge_acquirer = { is_subject_of = prev }
-													scope:mnt_merge_acquirer = {
-														overlord ?= {
-															scope:mnt_merge_loc.owner = { is_subject_or_below_of = prev }
-														}
-													}
-												}
-											}
-										}
-									}
-								}
-							}
-							set_local_variable = { name = mnt_merge_host_ok value = 0 }
-						}
-						clear_local_variable_list = mnt_merge_bldgs
-						every_foreign_buildings_in_location = {
-							limit = {
-								is_building_owned_by = scope:mnt_merge_target
-								building_level > 0
-							}
-							add_to_local_variable_list = { name = mnt_merge_bldgs target = this }
-						}
-						if = {
-							limit = { has_local_variable_list = mnt_merge_bldgs }
-							every_in_local_list = {
-								variable = mnt_merge_bldgs
-								limit = {
-									is_building_owned_by = scope:mnt_merge_target
-									building_level > 0
-								}
-								set_local_variable = { name = mnt_merge_bldg_lvl value = building_level }
-								building_type = { save_temporary_scope_as = mnt_merge_bldg_type }
-								set_local_variable = { name = mnt_merge_is_fprod value = 0 }
-								if = {
-									limit = { building_type = { has_tag = mnt_foreign_prod_building } }
-									set_local_variable = { name = mnt_merge_is_fprod value = 1 }
-									change_local_variable = { name = mnt_merge_fprod_tot add = local_var:mnt_merge_bldg_lvl }
-								}
-								# Evaluate building_type checks BEFORE stripping level to 0 (avoids invalidated building scope).
-								if = {
-									limit = {
-										local_var:mnt_merge_host_ok = 1
-										NOT = { building_type = building_type:mnt_company_factory_remittance }
-										NOT = {
-											AND = {
-												building_type = building_type:mnt_company_headquarters
-												local_var:mnt_merge_acq_has_hq = 1
-											}
-										}
-									}
-									# Clamp transferred levels to acquirer's remaining cap headroom in this location so mergers never overflow max_levels.
-									set_local_variable = { name = mnt_merge_acq_lvl value = 0 }
-									set_local_variable = { name = mnt_merge_bldg_cap value = building_max_level }
-									set_local_variable = { name = mnt_merge_had_owner_sc value = 0 }
-									if = {
-										limit = { exists = scope:owner }
-										scope:owner = { save_temporary_scope_as = mnt_merge_prev_owner }
-										set_local_variable = { name = mnt_merge_had_owner_sc value = 1 }
-									}
-									scope:mnt_merge_acquirer = { save_temporary_scope_as = owner }
-									if = {
-										limit = {
-											OR = {
-												building_type = building_type:mnt_company_headquarters
-												building_type = building_type:mnt_company_entrepot
-											}
-										}
-										set_local_variable = { name = mnt_merge_bldg_cap value = 1 }
-									}
-									else_if = {
-										limit = { building_type = building_type:mnt_company_counting_house }
-										scope:mnt_merge_loc = { set_local_variable = { name = mnt_merge_bldg_cap value = mnt_company_depot_max_level } }
-									}
-									else_if = {
-										limit = { local_var:mnt_merge_is_fprod = 1 }
-										if = {
-											limit = {
-												OR = {
-													building_category = colonial_category
-													AND = {
-														building_category = rgo_building_category
-														NOT = { building_type = building_type:mnt_fprod_charcoal_maker }
-														NOT = { building_type = building_type:mnt_fprod_improved_charcoal_maker }
-														NOT = { building_type = building_type:mnt_fprod_mnt_retort_charcoal_works }
-														NOT = { building_type = building_type:mnt_fprod_lumber_mill }
-													}
-												}
-											}
-											scope:mnt_merge_loc = { set_local_variable = { name = mnt_merge_bldg_cap value = mnt_foreign_rgo_max_level } }
-										}
-										else = {
-											scope:mnt_merge_loc = { set_local_variable = { name = mnt_merge_bldg_cap value = mnt_foreign_prod_max_level } }
-										}
-									}
-									scope:mnt_merge_loc = {
-										every_foreign_buildings_in_location = {
-											limit = {
-												is_building_owned_by = scope:mnt_merge_acquirer
-												building_type = scope:mnt_merge_bldg_type
-											}
-											change_local_variable = { name = mnt_merge_acq_lvl add = building_level }
-											change_local_variable = { name = mnt_merge_acq_lvl add = building_levels_under_construction }
-										}
-									}
-									if = {
-										limit = { local_var:mnt_merge_had_owner_sc = 1 }
-										scope:mnt_merge_prev_owner = { save_temporary_scope_as = owner }
-									}
-									set_local_variable = {
-										name = mnt_merge_xfer_lvl
-										value = {
-											value = local_var:mnt_merge_bldg_cap
-											subtract = local_var:mnt_merge_acq_lvl
-											max = local_var:mnt_merge_bldg_lvl
-											min = 0
-										}
-									}
-									if = {
-										limit = { local_var:mnt_merge_xfer_lvl > 0 }
-										if = {
-											limit = { building_type = building_type:mnt_company_headquarters }
-											set_local_variable = { name = mnt_merge_acq_has_hq value = 1 }
-										}
-										if = {
-											limit = { local_var:mnt_merge_is_fprod = 1 }
-											change_local_variable = { name = mnt_merge_fprod_mov add = local_var:mnt_merge_xfer_lvl }
-										}
-										scope:mnt_merge_loc = {
-											change_building_level_in_location = {
-												building = scope:mnt_merge_bldg_type
-												value = local_var:mnt_merge_xfer_lvl
-												owner = scope:mnt_merge_acquirer
-											}
-										}
-										change_local_variable = { name = mnt_merge_bldgs_moved add = local_var:mnt_merge_xfer_lvl }
-									}
-								}
-								# Strip building from absorbed tag AFTER reading its metadata and transferring.
-								change_building_level = { value = local_var:mnt_merge_bldg_lvl multiply = -1 }
-							}
-							clear_local_variable_list = mnt_merge_bldgs
-						}
-					}
-					clear_local_variable_list = mnt_merge_locs
-				}
-				set_local_variable = { name = mnt_merge_gross_xfer value = 0 }
-				set_local_variable = { name = mnt_merge_charter_xfer value = 0 }
-				set_local_variable = { name = mnt_merge_dist_xfer value = 0 }
-				set_local_variable = { name = mnt_merge_war_xfer value = 0 }
-				set_local_variable = { name = mnt_merge_mat_xfer value = 0 }
-				set_local_variable = { name = mnt_merge_wage_xfer value = 0 }
-				if = {
-					limit = {
-						local_var:mnt_merge_fprod_tot > 0
-						local_var:mnt_merge_fprod_mov > 0
-					}
-					if = {
-						limit = { local_var:mnt_merge_tgt_repat > 0 }
-						change_local_variable = {
-							name = mnt_fprod_repat_mo
-							add = {
-								value = local_var:mnt_merge_tgt_repat
-								multiply = local_var:mnt_merge_fprod_mov
-								divide = local_var:mnt_merge_fprod_tot
-								min = 0
-							}
-						}
-					}
-					if = {
-						limit = { local_var:mnt_merge_tgt_gross > 0 }
-						set_local_variable = {
-							name = mnt_merge_gross_xfer
-							value = {
-								value = local_var:mnt_merge_tgt_gross
-								multiply = local_var:mnt_merge_fprod_mov
-								divide = local_var:mnt_merge_fprod_tot
-								min = 0
-							}
-						}
-					}
-					set_local_variable = { name = mnt_merge_charter_xfer value = { value = local_var:mnt_merge_tgt_charter multiply = local_var:mnt_merge_fprod_mov divide = local_var:mnt_merge_fprod_tot min = 0 } }
-					set_local_variable = { name = mnt_merge_dist_xfer value = { value = local_var:mnt_merge_tgt_dist multiply = local_var:mnt_merge_fprod_mov divide = local_var:mnt_merge_fprod_tot min = 0 } }
-					set_local_variable = { name = mnt_merge_war_xfer value = { value = local_var:mnt_merge_tgt_war multiply = local_var:mnt_merge_fprod_mov divide = local_var:mnt_merge_fprod_tot min = 0 } }
-					set_local_variable = { name = mnt_merge_mat_xfer value = { value = local_var:mnt_merge_tgt_mat multiply = local_var:mnt_merge_fprod_mov divide = local_var:mnt_merge_fprod_tot min = 0 } }
-					set_local_variable = { name = mnt_merge_wage_xfer value = { value = local_var:mnt_merge_tgt_wage multiply = local_var:mnt_merge_fprod_mov divide = local_var:mnt_merge_fprod_tot min = 0 } }
-				}
+# Scope: country (distressed subject monopoly)
+# In/Out: transfers 15% of overlord gold (150-300g) to subject on recap roll success
+mnt_merge_commit_overlord_recap = {
+	set_local_variable = {
+		name = mnt_recap_amt
+		value = {
+			value = overlord.gold
+			multiply = 0.15
+			min = 150
+			max = 300
+		}
+	}
+	if = {
+		limit = { overlord = { gold >= local_var:mnt_recap_amt } }
+		overlord = {
+			add_gold = {
+				value = local_var:mnt_recap_amt
+				multiply = -1
 			}
-
-			# Dissolve absorbed company cleanly via diplomatic annexation into surviving acquirer (guarded in case stripping its last building already dissolved the tag).
-			scope:mnt_merge_acquirer = {
-				set_variable = { name = mnt_company_merger_cd value = 1 days = 360 }
-				if = {
-					limit = { scope:mnt_merge_target = { country_exists = this } }
-					annex_country = {
-						country = scope:mnt_merge_target
-						reason = Diplomatic
-					}
-				}
-				set_variable = { name = mnt_stock_bldg_nav_dirty value = 1 }
-				mnt_company_sync_factory_remittance_ledger = yes
-				if = {
-					limit = { local_var:mnt_merge_fprod_mov > 0 }
-					if = { limit = { NOT = { has_variable = mnt_co_fprod_levels_cached } } set_variable = { name = mnt_co_fprod_levels_cached value = 0 } }
-					if = { limit = { NOT = { has_variable = mnt_co_fprod_gross_mo } } set_variable = { name = mnt_co_fprod_gross_mo value = 0 } }
-					if = { limit = { NOT = { has_variable = mnt_remit_live_charter_cut } } set_variable = { name = mnt_remit_live_charter_cut value = 0 } }
-					if = { limit = { NOT = { has_variable = mnt_remit_live_dist_drag } } set_variable = { name = mnt_remit_live_dist_drag value = 0 } }
-					if = { limit = { NOT = { has_variable = mnt_remit_live_war_block } } set_variable = { name = mnt_remit_live_war_block value = 0 } }
-					change_variable = { name = mnt_co_fprod_levels_cached add = local_var:mnt_merge_fprod_mov }
-					change_variable = { name = mnt_co_fprod_gross_mo add = local_var:mnt_merge_gross_xfer }
-					if = {
-						limit = { has_variable = mnt_co_foreign_prod_profit_cached var:mnt_co_fprod_gross_mo < var:mnt_co_foreign_prod_profit_cached }
-						set_variable = { name = mnt_co_fprod_gross_mo value = var:mnt_co_foreign_prod_profit_cached }
-					}
-					change_variable = { name = mnt_remit_live_charter_cut add = local_var:mnt_merge_charter_xfer }
-					change_variable = { name = mnt_remit_live_dist_drag add = local_var:mnt_merge_dist_xfer }
-					change_variable = { name = mnt_remit_live_war_block add = local_var:mnt_merge_war_xfer }
-					set_local_variable = { name = mnt_mg_tot_drag value = { value = var:mnt_co_fprod_gross_mo subtract = local_var:mnt_fprod_repat_mo min = 0 } }
-					set_variable = { name = mnt_remit_live_charter_cut value = { value = var:mnt_remit_live_charter_cut max = local_var:mnt_mg_tot_drag min = 0 } }
-					set_local_variable = { name = mnt_mg_rem_drag value = { value = local_var:mnt_mg_tot_drag subtract = var:mnt_remit_live_charter_cut min = 0 } }
-					set_variable = { name = mnt_remit_live_dist_drag value = { value = var:mnt_remit_live_dist_drag max = local_var:mnt_mg_rem_drag min = 0 } }
-					change_local_variable = { name = mnt_mg_rem_drag subtract = var:mnt_remit_live_dist_drag }
-					set_variable = { name = mnt_remit_live_war_block value = { value = var:mnt_remit_live_war_block max = local_var:mnt_mg_rem_drag min = 0 } }
-					set_variable = { name = mnt_remit_live_pool_cap value = { value = local_var:mnt_mg_rem_drag subtract = var:mnt_remit_live_war_block min = 0 } }
-					set_variable = { name = mnt_remit_live_total value = local_var:mnt_mg_tot_drag }
-					if = { limit = { NOT = { has_variable = mnt_co_live_mat_cost } } set_variable = { name = mnt_co_live_mat_cost value = 0 } }
-					if = { limit = { NOT = { has_variable = mnt_co_live_wage_cost } } set_variable = { name = mnt_co_live_wage_cost value = 0 } }
-					change_variable = { name = mnt_co_live_mat_cost add = local_var:mnt_merge_mat_xfer }
-					change_variable = { name = mnt_co_live_wage_cost add = local_var:mnt_merge_wage_xfer }
-				}
-				set_variable = {
-					name = mnt_stock_market_cap
-					value = {
-						value = mnt_stock_current_share_price
-						multiply = { value = var:mnt_stock_total_shares min = 1 }
-						max = 100000000
-					}
-				}
-				mnt_stock_refresh_financial_sheets = yes
-				mnt_stock_refresh_investor_summary = yes
-				if = {
-					limit = { mnt_stock_market_debug_logging = yes }
-					if = { limit = { NOT = { has_local_variable = mnt_merge_channel } } set_local_variable = { name = mnt_merge_channel value = 0 } }
-					if = { limit = { NOT = { has_local_variable = mnt_merge_loan_amt } } set_local_variable = { name = mnt_merge_loan_amt value = 0 } }
-					if = { limit = { NOT = { has_local_variable = mnt_merge_eq_minted } } set_local_variable = { name = mnt_merge_eq_minted value = 0 } }
-					debug_log = "MNT-Company [GetCurrentYear] COMPANY-MERGER mode=[SCOPE.GetLocalVariable('mnt_merge_mode').GetValue|0] channel=[SCOPE.GetLocalVariable('mnt_merge_channel').GetValue|0] acquirer=[THIS.GetCountry.GetTag] bldgs=[SCOPE.GetLocalVariable('mnt_merge_bldgs_moved').GetValue|0] charters=[SCOPE.GetLocalVariable('mnt_merge_charters_moved').GetValue|0] cash=[SCOPE.GetLocalVariable('mnt_merge_cash_moved').GetValue|1] loan=[SCOPE.GetLocalVariable('mnt_merge_loan_amt').GetValue|0] eq_sh=[SCOPE.GetLocalVariable('mnt_merge_eq_minted').GetValue|0] payout=[SCOPE.GetLocalVariable('mnt_merge_paid_out').GetValue|1] remit_after=[SCOPE.GetLocalVariable('mnt_fprod_repat_mo').GetValue|2]"
-				}
-			}
-			if = {
-				limit = { NOT = { scope:mnt_merge_payer = scope:mnt_merge_acquirer } }
-				scope:mnt_merge_payer = { mnt_stock_refresh_investor_summary = yes }
-			}
-			# Refresh Channel-3 equity-swap shareholders AFTER annexation, total_shares, and market_cap updates.
-			if = {
-				limit = { has_local_variable_list = mnt_merge_eq_refresh_list }
-				every_in_local_list = {
-					variable = mnt_merge_eq_refresh_list
-					limit = {
-						country_exists = this
-						NOT = { this = scope:mnt_merge_acquirer }
-						NOT = { this = scope:mnt_merge_payer }
-					}
-					mnt_stock_refresh_investor_summary = yes
-				}
-				clear_local_variable_list = mnt_merge_eq_refresh_list
-			}
-			if = {
-				limit = { NOT = { has_local_variable = mnt_merge_defer_rebuild } }
-				mnt_stock_rebuild_global_lists = yes
+		}
+		add_gold = local_var:mnt_recap_amt
+		set_variable = { name = mnt_ovl_recap_cd value = 1 days = 1825 }
+		set_local_variable = { name = mnt_dist_saved_by_ovl value = 1 }
+		change_local_variable = { name = mnt_mscan_recap add = 1 }
+		if = {
+			limit = { mnt_stock_market_debug_logging = yes }
+			overlord = {
+				debug_log = "MNT-Company [GetCurrentYear] OVERLORD-RECAP patron=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] cash=[SCOPE.GetLocalVariable('mnt_recap_amt').GetValue|0]"
 			}
 		}
 	}
 }
 
-# World scope (yearly): Principled Probabilistic Corporate Distress Restructuring & Supermajority M&A.
+# Scope: country (distressed subject monopoly)
+# In/Out: gives AI overlord a 50% chance to recapitalize subject (sets local_var:mnt_dist_saved_by_ovl = 1)
+mnt_merge_try_overlord_recap = {
+	if = {
+		limit = {
+			NOT = { has_variable = mnt_ovl_recap_cd }
+			overlord = {
+				NOT = { country_type = building }
+				is_during_bankruptcy = no
+				gold >= 300
+				monthly_balance >= 0
+			}
+		}
+		random = {
+			chance = 50
+			mnt_merge_commit_overlord_recap = yes
+		}
+	}
+}
+
+# Scope: country (acutely insolvent subject monopoly; expects scope:mnt_merge_target)
+# In/Out: forfeits exclusive charter, releases subject, and converts to independent international company
+mnt_merge_execute_charter_forfeit = {
+	overlord = {
+		save_temporary_scope_as = mnt_tc_old_ovl
+		cancel_subject = scope:mnt_merge_target
+	}
+	if = {
+		limit = { is_subject = no }
+		mnt_co_remove_tc_subject_and_region = yes
+		if = {
+			limit = { has_reform = government_reform:mnt_chartered_monopoly_company }
+			remove_reform = government_reform:mnt_chartered_monopoly_company
+		}
+		if = {
+			limit = { NOT = { has_reform = government_reform:mnt_international_trading_company } }
+			mnt_company_clear_major_reforms = yes
+			add_reform = government_reform:mnt_international_trading_company
+		}
+		if = {
+			limit = { has_variable = mnt_stock_founding_overlord }
+			remove_variable = mnt_stock_founding_overlord
+		}
+		if = {
+			limit = { has_variable = mnt_monopoly_charter_market }
+			remove_variable = mnt_monopoly_charter_market
+		}
+		if = {
+			limit = { has_variable = mnt_co_burgher_monopoly }
+			remove_variable = mnt_co_burgher_monopoly
+		}
+		change_local_variable = { name = mnt_mscan_forfeit add = 1 }
+		if = {
+			limit = { mnt_stock_market_debug_logging = yes }
+			debug_log = "MNT-Company [GetCurrentYear] CHARTER-FORFEIT company=[THIS.GetCountry.GetTag]"
+		}
+	}
+}
+
+# Scope: country (distressed target; expects scope:mnt_merge_target)
+# In/Out: finds richest eligible AI peer acquirer and executes Mode 1 merger absorption
+mnt_merge_try_peer_acquisition = {
+	set_local_variable = { name = mnt_merge_found value = 0 }
+	ordered_in_global_list = {
+		variable = mnt_stock_all_companies
+		limit = { mnt_merge_peer_acquirer_eligible = yes }
+		order_by = {
+			value = gold
+			if = {
+				limit = { mnt_pers_is_risk_seeking = yes }
+				add = 150
+			}
+		}
+		max = 1
+		check_range_bounds = no
+		save_temporary_scope_as = mnt_merge_acquirer
+		save_temporary_scope_as = mnt_merge_payer
+		set_local_variable = { name = mnt_merge_found value = 1 }
+	}
+	if = {
+		limit = { local_var:mnt_merge_found = 1 }
+		set_local_variable = { name = mnt_merge_mode value = 1 }
+		mnt_company_execute_merger_absorption = yes
+		if = {
+			limit = { local_var:mnt_merge_proceed = 1 }
+			set_local_variable = { name = mnt_mscan_loop1_merged value = 1 }
+			change_local_variable = { name = mnt_mscan_executed add = 1 }
+			if = {
+				limit = { local_var:mnt_merge_channel = 1 }
+				change_local_variable = { name = mnt_mscan_cash add = 1 }
+			}
+			else_if = {
+				limit = { local_var:mnt_merge_channel = 2 }
+				change_local_variable = { name = mnt_mscan_lbo add = 1 }
+			}
+			else_if = {
+				limit = { local_var:mnt_merge_channel = 3 }
+				change_local_variable = { name = mnt_mscan_eqswap add = 1 }
+			}
+		}
+	}
+}
+
+# Scope: country (distressed candidate; expects scope:mnt_merge_target)
+# In/Out: executes overlord recap/forfeit and peer acquisition when distress roll succeeds
+mnt_merge_on_distress_roll = {
+	change_local_variable = { name = mnt_mscan_rolled add = 1 }
+	set_local_variable = { name = mnt_dist_saved_by_ovl value = 0 }
+	if = {
+		limit = {
+			is_subject = yes
+			exists = overlord
+			overlord = {
+				is_human = no
+				country_exists = this
+			}
+		}
+		mnt_merge_try_overlord_recap = yes
+		if = {
+			limit = { mnt_merge_forfeit_eligible = yes }
+			mnt_merge_execute_charter_forfeit = yes
+		}
+	}
+	if = {
+		limit = { local_var:mnt_dist_saved_by_ovl = 0 }
+		mnt_merge_try_peer_acquisition = yes
+	}
+}
+
+# Scope: country (distressed candidate)
+# In/Out: rolls distress restructuring, handles overlord recap/forfeit, and attempts peer acquisition
+mnt_merge_process_distress_candidate = {
+	mnt_merge_calc_distress_prob = yes
+	if = {
+		limit = { local_var:mnt_dist_prob > 0 }
+		change_local_variable = { name = mnt_mscan_distressed add = 1 }
+		save_temporary_scope_as = mnt_merge_target
+		random = {
+			chance = { value = local_var:mnt_dist_prob }
+			mnt_merge_on_distress_roll = yes
+		}
+	}
+}
+
+# Scope: country (supermajority acquirer candidate)
+# In/Out: selects largest eligible portfolio target and executes Mode 2 supermajority absorption
+mnt_merge_process_supermaj_acquirer = {
+	save_temporary_scope_as = mnt_merge_acquirer
+	save_temporary_scope_as = mnt_merge_payer
+	save_temporary_scope_as = actor
+	set_local_variable = { name = mnt_merge_found value = 0 }
+	ordered_in_list = {
+		variable = mnt_stock_portfolio
+		limit = { mnt_merge_supermaj_target_eligible = yes }
+		order_by = {
+			value = 0
+			if = {
+				limit = { has_variable = mnt_stock_market_cap }
+				value = var:mnt_stock_market_cap
+			}
+		}
+		max = 1
+		check_range_bounds = no
+		save_temporary_scope_as = mnt_merge_target
+		set_local_variable = { name = mnt_merge_found value = 1 }
+	}
+	if = {
+		limit = { local_var:mnt_merge_found = 1 }
+		set_local_variable = { name = mnt_merge_mode value = 2 }
+		mnt_company_execute_merger_absorption = yes
+		if = {
+			limit = { local_var:mnt_merge_proceed = 1 }
+			set_local_variable = { name = mnt_mscan_loop2_merged value = 1 }
+			change_local_variable = { name = mnt_mscan_executed add = 1 }
+		}
+	}
+}
+
+# Scope: country (trade company subject; expects scope:mnt_tc_hyg_ovl)
+# In/Out: registers subject and its home region on scope:mnt_tc_hyg_ovl tracking lists
+mnt_merge_tc_hygiene_register_subject = {
+	save_temporary_scope_as = mnt_tc_hyg_sub
+	scope:mnt_tc_hyg_ovl = {
+		add_to_variable_list = { name = trade_company_subjects target = scope:mnt_tc_hyg_sub }
+	}
+	if = {
+		limit = { has_variable = trade_company_home_region }
+		var:trade_company_home_region = { save_temporary_scope_as = mnt_tc_hyg_reg }
+		scope:mnt_tc_hyg_ovl = {
+			mnt_co_add_unique_var_list = { LIST = trade_company_regions TARGET = scope:mnt_tc_hyg_reg }
+		}
+	}
+}
+
+# Scope: country (overlord)
+# In/Out: rebuilds trade_company_subjects and trade_company_regions from live trade company subjects
+mnt_merge_tc_hygiene_pass_country = {
+	save_temporary_scope_as = mnt_tc_hyg_ovl
+	clear_local_variable_list = mnt_tc_hyg_keep
+	every_subject = {
+		limit = {
+			country_exists = this
+			OR = {
+				is_subject_type = trade_company
+				is_subject_type = mnt_chartered_monopoly
+			}
+		}
+		add_to_local_variable_list = { name = mnt_tc_hyg_keep target = this }
+	}
+	if = {
+		limit = { has_variable_list = trade_company_subjects }
+		clear_variable_list = trade_company_subjects
+	}
+	if = {
+		limit = { has_variable_list = trade_company_regions }
+		clear_variable_list = trade_company_regions
+	}
+	if = {
+		limit = { has_local_variable_list = mnt_tc_hyg_keep }
+		every_in_local_list = {
+			variable = mnt_tc_hyg_keep
+			mnt_merge_tc_hygiene_register_subject = yes
+		}
+		clear_local_variable_list = mnt_tc_hyg_keep
+	}
+}
+
+# Scope: world (yearly)
+# In/Out: runs distress restructuring, AI supermajority mergers, and overlord trade-company hygiene
 mnt_company_ai_check_mergers = {
 	set_local_variable = { name = mnt_mscan_distressed value = 0 }
 	set_local_variable = { name = mnt_mscan_rolled value = 0 }
@@ -1240,7 +399,7 @@ mnt_company_ai_check_mergers = {
 	set_local_variable = { name = mnt_mscan_loop2_merged value = 0 }
 	set_local_variable = { name = mnt_merge_defer_rebuild value = 1 }
 
-	# 1. Probabilistic Distress Restructuring (runway-based roll; handles both independent companies and failing subject monopolies).
+	# 1. Probabilistic Distress Restructuring.
 	clear_local_variable_list = mnt_mscan_loop1_snap
 	every_in_global_list = {
 		variable = mnt_stock_all_companies
@@ -1248,352 +407,17 @@ mnt_company_ai_check_mergers = {
 	}
 	every_in_local_list = {
 		variable = mnt_mscan_loop1_snap
-		limit = {
-			country_exists = this
-			mnt_company_is_mergeable_company = yes
-			NOT = { mnt_co_is_closed_burgher_monopoly = yes }
-			is_ai = yes
-			NOT = { AND = { is_subject = yes overlord ?= { is_human = yes } } }
-			# Protect independent companies with a human >= 50% majority owner from silent Mode-1 distressed takeover.
-			OR = {
-				NOT = { has_variable = mnt_stock_top1_holder }
-				NOT = { has_variable = mnt_stock_top1_pct }
-				var:mnt_stock_top1_pct < 50
-				var:mnt_stock_top1_holder ?= { OR = { NOT = { country_exists = this } is_ai = yes } }
-			}
-			OR = {
-				is_during_bankruptcy = yes
-				AND = {
-					monthly_balance < -0.10
-					OR = {
-						gold < 250
-						AND = {
-							gold < 450
-							OR = {
-								monthly_balance < -1.0
-								NOT = {
-									any_owned_foreign_building = {
-										building_type = building_type:mnt_company_headquarters
-										building_level >= 1
-									}
-								}
-							}
-						}
-					}
-					any_owned_foreign_building = {
-						building_level > 0
-						NOT = { building_type = building_type:mnt_company_factory_remittance }
-					}
-				}
-			}
-		}
+		limit = { mnt_merge_distress_target_eligible = yes }
 		if = {
 			limit = { country_exists = this }
-			# Compute smooth cash runway in months = gold / max(-monthly_balance, 0.25).
-		set_local_variable = {
-			name = mnt_dist_burn
-			value = { value = monthly_balance multiply = -1 min = 0.25 }
-		}
-		set_local_variable = {
-			name = mnt_dist_runway
-			value = { value = gold divide = local_var:mnt_dist_burn min = 0 }
-		}
-		set_local_variable = { name = mnt_dist_prob value = 0 }
-		if = {
-			limit = {
-				OR = {
-					is_during_bankruptcy = yes
-					gold < 40
-				}
-			}
-			set_local_variable = { name = mnt_dist_prob value = 65 }
-		}
-		else_if = {
-			limit = { local_var:mnt_dist_runway < 12 }
-			set_local_variable = { name = mnt_dist_prob value = 40 }
-		}
-		else_if = {
-			limit = {
-				OR = {
-					local_var:mnt_dist_runway < 36
-					AND = {
-						gold < 450
-						NOT = {
-							any_owned_foreign_building = {
-								building_type = building_type:mnt_company_headquarters
-								building_level >= 1
-							}
-						}
-					}
-				}
-			}
-			set_local_variable = { name = mnt_dist_prob value = 25 }
-		}
-		else_if = {
-			limit = {
-				has_variable = mnt_stock_sentiment
-				var:mnt_stock_sentiment <= 0.80
-				OR = {
-					gold < 150
-					AND = {
-						monthly_balance < -1.0
-						gold < 250
-					}
-				}
-			}
-			set_local_variable = { name = mnt_dist_prob value = 20 }
-		}
-		if = {
-			limit = { local_var:mnt_dist_prob > 0 }
-			change_local_variable = { name = mnt_mscan_distressed add = 1 }
-			save_temporary_scope_as = mnt_merge_target
-			random = {
-				chance = { value = local_var:mnt_dist_prob }
-				change_local_variable = { name = mnt_mscan_rolled add = 1 }
-
-				# 1a. For distressed Chartered Monopoly subjects: first let patron Crown probabilistically recapitalize;
-				# if patron cannot/won't rescue an acutely insolvent monopoly, forfeit exclusive charter into open restructuring.
-				set_local_variable = { name = mnt_dist_saved_by_ovl value = 0 }
-				if = {
-					limit = {
-						is_subject = yes
-						exists = overlord
-						overlord = { is_human = no country_exists = this }
-					}
-					if = {
-						limit = {
-							NOT = { has_variable = mnt_ovl_recap_cd }
-							overlord = {
-								NOT = { country_type = building }
-								is_during_bankruptcy = no
-								gold >= 300
-								monthly_balance >= 0
-							}
-						}
-						random = {
-							chance = 50
-							set_local_variable = {
-								name = mnt_recap_amt
-								value = { value = overlord.gold multiply = 0.15 min = 150 max = 300 }
-							}
-							if = {
-								limit = { overlord = { gold >= local_var:mnt_recap_amt } }
-								overlord = { add_gold = { value = local_var:mnt_recap_amt multiply = -1 } }
-								add_gold = local_var:mnt_recap_amt
-								set_variable = { name = mnt_ovl_recap_cd value = 1 days = 1825 }
-								set_local_variable = { name = mnt_dist_saved_by_ovl value = 1 }
-								change_local_variable = { name = mnt_mscan_recap add = 1 }
-								if = {
-									limit = { mnt_stock_market_debug_logging = yes }
-									overlord = {
-										debug_log = "MNT-Company [GetCurrentYear] OVERLORD-RECAP patron=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] cash=[SCOPE.GetLocalVariable('mnt_recap_amt').GetValue|0]"
-									}
-								}
-							}
-						}
-					}
-					# If patron didn't save it and no solvent sibling exists, acutely insolvent Crown monopoly forfeits its exclusive charter.
-					# Never forfeit bank-bailed-out subsidiaries (during their 36-mo rescue window or under a banking_country overlord) or wartime subjects.
-					if = {
-						limit = {
-							local_var:mnt_dist_saved_by_ovl = 0
-							has_reform = government_reform:mnt_chartered_monopoly_company
-							NOT = { mnt_co_is_closed_burgher_monopoly = yes }
-							at_war = no
-							NOT = {
-								AND = {
-									has_variable = mnt_bank_bailout_subsidy_months
-									var:mnt_bank_bailout_subsidy_months > 0
-								}
-							}
-							overlord = {
-								NOT = { has_reform = government_reform:banking_country }
-								at_war = no
-							}
-							OR = {
-								is_during_bankruptcy = yes
-								AND = {
-									monthly_balance < -0.10
-									OR = {
-										gold < 60
-										local_var:mnt_dist_runway < 12
-										AND = {
-											gold < 120
-											NOT = {
-												any_owned_foreign_building = {
-													building_type = building_type:mnt_company_headquarters
-													building_level >= 1
-												}
-											}
-										}
-									}
-								}
-							}
-							NOT = {
-								any_in_global_list = {
-									variable = mnt_stock_all_companies
-									country_exists = this
-									mnt_company_is_mergeable_company = yes
-									NOT = { mnt_co_is_closed_burgher_monopoly = yes }
-									NOT = { this = scope:mnt_merge_target }
-									is_subject = yes
-									exists = overlord
-									overlord = scope:mnt_merge_target.overlord
-									gold >= 100
-									monthly_balance >= 0
-								}
-							}
-						}
-						overlord = {
-							save_temporary_scope_as = mnt_forfeit_old_ovl
-							cancel_subject = scope:mnt_merge_target
-						}
-						if = {
-							limit = { is_subject = no }
-							scope:mnt_forfeit_old_ovl = {
-								if = {
-									limit = {
-										has_variable_list = trade_company_subjects
-										is_target_in_variable_list = { name = trade_company_subjects target = scope:mnt_merge_target }
-									}
-									remove_list_variable = { name = trade_company_subjects target = scope:mnt_merge_target }
-								}
-							}
-							if = {
-								limit = { has_variable = trade_company_home_region }
-								var:trade_company_home_region = { save_temporary_scope_as = mnt_forfeit_old_reg }
-								scope:mnt_forfeit_old_ovl = {
-									if = {
-										limit = {
-											has_variable_list = trade_company_regions
-											is_target_in_variable_list = { name = trade_company_regions target = scope:mnt_forfeit_old_reg }
-										}
-										set_local_variable = { name = mnt_forfeit_reg_still_used value = 0 }
-										if = {
-											limit = { has_variable_list = trade_company_subjects }
-											every_in_list = {
-												variable = trade_company_subjects
-												limit = {
-													country_exists = this
-													is_subject_of = scope:mnt_forfeit_old_ovl
-													has_variable = trade_company_home_region
-													var:trade_company_home_region = scope:mnt_forfeit_old_reg
-												}
-												set_local_variable = { name = mnt_forfeit_reg_still_used value = 1 }
-											}
-										}
-										if = {
-											limit = { local_var:mnt_forfeit_reg_still_used = 0 }
-											remove_list_variable = { name = trade_company_regions target = scope:mnt_forfeit_old_reg }
-										}
-									}
-								}
-								remove_variable = trade_company_home_region
-							}
-							if = {
-								limit = { has_reform = government_reform:mnt_chartered_monopoly_company }
-								remove_reform = government_reform:mnt_chartered_monopoly_company
-							}
-							if = {
-								limit = { NOT = { has_reform = government_reform:mnt_international_trading_company } }
-								mnt_company_clear_major_reforms = yes
-								add_reform = government_reform:mnt_international_trading_company
-							}
-							if = { limit = { has_variable = mnt_stock_founding_overlord } remove_variable = mnt_stock_founding_overlord }
-							if = { limit = { has_variable = mnt_monopoly_charter_market } remove_variable = mnt_monopoly_charter_market }
-							if = { limit = { has_variable = mnt_co_burgher_monopoly } remove_variable = mnt_co_burgher_monopoly }
-							change_local_variable = { name = mnt_mscan_forfeit add = 1 }
-							if = {
-								limit = { mnt_stock_market_debug_logging = yes }
-								debug_log = "MNT-Company [GetCurrentYear] CHARTER-FORFEIT company=[THIS.GetCountry.GetTag]"
-							}
-						}
-					}
-				}
-
-				# 1b. Peer Corporate Acquisition (Cash -> Bank LBO -> Stock-for-Stock Equity Swap).
-				if = {
-					limit = { local_var:mnt_dist_saved_by_ovl = 0 }
-					set_local_variable = { name = mnt_merge_found value = 0 }
-					ordered_in_global_list = {
-						variable = mnt_stock_all_companies
-						limit = {
-							country_exists = this
-							mnt_company_is_mergeable_company = yes
-							NOT = { mnt_co_is_closed_burgher_monopoly = yes }
-							is_ai = yes
-							NOT = { this = scope:mnt_merge_target }
-							NOT = { has_variable = mnt_company_merger_cd }
-							is_during_bankruptcy = no
-							gold >= 100
-							monthly_balance >= 0
-							NOT = { is_at_war_with = scope:mnt_merge_target }
-							save_temporary_scope_as = mnt_stock_check_buyer
-							scope:mnt_merge_target = { mnt_stock_is_embargoed_pair = no }
-							OR = {
-								scope:mnt_merge_target = { is_subject = no }
-								AND = {
-									is_subject = yes
-									scope:mnt_merge_target = { is_subject = yes }
-									exists = overlord
-									scope:mnt_merge_target = { exists = overlord }
-									overlord = scope:mnt_merge_target.overlord
-								}
-							}
-							OR = {
-								within_diplomatic_range = scope:mnt_merge_target
-								AND = {
-									exists = capital
-									scope:mnt_merge_target = { exists = capital }
-									capital.continent = scope:mnt_merge_target.capital.continent
-								}
-								AND = {
-									is_subject = yes
-									scope:mnt_merge_target = { is_subject = yes }
-									exists = overlord
-									scope:mnt_merge_target = { exists = overlord }
-									overlord = scope:mnt_merge_target.overlord
-								}
-							}
-						}
-						order_by = {
-							value = gold
-							if = {
-								limit = { mnt_pers_is_risk_seeking = yes }
-								add = 150
-							}
-						}
-						max = 1
-						check_range_bounds = no
-						save_temporary_scope_as = mnt_merge_acquirer
-						save_temporary_scope_as = mnt_merge_payer
-						set_local_variable = { name = mnt_merge_found value = 1 }
-					}
-					if = {
-						limit = { local_var:mnt_merge_found = 1 }
-						set_local_variable = { name = mnt_merge_mode value = 1 }
-						mnt_company_execute_merger_absorption = yes
-						if = {
-							limit = { local_var:mnt_merge_proceed = 1 }
-							set_local_variable = { name = mnt_mscan_loop1_merged value = 1 }
-							change_local_variable = { name = mnt_mscan_executed add = 1 }
-							if = { limit = { local_var:mnt_merge_channel = 1 } change_local_variable = { name = mnt_mscan_cash add = 1 } }
-							else_if = { limit = { local_var:mnt_merge_channel = 2 } change_local_variable = { name = mnt_mscan_lbo add = 1 } }
-							else_if = { limit = { local_var:mnt_merge_channel = 3 } change_local_variable = { name = mnt_mscan_eqswap add = 1 } }
-						}
-					}
-				}
-			}
-		}
+			mnt_merge_process_distress_candidate = yes
 		}
 	}
 	clear_local_variable_list = mnt_mscan_loop1_snap
-
 	if = {
 		limit = { local_var:mnt_mscan_loop1_merged = 1 }
 		mnt_stock_rebuild_global_lists = yes
 	}
-
 	if = {
 		limit = {
 			mnt_stock_market_debug_logging = yes
@@ -1602,7 +426,7 @@ mnt_company_ai_check_mergers = {
 		debug_log = "MNT-Company [GetCurrentYear] DISTRESS-SCAN cands=[SCOPE.GetLocalVariable('mnt_mscan_distressed').GetValue|0] rolled=[SCOPE.GetLocalVariable('mnt_mscan_rolled').GetValue|0] recap=[SCOPE.GetLocalVariable('mnt_mscan_recap').GetValue|0] forfeit=[SCOPE.GetLocalVariable('mnt_mscan_forfeit').GetValue|0] cash=[SCOPE.GetLocalVariable('mnt_mscan_cash').GetValue|0] lbo=[SCOPE.GetLocalVariable('mnt_mscan_lbo').GetValue|0] eqswap=[SCOPE.GetLocalVariable('mnt_mscan_eqswap').GetValue|0]"
 	}
 
-	# 2. AI Supermajority (>= 51% total / >= 75% outside float) Corporate Absorption (Age 4 Hostile Takeover era).
+	# 2. AI Supermajority Corporate Absorption (Age 4 Hostile Takeover era).
 	clear_local_variable_list = mnt_mscan_loop2_snap
 	every_in_global_list = {
 		variable = mnt_stock_all_companies
@@ -1610,68 +434,10 @@ mnt_company_ai_check_mergers = {
 	}
 	every_in_local_list = {
 		variable = mnt_mscan_loop2_snap
-		limit = {
-			country_exists = this
-			mnt_company_is_mergeable_company = yes
-			NOT = { mnt_co_is_closed_burgher_monopoly = yes }
-			mnt_stock_can_hostile_takeover = yes
-			is_ai = yes
-			NOT = { has_variable = mnt_company_merger_cd }
-			is_during_bankruptcy = no
-			gold >= 200
-			has_variable_list = mnt_stock_portfolio
-		}
+		limit = { mnt_merge_supermaj_acquirer_eligible = yes }
 		if = {
 			limit = { country_exists = this }
-			save_temporary_scope_as = mnt_merge_acquirer
-			save_temporary_scope_as = mnt_merge_payer
-			save_temporary_scope_as = actor
-			set_local_variable = { name = mnt_merge_found value = 0 }
-			ordered_in_list = {
-				variable = mnt_stock_portfolio
-				limit = {
-					country_exists = this
-					mnt_company_is_mergeable_company = yes
-					NOT = { mnt_co_is_closed_burgher_monopoly = yes }
-					is_ai = yes
-					NOT = { this = scope:mnt_merge_acquirer }
-					NOT = { AND = { is_subject = yes overlord ?= { is_human = yes } } }
-					OR = {
-						is_subject = no
-						AND = {
-							is_subject = yes
-							scope:mnt_merge_acquirer = { is_subject = yes exists = overlord }
-							exists = overlord
-							overlord = scope:mnt_merge_acquirer.overlord
-						}
-					}
-					mnt_company_has_supermajority_stake = yes
-					NOT = { is_at_war_with = scope:mnt_merge_acquirer }
-					scope:mnt_merge_acquirer = { save_temporary_scope_as = mnt_stock_check_buyer }
-					mnt_stock_is_embargoed_pair = no
-				}
-				order_by = {
-					value = 0
-					if = {
-						limit = { has_variable = mnt_stock_market_cap }
-						value = var:mnt_stock_market_cap
-					}
-				}
-				max = 1
-				check_range_bounds = no
-				save_temporary_scope_as = mnt_merge_target
-				set_local_variable = { name = mnt_merge_found value = 1 }
-			}
-			if = {
-				limit = { local_var:mnt_merge_found = 1 }
-				set_local_variable = { name = mnt_merge_mode value = 2 }
-				mnt_company_execute_merger_absorption = yes
-				if = {
-					limit = { local_var:mnt_merge_proceed = 1 }
-					set_local_variable = { name = mnt_mscan_loop2_merged value = 1 }
-					change_local_variable = { name = mnt_mscan_executed add = 1 }
-				}
-			}
+			mnt_merge_process_supermaj_acquirer = yes
 		}
 	}
 	clear_local_variable_list = mnt_mscan_loop2_snap
@@ -1681,70 +447,10 @@ mnt_company_ai_check_mergers = {
 		mnt_stock_rebuild_global_lists = yes
 	}
 
-	# 3. Yearly hygiene pass: purge dead/former trade company subjects and stale regions from overlord tracking lists,
-	# and self-heal transferred/inherited Trade Company subjects onto their live overlord.
+	# 3. Yearly hygiene pass: sync overlord trade_company_subjects / trade_company_regions.
 	every_country = {
-		limit = {
-			country_exists = this
-			OR = {
-				has_variable_list = trade_company_subjects
-				AND = {
-					NOT = { country_type = building }
-					has_variable_list = trade_company_regions
-				}
-				any_subject = {
-					OR = {
-						is_subject_type = trade_company
-						is_subject_type = mnt_chartered_monopoly
-					}
-				}
-			}
-		}
-		save_temporary_scope_as = mnt_tc_hyg_ovl
-		clear_local_variable_list = mnt_tc_hyg_keep
-		every_subject = {
-			limit = {
-				country_exists = this
-				OR = {
-					is_subject_type = trade_company
-					is_subject_type = mnt_chartered_monopoly
-				}
-			}
-			add_to_local_variable_list = { name = mnt_tc_hyg_keep target = this }
-		}
-		if = {
-			limit = { has_variable_list = trade_company_subjects }
-			clear_variable_list = trade_company_subjects
-		}
-		if = {
-			limit = { has_variable_list = trade_company_regions }
-			clear_variable_list = trade_company_regions
-		}
-		if = {
-			limit = { has_local_variable_list = mnt_tc_hyg_keep }
-			every_in_local_list = {
-				variable = mnt_tc_hyg_keep
-				save_temporary_scope_as = mnt_tc_hyg_sub
-				scope:mnt_tc_hyg_ovl = {
-					add_to_variable_list = { name = trade_company_subjects target = scope:mnt_tc_hyg_sub }
-				}
-				if = {
-					limit = { has_variable = trade_company_home_region }
-					var:trade_company_home_region = { save_temporary_scope_as = mnt_tc_hyg_reg }
-					scope:mnt_tc_hyg_ovl = {
-						if = {
-							limit = { NOT = { has_variable_list = trade_company_regions } }
-							add_to_variable_list = { name = trade_company_regions target = scope:mnt_tc_hyg_reg }
-						}
-						else_if = {
-							limit = { NOT = { is_target_in_variable_list = { name = trade_company_regions target = scope:mnt_tc_hyg_reg } } }
-							add_to_variable_list = { name = trade_company_regions target = scope:mnt_tc_hyg_reg }
-						}
-					}
-				}
-			}
-			clear_local_variable_list = mnt_tc_hyg_keep
-		}
+		limit = { mnt_merge_tc_hygiene_country_needs_pass = yes }
+		mnt_merge_tc_hygiene_pass_country = yes
 	}
 
 	if = {
