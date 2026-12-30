@@ -1,12 +1,10 @@
-﻿# Pillar 4: Default / Bankruptcy contagion, branch closure, blacklist, and revenge list.
-# Country scope (the burned banking country); expects scope:mnt_defaulter and local_var:mnt_exposed_debt.
-mnt_bank_apply_default_consequences = {
-	mnt_bank_ai_init_telemetry = yes
-	save_temporary_scope_as = mnt_burned_bank
-	save_temporary_scope_as = mnt_bank_owner
-	change_variable = { name = mnt_bank_ytd_defaults_hit add = 1 }
+﻿# ==============================================================================
+# Pillar 4: Default / Bankruptcy Contagion, Asset Forfeiture & Bank Runs
+# ==============================================================================
 
-	# Remember defaulter so this bank finances their enemies/rivals.
+# Scope: country (burned banking country)
+# In/Out: expects scope:mnt_defaulter, local_var:mnt_exposed_debt -> records defaulter, revokes charter, writes down 50%
+mnt_bank_default_record_and_writedown = {
 	if = {
 		limit = {
 			NOT = {
@@ -21,8 +19,6 @@ mnt_bank_apply_default_consequences = {
 			target = scope:mnt_defaulter
 		}
 	}
-
-	# Revoke charter if active.
 	if = {
 		limit = {
 			scope:mnt_defaulter = {
@@ -40,12 +36,16 @@ mnt_bank_apply_default_consequences = {
 			}
 		}
 	}
-
-	# Compute real impairment ratio BEFORE branch closures so branch retreat, vault write-down, and bank-run severity all scale off actual balance-sheet loss.
-	set_local_variable = { name = mnt_def_liq_bef value = { value = gold min = 0 } }
+	set_local_variable = {
+		name = mnt_def_liq_bef
+		value = { value = gold min = 0 }
+	}
 	set_local_variable = { name = mnt_def_stk_bef value = 0 }
 	if = {
-		limit = { has_variable = mnt_bank_staked_capital var:mnt_bank_staked_capital > 0 }
+		limit = {
+			has_variable = mnt_bank_staked_capital
+			var:mnt_bank_staked_capital > 0
+		}
 		set_local_variable = { name = mnt_def_stk_bef value = var:mnt_bank_staked_capital }
 	}
 	set_local_variable = {
@@ -73,8 +73,6 @@ mnt_bank_apply_default_consequences = {
 		}
 		set_local_variable = { name = mnt_def_is_patron value = 1 }
 	}
-
-	# Real balance-sheet bad-debt write-down: 50% of defaulted sovereign principal hits reserves immediately (liquid gold first, then staked vault; zero printed gold).
 	set_local_variable = {
 		name = mnt_def_writedown_want
 		value = {
@@ -93,17 +91,60 @@ mnt_bank_apply_default_consequences = {
 	}
 	set_local_variable = {
 		name = mnt_def_take_stk
-		value = { value = local_var:mnt_def_writedown_want subtract = local_var:mnt_def_take_liq max = local_var:mnt_def_stk_bef min = 0 }
+		value = {
+			value = local_var:mnt_def_writedown_want
+			subtract = local_var:mnt_def_take_liq
+			max = local_var:mnt_def_stk_bef
+			min = 0
+		}
 	}
 	if = {
-		limit = { local_var:mnt_def_take_stk > 0 has_variable = mnt_bank_staked_capital }
+		limit = {
+			local_var:mnt_def_take_stk > 0
+			has_variable = mnt_bank_staked_capital
+		}
 		mnt_bank_drain_staked_capital = { AMOUNT = local_var:mnt_def_take_stk }
 	}
+}
 
-	# Uncapped, severity-scaled capital flight inside the defaulter's territory (preserving sole HQ branch worldwide):
-	# - Mild default (<10% capital): close 25% of branches in defaulter (min 1)
-	# - Severe default (>=10% capital or Patron default): close 50% of branches in defaulter (min 2)
-	# - Catastrophic insolvency (>=35% capital or remaining total capital < 200): close 100% of branches in defaulter
+# Scope: building (foreign bank branch in defaulter territory)
+# In/Out: expects scope:mnt_burned_bank, local_var:mnt_def_close_target -> removes up to remaining target levels
+mnt_bank_default_drop_one_branch = {
+	if = {
+		limit = { local_var:mnt_closed_branches < local_var:mnt_def_close_target }
+		set_local_variable = {
+			name = mnt_def_rem_need
+			value = { value = local_var:mnt_def_close_target subtract = local_var:mnt_closed_branches min = 0 }
+		}
+		set_local_variable = {
+			name = mnt_def_drop_here
+			value = { value = building_level max = local_var:mnt_def_rem_need min = 0 }
+		}
+		if = {
+			limit = { local_var:mnt_def_drop_here > 0 }
+			set_local_variable = {
+				name = mnt_def_drop_neg
+				value = { value = local_var:mnt_def_drop_here multiply = -1 }
+			}
+			building_type = { save_temporary_scope_as = mnt_def_drop_btype }
+			location = {
+				change_building_level_in_location = {
+					building = scope:mnt_def_drop_btype
+					value = local_var:mnt_def_drop_neg
+					owner = scope:mnt_burned_bank
+				}
+			}
+			change_local_variable = { name = mnt_closed_branches add = local_var:mnt_def_drop_here }
+			scope:mnt_burned_bank = {
+				change_variable = { name = mnt_bank_ytd_retreats add = local_var:mnt_def_drop_here }
+			}
+		}
+	}
+}
+
+# Scope: country (burned banking country)
+# In/Out: closes severity-scaled share of branches inside defaulter territory (preserving 1 worldwide)
+mnt_bank_default_close_branches = {
 	set_local_variable = { name = mnt_def_br_world value = 0 }
 	set_local_variable = { name = mnt_def_br_in_def value = 0 }
 	every_owned_foreign_building = {
@@ -113,7 +154,10 @@ mnt_bank_apply_default_consequences = {
 		}
 		change_local_variable = { name = mnt_def_br_world add = building_level }
 		if = {
-			limit = { exists = location location = { owner ?= scope:mnt_defaulter } }
+			limit = {
+				exists = location
+				location = { owner ?= scope:mnt_defaulter }
+			}
 			change_local_variable = { name = mnt_def_br_in_def add = building_level }
 		}
 	}
@@ -138,19 +182,35 @@ mnt_bank_apply_default_consequences = {
 			}
 			set_local_variable = {
 				name = mnt_def_close_target
-				value = { value = local_var:mnt_def_br_in_def multiply = 0.50 floor = yes min = 2 max = local_var:mnt_def_br_in_def }
+				value = {
+					value = local_var:mnt_def_br_in_def
+					multiply = 0.50
+					floor = yes
+					min = 2
+					max = local_var:mnt_def_br_in_def
+				}
 			}
 		}
 		else = {
 			set_local_variable = {
 				name = mnt_def_close_target
-				value = { value = local_var:mnt_def_br_in_def multiply = 0.25 floor = yes min = 1 max = local_var:mnt_def_br_in_def }
+				value = {
+					value = local_var:mnt_def_br_in_def
+					multiply = 0.25
+					floor = yes
+					min = 1
+					max = local_var:mnt_def_br_in_def
+				}
 			}
 		}
-		# Always preserve at least 1 branch worldwide so country doesn't vanish mid-effect.
 		set_local_variable = {
 			name = mnt_def_close_target
-			value = { value = local_var:mnt_def_br_world subtract = 1 min = 0 max = local_var:mnt_def_close_target }
+			value = {
+				value = local_var:mnt_def_br_world
+				subtract = 1
+				min = 0
+				max = local_var:mnt_def_close_target
+			}
 		}
 	}
 	set_local_variable = { name = mnt_closed_branches value = 0 }
@@ -163,30 +223,7 @@ mnt_bank_apply_default_consequences = {
 				exists = location
 				location = { owner ?= scope:mnt_defaulter }
 			}
-			if = {
-				limit = { local_var:mnt_closed_branches < local_var:mnt_def_close_target }
-				set_local_variable = {
-					name = mnt_def_rem_need
-					value = { value = local_var:mnt_def_close_target subtract = local_var:mnt_closed_branches min = 0 }
-				}
-				set_local_variable = {
-					name = mnt_def_drop_here
-					value = { value = building_level max = local_var:mnt_def_rem_need min = 0 }
-				}
-				if = {
-					limit = { local_var:mnt_def_drop_here > 0 }
-					building_type = { save_temporary_scope_as = mnt_def_drop_btype }
-					location = {
-						change_building_level_in_location = {
-							building = scope:mnt_def_drop_btype
-							value = { value = local_var:mnt_def_drop_here multiply = -1 }
-							owner = scope:mnt_burned_bank
-						}
-					}
-					change_local_variable = { name = mnt_closed_branches add = local_var:mnt_def_drop_here }
-					scope:mnt_burned_bank = { change_variable = { name = mnt_bank_ytd_retreats add = local_var:mnt_def_drop_here } }
-				}
-			}
+			mnt_bank_default_drop_one_branch = yes
 		}
 		if = {
 			limit = { local_var:mnt_closed_branches > 0 }
@@ -194,8 +231,11 @@ mnt_bank_apply_default_consequences = {
 			set_variable = { name = mnt_bank_bprof_dirty value = 1 }
 		}
 	}
+}
 
-	# Pan-banker blacklist & network opinion warning.
+# Scope: country (burned banking country)
+# In/Out: blacklists defaulter, notifies bank network, applies bank_run or liquidity_crunch + crash contagion
+mnt_bank_default_network_and_contagion = {
 	scope:mnt_defaulter = {
 		add_country_modifier = {
 			modifier = mnt_bank_credit_blacklist
@@ -213,8 +253,6 @@ mnt_bank_apply_default_consequences = {
 		}
 		add_opinion = { target = scope:mnt_defaulter modifier = opinion_mnt_bank_defaulted_network }
 	}
-
-	# Severe bank-run crisis triggers at >= 10% real balance-sheet impairment, Patron default, or insolvency (< 200 total capital).
 	if = {
 		limit = {
 			OR = {
@@ -253,206 +291,274 @@ mnt_bank_apply_default_consequences = {
 		set_local_variable = { name = mnt_sw_default_severe value = 0 }
 		mnt_stock_on_sovereign_default_crash = yes
 	}
+}
+
+# Scope: country (the burned banking country)
+# In/Out: expects scope:mnt_defaulter, local_var:mnt_exposed_debt -> full default consequence pipeline
+mnt_bank_apply_default_consequences = {
+	mnt_bank_ai_init_telemetry = yes
+	save_temporary_scope_as = mnt_burned_bank
+	save_temporary_scope_as = mnt_bank_owner
+	change_variable = { name = mnt_bank_ytd_defaults_hit add = 1 }
+	mnt_bank_default_record_and_writedown = yes
+	mnt_bank_default_close_branches = yes
+	mnt_bank_default_network_and_contagion = yes
 	mnt_stock_refresh_financial_sheets = yes
 }
 
-# Company scope (expects scope:mnt_defaulter): cancels any resting Crown (is_burgher = 0) Ask or Bid
-# of scope:mnt_defaulter on THIS company without ever touching Burgher/Estate orders (is_burgher >= 1).
+# Scope: country (company)
+# In/Out: $MAP$ -> removes scope:mnt_defaulter key from $MAP$ if present
+mnt_bank_bkr_remove_defaulter_map_key = {
+	if = {
+		limit = {
+			has_variable_map = $MAP$
+			is_key_in_variable_map = { name = $MAP$ target = scope:mnt_defaulter }
+		}
+		remove_from_variable_map = { name = $MAP$ key = scope:mnt_defaulter }
+	}
+}
+
+# Scope: country
+# In/Out: $LIST$, $TARGET$ -> removes $TARGET$ from variable list $LIST$ if present
+mnt_bank_bkr_remove_list_member = {
+	if = {
+		limit = {
+			has_variable_list = $LIST$
+			is_target_in_variable_list = { name = $LIST$ target = $TARGET$ }
+		}
+		remove_list_variable = { name = $LIST$ target = $TARGET$ }
+	}
+}
+
+# Scope: country (company)
+# In/Out: expects scope:mnt_defaulter -> cancels Crown (is_burgher = 0) Ask on this company
+mnt_bank_bkr_cancel_crown_ask = {
+	set_local_variable = { name = mnt_bkr_has_ask value = 0 }
+	if = {
+		limit = {
+			has_variable_map = mnt_stock_ask_qty_map
+			is_key_in_variable_map = { name = mnt_stock_ask_qty_map target = scope:mnt_defaulter }
+		}
+		set_local_variable = { name = mnt_bkr_has_ask value = 1 }
+	}
+	else_if = {
+		limit = {
+			has_variable_list = mnt_stock_askers
+			is_target_in_variable_list = { name = mnt_stock_askers target = scope:mnt_defaulter }
+		}
+		set_local_variable = { name = mnt_bkr_has_ask value = 1 }
+	}
+	set_local_variable = { name = mnt_bkr_ask_is_crown value = 1 }
+	if = {
+		limit = {
+			has_variable_map = mnt_stock_ask_is_burgher_map
+			is_key_in_variable_map = { name = mnt_stock_ask_is_burgher_map target = scope:mnt_defaulter }
+			NOT = { "variable_map(mnt_stock_ask_is_burgher_map|scope:mnt_defaulter)" = 0 }
+		}
+		set_local_variable = { name = mnt_bkr_ask_is_crown value = 0 }
+	}
+	if = {
+		limit = {
+			local_var:mnt_bkr_has_ask = 1
+			local_var:mnt_bkr_ask_is_crown = 1
+		}
+		mnt_bank_bkr_remove_defaulter_map_key = { MAP = mnt_stock_ask_qty_map }
+		mnt_bank_bkr_remove_defaulter_map_key = { MAP = mnt_stock_ask_price_map }
+		mnt_bank_bkr_remove_defaulter_map_key = { MAP = mnt_stock_ask_is_burgher_map }
+		mnt_bank_bkr_remove_list_member = { LIST = mnt_stock_askers TARGET = scope:mnt_defaulter }
+		set_local_variable = { name = mnt_bkr_ord_changed value = 1 }
+	}
+}
+
+# Scope: country (company)
+# In/Out: expects scope:mnt_defaulter, scope:mnt_bkr_ord_co -> cancels Crown Bid & forfeits escrow
+mnt_bank_bkr_cancel_crown_bid = {
+	set_local_variable = { name = mnt_bkr_has_bid value = 0 }
+	if = {
+		limit = {
+			has_variable_map = mnt_stock_bid_qty_map
+			is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = scope:mnt_defaulter }
+		}
+		set_local_variable = { name = mnt_bkr_has_bid value = 1 }
+	}
+	else_if = {
+		limit = {
+			has_variable_list = mnt_stock_bidders
+			is_target_in_variable_list = { name = mnt_stock_bidders target = scope:mnt_defaulter }
+		}
+		set_local_variable = { name = mnt_bkr_has_bid value = 1 }
+	}
+	else_if = {
+		limit = {
+			has_variable_map = mnt_stock_bid_escrow_map
+			is_key_in_variable_map = { name = mnt_stock_bid_escrow_map target = scope:mnt_defaulter }
+		}
+		set_local_variable = { name = mnt_bkr_has_bid value = 1 }
+	}
+	set_local_variable = { name = mnt_bkr_bid_is_crown value = 1 }
+	if = {
+		limit = {
+			has_variable_map = mnt_stock_bid_is_burgher_map
+			is_key_in_variable_map = { name = mnt_stock_bid_is_burgher_map target = scope:mnt_defaulter }
+			NOT = { "variable_map(mnt_stock_bid_is_burgher_map|scope:mnt_defaulter)" = 0 }
+		}
+		set_local_variable = { name = mnt_bkr_bid_is_crown value = 0 }
+	}
+	if = {
+		limit = {
+			local_var:mnt_bkr_has_bid = 1
+			local_var:mnt_bkr_bid_is_crown = 1
+		}
+		mnt_bank_bkr_remove_defaulter_map_key = { MAP = mnt_stock_bid_qty_map }
+		mnt_bank_bkr_remove_defaulter_map_key = { MAP = mnt_stock_bid_price_map }
+		mnt_bank_bkr_remove_defaulter_map_key = { MAP = mnt_stock_bid_is_burgher_map }
+		mnt_bank_bkr_remove_defaulter_map_key = { MAP = mnt_stock_bid_escrow_map }
+		mnt_bank_bkr_remove_list_member = { LIST = mnt_stock_bidders TARGET = scope:mnt_defaulter }
+		scope:mnt_defaulter = {
+			mnt_bank_bkr_remove_list_member = { LIST = mnt_stock_bid_companies TARGET = scope:mnt_bkr_ord_co }
+		}
+		set_local_variable = { name = mnt_bkr_ord_changed value = 1 }
+	}
+}
+
+# Scope: country (company)
+# In/Out: expects scope:mnt_defaulter -> cancels resting Crown Ask/Bid without touching Burgher/Estate orders
 mnt_bank_bkr_cancel_crown_orders_on_company = {
 	save_temporary_scope_as = mnt_bkr_ord_co
 	set_local_variable = { name = mnt_bkr_ord_changed value = 0 }
-	if = {
-		limit = {
-			OR = {
-				AND = {
-					has_variable_map = mnt_stock_ask_qty_map
-					is_key_in_variable_map = { name = mnt_stock_ask_qty_map target = scope:mnt_defaulter }
-				}
-				AND = {
-					has_variable_list = mnt_stock_askers
-					is_target_in_variable_list = { name = mnt_stock_askers target = scope:mnt_defaulter }
-				}
-			}
-			OR = {
-				NOT = { has_variable_map = mnt_stock_ask_is_burgher_map }
-				NOT = { is_key_in_variable_map = { name = mnt_stock_ask_is_burgher_map target = scope:mnt_defaulter } }
-				"variable_map(mnt_stock_ask_is_burgher_map|scope:mnt_defaulter)" = 0
-			}
-		}
-		if = {
-			limit = {
-				has_variable_map = mnt_stock_ask_qty_map
-				is_key_in_variable_map = { name = mnt_stock_ask_qty_map target = scope:mnt_defaulter }
-			}
-			remove_from_variable_map = { name = mnt_stock_ask_qty_map key = scope:mnt_defaulter }
-		}
-		if = {
-			limit = {
-				has_variable_map = mnt_stock_ask_price_map
-				is_key_in_variable_map = { name = mnt_stock_ask_price_map target = scope:mnt_defaulter }
-			}
-			remove_from_variable_map = { name = mnt_stock_ask_price_map key = scope:mnt_defaulter }
-		}
-		if = {
-			limit = {
-				has_variable_map = mnt_stock_ask_is_burgher_map
-				is_key_in_variable_map = { name = mnt_stock_ask_is_burgher_map target = scope:mnt_defaulter }
-			}
-			remove_from_variable_map = { name = mnt_stock_ask_is_burgher_map key = scope:mnt_defaulter }
-		}
-		if = {
-			limit = {
-				has_variable_list = mnt_stock_askers
-				is_target_in_variable_list = { name = mnt_stock_askers target = scope:mnt_defaulter }
-			}
-			remove_list_variable = { name = mnt_stock_askers target = scope:mnt_defaulter }
-		}
-		set_local_variable = { name = mnt_bkr_ord_changed value = 1 }
-	}
-	if = {
-		limit = {
-			OR = {
-				AND = {
-					has_variable_map = mnt_stock_bid_qty_map
-					is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = scope:mnt_defaulter }
-				}
-				AND = {
-					has_variable_list = mnt_stock_bidders
-					is_target_in_variable_list = { name = mnt_stock_bidders target = scope:mnt_defaulter }
-				}
-				AND = {
-					has_variable_map = mnt_stock_bid_escrow_map
-					is_key_in_variable_map = { name = mnt_stock_bid_escrow_map target = scope:mnt_defaulter }
-				}
-			}
-			OR = {
-				NOT = { has_variable_map = mnt_stock_bid_is_burgher_map }
-				NOT = { is_key_in_variable_map = { name = mnt_stock_bid_is_burgher_map target = scope:mnt_defaulter } }
-				"variable_map(mnt_stock_bid_is_burgher_map|scope:mnt_defaulter)" = 0
-			}
-		}
-		if = {
-			limit = {
-				has_variable_map = mnt_stock_bid_qty_map
-				is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = scope:mnt_defaulter }
-			}
-			remove_from_variable_map = { name = mnt_stock_bid_qty_map key = scope:mnt_defaulter }
-		}
-		if = {
-			limit = {
-				has_variable_map = mnt_stock_bid_price_map
-				is_key_in_variable_map = { name = mnt_stock_bid_price_map target = scope:mnt_defaulter }
-			}
-			remove_from_variable_map = { name = mnt_stock_bid_price_map key = scope:mnt_defaulter }
-		}
-		if = {
-			limit = {
-				has_variable_map = mnt_stock_bid_is_burgher_map
-				is_key_in_variable_map = { name = mnt_stock_bid_is_burgher_map target = scope:mnt_defaulter }
-			}
-			remove_from_variable_map = { name = mnt_stock_bid_is_burgher_map key = scope:mnt_defaulter }
-		}
-		# Anti-exploit: forfeit resting Crown bid escrow without refund on bankruptcy.
-		if = {
-			limit = {
-				has_variable_map = mnt_stock_bid_escrow_map
-				is_key_in_variable_map = { name = mnt_stock_bid_escrow_map target = scope:mnt_defaulter }
-			}
-			remove_from_variable_map = { name = mnt_stock_bid_escrow_map key = scope:mnt_defaulter }
-		}
-		if = {
-			limit = {
-				has_variable_list = mnt_stock_bidders
-				is_target_in_variable_list = { name = mnt_stock_bidders target = scope:mnt_defaulter }
-			}
-			remove_list_variable = { name = mnt_stock_bidders target = scope:mnt_defaulter }
-		}
-		scope:mnt_defaulter = {
-			if = {
-				limit = {
-					has_variable_list = mnt_stock_bid_companies
-					is_target_in_variable_list = { name = mnt_stock_bid_companies target = scope:mnt_bkr_ord_co }
-				}
-				remove_list_variable = { name = mnt_stock_bid_companies target = scope:mnt_bkr_ord_co }
-			}
-		}
-		set_local_variable = { name = mnt_bkr_ord_changed value = 1 }
-	}
+	mnt_bank_bkr_cancel_crown_ask = yes
+	mnt_bank_bkr_cancel_crown_bid = yes
 	if = {
 		limit = { local_var:mnt_bkr_ord_changed = 1 }
 		mnt_stock_sort_order_book = yes
 		scope:mnt_defaulter = {
-			if = {
-				limit = {
-					has_variable_list = mnt_stock_active_orders
-					is_target_in_variable_list = { name = mnt_stock_active_orders target = scope:mnt_bkr_ord_co }
-				}
-				remove_list_variable = { name = mnt_stock_active_orders target = scope:mnt_bkr_ord_co }
-			}
+			mnt_bank_bkr_remove_list_member = { LIST = mnt_stock_active_orders TARGET = scope:mnt_bkr_ord_co }
 		}
 	}
 }
 
-# Hooked on on_bankruptcy: root = bankrupt country.
-mnt_bank_handle_bankruptcy = {
-	save_scope_as = mnt_defaulter
-	# Anti-exploit: if a banking house goes bankrupt, immediately forfeit 100% of its Lent Vault on bankruptcy day
-	# (closes the 1-29 day gap before the monthly day-4 staking audit where vault capital could be recalled or merged out).
+# Scope: country (bankrupt banking_country)
+# In/Out: stops bank-war mercs, zeroes cached branch profits, and forfeits 100% of Lent Vault immediately
+mnt_bank_bkr_forfeit_bank_vault = {
 	if = {
-		limit = { has_reform = government_reform:banking_country }
-		if = {
-			limit = {
-				has_variable = mnt_bank_war_tier
-				var:mnt_bank_war_tier = 1
-			}
-			set_local_variable = { name = mnt_bw_clean_reason value = 2 }
-			mnt_bank_war_cleanup = yes
+		limit = {
+			has_variable = mnt_bank_war_tier
+			var:mnt_bank_war_tier = 1
 		}
-		else_if = {
-			limit = {
-				has_variable = mnt_bank_war_tier
-				var:mnt_bank_war_tier >= 2
-			}
-			# Preserve Tier-2 war state for Phase 3 peace treaties & occupation tracking while stopping mercs/subsidy immediately.
-			mnt_bank_war_dismiss_mercs_and_subsidy = yes
-		}
-		set_variable = { name = mnt_bank_branch_profit_cached value = 0 }
-		set_variable = { name = mnt_bank_branch_gross_mo value = 0 }
-		set_variable = { name = mnt_bank_branch_levels_cached value = 0 }
-		set_variable = { name = mnt_remit_live_charter_cut value = 0 }
-		set_variable = { name = mnt_remit_live_dist_drag value = 0 }
-		set_variable = { name = mnt_remit_live_war_block value = 0 }
-		set_variable = { name = mnt_remit_live_pool_cap value = 0 }
-		set_variable = { name = mnt_remit_live_total value = 0 }
-		set_variable = { name = mnt_bank_bprof_period_drained value = 0 }
-		set_variable = { name = mnt_bank_bprof_dirty value = 1 }
-		if = {
-			limit = {
-				has_variable = mnt_bank_staked_capital
-				var:mnt_bank_staked_capital > 0
-			}
-			set_local_variable = { name = mnt_bkr_vault_lost value = var:mnt_bank_staked_capital }
-			set_variable = { name = mnt_bank_staked_capital value = 0 }
-			set_variable = { name = mnt_bank_stake_total_gold value = 0 }
-			set_variable = { name = mnt_bank_stake_monthly_income value = 0 }
-			set_variable = { name = mnt_bank_stake_yearly_income value = 0 }
-			set_variable = { name = mnt_bank_stake_net_monthly value = 0 }
-			set_variable = { name = mnt_bank_stake_ratio_pct value = 0 }
-			set_variable = { name = mnt_bank_stake_monthly_loss value = 0 }
-			set_variable = { name = mnt_bank_stake_pending_run_loss value = 0 }
-			set_variable = { name = mnt_bank_stake_calm_months value = 0 }
-			if = {
-				limit = {
-					mnt_bank_ai_debug_enabled = yes
-					NOT = { has_local_variable = mnt_suppress_debug_log }
-				}
-				debug_log = "MNT-BankStake [GetCurrentYear] VAULT-FIRESALE-IMMEDIATE bank=[THIS.GetCountry.GetTag] forfeited=[SCOPE.GetLocalVariable('mnt_bkr_vault_lost').GetValue|1] returned=0.0"
-			}
-		}
-		mnt_bank_staking_withdraw_all = yes
+		set_local_variable = { name = mnt_bw_clean_reason value = 2 }
+		mnt_bank_war_cleanup = yes
 	}
-	# Anti-exploit (Borrow -> Buy Stocks -> Bankruptcy -> Sell Stocks): forfeit bankrupt realm's stock portfolio back to public float / company treasury (0g to defaulter).
-	# Snapshot mnt_stock_portfolio first (mnt_stock_set_holding with 0 shares mutates the list via remove_list_variable).
+	else_if = {
+		limit = {
+			has_variable = mnt_bank_war_tier
+			var:mnt_bank_war_tier >= 2
+		}
+		mnt_bank_war_dismiss_mercs_and_subsidy = yes
+	}
+	set_variable = { name = mnt_bank_branch_profit_cached value = 0 }
+	set_variable = { name = mnt_bank_branch_gross_mo value = 0 }
+	set_variable = { name = mnt_bank_branch_levels_cached value = 0 }
+	set_variable = { name = mnt_remit_live_charter_cut value = 0 }
+	set_variable = { name = mnt_remit_live_dist_drag value = 0 }
+	set_variable = { name = mnt_remit_live_war_block value = 0 }
+	set_variable = { name = mnt_remit_live_pool_cap value = 0 }
+	set_variable = { name = mnt_remit_live_total value = 0 }
+	set_variable = { name = mnt_bank_bprof_period_drained value = 0 }
+	set_variable = { name = mnt_bank_bprof_dirty value = 1 }
+	if = {
+		limit = {
+			has_variable = mnt_bank_staked_capital
+			var:mnt_bank_staked_capital > 0
+		}
+		set_local_variable = { name = mnt_bkr_vault_lost value = var:mnt_bank_staked_capital }
+		set_variable = { name = mnt_bank_staked_capital value = 0 }
+		set_variable = { name = mnt_bank_stake_total_gold value = 0 }
+		set_variable = { name = mnt_bank_stake_monthly_income value = 0 }
+		set_variable = { name = mnt_bank_stake_yearly_income value = 0 }
+		set_variable = { name = mnt_bank_stake_net_monthly value = 0 }
+		set_variable = { name = mnt_bank_stake_ratio_pct value = 0 }
+		set_variable = { name = mnt_bank_stake_monthly_loss value = 0 }
+		set_variable = { name = mnt_bank_stake_pending_run_loss value = 0 }
+		set_variable = { name = mnt_bank_stake_calm_months value = 0 }
+		if = {
+			limit = {
+				mnt_bank_ai_debug_enabled = yes
+				NOT = { has_local_variable = mnt_suppress_debug_log }
+			}
+			debug_log = "MNT-BankStake [GetCurrentYear] VAULT-FIRESALE-IMMEDIATE bank=[THIS.GetCountry.GetTag] forfeited=[SCOPE.GetLocalVariable('mnt_bkr_vault_lost').GetValue|1] returned=0.0"
+		}
+	}
+	mnt_bank_staking_withdraw_all = yes
+}
+
+# Scope: country (unlisted company)
+# In/Out: expects scope:mnt_bkr_co, local_var:mnt_bkr_sh -> returns forfeited shares to company's own treasury
+mnt_bank_bkr_return_shares_to_self_treasury = {
+	set_local_variable = { name = mnt_bkr_self_prev value = 0 }
+	if = {
+		limit = {
+			has_variable_map = mnt_stock_shares_map
+			is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_bkr_co }
+		}
+		set_local_variable = { name = mnt_bkr_self_prev value = "variable_map(mnt_stock_shares_map|scope:mnt_bkr_co)" }
+	}
+	save_temporary_scope_as = mnt_stock_investor
+	set_local_variable = {
+		name = mnt_stock_new_shares
+		value = { value = local_var:mnt_bkr_self_prev add = local_var:mnt_bkr_sh }
+	}
+	mnt_stock_set_holding = yes
+}
+
+# Scope: country (company in bankrupt realm's portfolio)
+# In/Out: expects scope:mnt_defaulter -> forfeits defaulter's shares back to float or company treasury
+mnt_bank_bkr_forfeit_equity_on_company = {
+	save_temporary_scope_as = mnt_bkr_co
+	set_local_variable = { name = mnt_bkr_sh value = "variable_map(mnt_stock_shares_map|scope:mnt_defaulter)" }
+	if = {
+		limit = { local_var:mnt_bkr_sh > 0 }
+		change_local_variable = { name = mnt_bkr_eq_seized add = local_var:mnt_bkr_sh }
+		save_temporary_scope_as = mnt_stock_company
+		scope:mnt_defaulter = { save_temporary_scope_as = mnt_stock_investor }
+		set_local_variable = { name = mnt_stock_new_shares value = 0 }
+		mnt_stock_set_holding = yes
+		if = {
+			limit = {
+				has_variable = mnt_stock_is_listed
+				var:mnt_stock_is_listed = 1
+			}
+			change_variable = { name = mnt_stock_public_float add = local_var:mnt_bkr_sh }
+		}
+		else = {
+			mnt_bank_bkr_return_shares_to_self_treasury = yes
+		}
+		mnt_stock_refresh_shareholder_pcts = yes
+		mnt_bank_bkr_cancel_crown_orders_on_company = yes
+	}
+}
+
+# Scope: country (bankrupt realm)
+# In/Out: $LIST$, $SNAP$ -> snapshots variable list and cancels resting Crown orders on each company
+mnt_bank_bkr_cancel_orders_from_list = {
+	if = {
+		limit = { has_variable_list = $LIST$ }
+		clear_local_variable_list = $SNAP$
+		every_in_list = {
+			variable = $LIST$
+			limit = { country_exists = this }
+			add_to_local_variable_list = { name = $SNAP$ target = this }
+		}
+		every_in_local_list = {
+			variable = $SNAP$
+			mnt_bank_bkr_cancel_crown_orders_on_company = yes
+		}
+		clear_local_variable_list = $SNAP$
+	}
+}
+
+# Scope: country (bankrupt realm)
+# In/Out: forfeits stock portfolio and cancels resting Crown bids/asks
+mnt_bank_bkr_forfeit_stock_and_orders = {
 	if = {
 		limit = { has_variable_list = mnt_stock_portfolio }
 		set_local_variable = { name = mnt_bkr_eq_seized value = 0 }
@@ -469,35 +575,7 @@ mnt_bank_handle_bankruptcy = {
 				has_variable_map = mnt_stock_shares_map
 				is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_defaulter }
 			}
-			save_temporary_scope_as = mnt_bkr_co
-			set_local_variable = { name = mnt_bkr_sh value = "variable_map(mnt_stock_shares_map|scope:mnt_defaulter)" }
-			if = {
-				limit = { local_var:mnt_bkr_sh > 0 }
-				change_local_variable = { name = mnt_bkr_eq_seized add = local_var:mnt_bkr_sh }
-				save_temporary_scope_as = mnt_stock_company
-				scope:mnt_defaulter = { save_temporary_scope_as = mnt_stock_investor }
-				set_local_variable = { name = mnt_stock_new_shares value = 0 }
-				mnt_stock_set_holding = yes
-				if = {
-					limit = { has_variable = mnt_stock_is_listed var:mnt_stock_is_listed = 1 }
-					change_variable = { name = mnt_stock_public_float add = local_var:mnt_bkr_sh }
-				}
-				else = {
-					set_local_variable = { name = mnt_bkr_self_prev value = 0 }
-					if = {
-						limit = {
-							has_variable_map = mnt_stock_shares_map
-							is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_bkr_co }
-						}
-						set_local_variable = { name = mnt_bkr_self_prev value = "variable_map(mnt_stock_shares_map|scope:mnt_bkr_co)" }
-					}
-					save_temporary_scope_as = mnt_stock_investor
-					set_local_variable = { name = mnt_stock_new_shares value = { value = local_var:mnt_bkr_self_prev add = local_var:mnt_bkr_sh } }
-					mnt_stock_set_holding = yes
-				}
-				mnt_stock_refresh_shareholder_pcts = yes
-				mnt_bank_bkr_cancel_crown_orders_on_company = yes
-			}
+			mnt_bank_bkr_forfeit_equity_on_company = yes
 		}
 		clear_local_variable_list = mnt_bkr_port_snap
 		if = {
@@ -509,39 +587,72 @@ mnt_bank_handle_bankruptcy = {
 			}
 		}
 	}
-	# Cancel any remaining resting Crown (is_burgher = 0) bids/asks tracked in mnt_stock_active_orders and mnt_stock_bid_companies (never touching Burgher/Estate orders).
-	if = {
-		limit = { has_variable_list = mnt_stock_active_orders }
-		clear_local_variable_list = mnt_bkr_ao_snap
-		every_in_list = {
-			variable = mnt_stock_active_orders
-			limit = { country_exists = this }
-			add_to_local_variable_list = { name = mnt_bkr_ao_snap target = this }
+	mnt_bank_bkr_cancel_orders_from_list = { LIST = mnt_stock_active_orders SNAP = mnt_bkr_ao_snap }
+	mnt_bank_bkr_cancel_orders_from_list = { LIST = mnt_stock_bid_companies SNAP = mnt_bkr_bc_snap }
+}
+
+# Scope: country (exposed bank)
+# In/Out: expects scope:mnt_defaulter -> adds this bank to scope:mnt_defaulter's mnt_tmp_exposed_banks if absent
+mnt_bank_bkr_add_exposed_bank = {
+	save_temporary_scope_as = mnt_bkr_exp_cand
+	scope:mnt_defaulter = {
+		if = {
+			limit = {
+				is_target_in_variable_list = {
+					name = mnt_tmp_exposed_banks
+					target = scope:mnt_bkr_exp_cand
+				}
+			}
 		}
-		every_in_local_list = {
-			variable = mnt_bkr_ao_snap
-			mnt_bank_bkr_cancel_crown_orders_on_company = yes
+		else = {
+			add_to_variable_list = { name = mnt_tmp_exposed_banks target = scope:mnt_bkr_exp_cand }
 		}
-		clear_local_variable_list = mnt_bkr_ao_snap
+	}
+}
+
+# Scope: country (exposed bank)
+# In/Out: expects scope:mnt_defaulter, local_var:mnt_exposed_bank_cnt -> resolves exposed debt & runs default consequences
+mnt_bank_bkr_apply_to_exposed_bank = {
+	save_temporary_scope_as = mnt_this_exposed_bank
+	set_local_variable = { name = mnt_exposed_debt value = 0 }
+	scope:mnt_defaulter = {
+		every_loan = {
+			limit = { owner ?= scope:mnt_this_exposed_bank }
+			change_local_variable = { name = mnt_exposed_debt add = remaining_debt }
+		}
 	}
 	if = {
-		limit = { has_variable_list = mnt_stock_bid_companies }
-		clear_local_variable_list = mnt_bkr_bc_snap
-		every_in_list = {
-			variable = mnt_stock_bid_companies
-			limit = { country_exists = this }
-			add_to_local_variable_list = { name = mnt_bkr_bc_snap target = this }
+		limit = {
+			local_var:mnt_exposed_debt <= 0
+			scope:mnt_defaulter = {
+				has_variable_map = mnt_bank_creditor_debt_map
+				is_key_in_variable_map = { name = mnt_bank_creditor_debt_map target = scope:mnt_this_exposed_bank }
+			}
 		}
-		every_in_local_list = {
-			variable = mnt_bkr_bc_snap
-			mnt_bank_bkr_cancel_crown_orders_on_company = yes
+		scope:mnt_defaulter = {
+			set_local_variable = { name = mnt_exposed_debt value = "variable_map(mnt_bank_creditor_debt_map|scope:mnt_this_exposed_bank)" }
 		}
-		clear_local_variable_list = mnt_bkr_bc_snap
 	}
+	if = {
+		limit = { local_var:mnt_exposed_debt <= 0 }
+		set_local_variable = {
+			name = mnt_exposed_debt
+			value = {
+				value = scope:mnt_defaulter.monthly_income_trade_and_tax
+				multiply = 6
+				divide = { value = local_var:mnt_exposed_bank_cnt min = 1 }
+				min = 25
+			}
+		}
+	}
+	mnt_bank_apply_default_consequences = yes
+}
+
+# Scope: country (bankrupt realm)
+# In/Out: collects all exposed banking countries, applies default consequences, and fires hub contagion
+mnt_bank_bkr_notify_exposed_banks = {
 	set_local_variable = { name = mnt_live_bank_loans value = 0 }
 	set_local_variable = { name = mnt_cached_bank_creditors value = 0 }
-
-	# Collect every live banking country exposed either via live loans or cached active creditors.
 	every_loan = {
 		limit = {
 			exists = owner
@@ -551,23 +662,7 @@ mnt_bank_handle_bankruptcy = {
 			}
 		}
 		change_local_variable = { name = mnt_live_bank_loans add = 1 }
-		owner = {
-			if = {
-				limit = {
-					scope:mnt_defaulter = {
-						NOT = {
-							is_target_in_variable_list = {
-								name = mnt_tmp_exposed_banks
-								target = prev
-							}
-						}
-					}
-				}
-				scope:mnt_defaulter = {
-					add_to_variable_list = { name = mnt_tmp_exposed_banks target = prev }
-				}
-			}
-		}
+		owner = { mnt_bank_bkr_add_exposed_bank = yes }
 	}
 	every_in_list = {
 		variable = mnt_bank_active_creditors
@@ -576,23 +671,8 @@ mnt_bank_handle_bankruptcy = {
 			has_reform = government_reform:banking_country
 		}
 		change_local_variable = { name = mnt_cached_bank_creditors add = 1 }
-		if = {
-			limit = {
-				scope:mnt_defaulter = {
-					NOT = {
-						is_target_in_variable_list = {
-							name = mnt_tmp_exposed_banks
-							target = prev
-						}
-					}
-				}
-			}
-			scope:mnt_defaulter = {
-				add_to_variable_list = { name = mnt_tmp_exposed_banks target = prev }
-			}
-		}
+		mnt_bank_bkr_add_exposed_bank = yes
 	}
-
 	if = {
 		limit = {
 			OR = {
@@ -612,78 +692,155 @@ mnt_bank_handle_bankruptcy = {
 		}
 		every_in_list = {
 			variable = mnt_tmp_exposed_banks
-			save_temporary_scope_as = mnt_this_exposed_bank
-			set_local_variable = { name = mnt_exposed_debt value = 0 }
-			scope:mnt_defaulter = {
-				every_loan = {
-					limit = { owner ?= scope:mnt_this_exposed_bank }
-					change_local_variable = { name = mnt_exposed_debt add = remaining_debt }
-				}
-			}
-			# If engine already wiped loans before on_bankruptcy, read the real cached principal from mnt_bank_creditor_debt_map FIRST;
-			# only fall back to the income heuristic if no cached principal exists.
-			if = {
-				limit = {
-					local_var:mnt_exposed_debt <= 0
-					scope:mnt_defaulter = {
-						has_variable_map = mnt_bank_creditor_debt_map
-						is_key_in_variable_map = { name = mnt_bank_creditor_debt_map target = scope:mnt_this_exposed_bank }
-					}
-				}
-				scope:mnt_defaulter = {
-					set_local_variable = { name = mnt_exposed_debt value = "variable_map(mnt_bank_creditor_debt_map|scope:mnt_this_exposed_bank)" }
-				}
-			}
-			if = {
-				limit = { local_var:mnt_exposed_debt <= 0 }
-				set_local_variable = {
-					name = mnt_exposed_debt
-					value = {
-						value = scope:mnt_defaulter.monthly_income_trade_and_tax
-						multiply = 6
-						divide = { value = local_var:mnt_exposed_bank_cnt min = 1 }
-						min = 25
-					}
-				}
-			}
-			mnt_bank_apply_default_consequences = yes
+			mnt_bank_bkr_apply_to_exposed_bank = yes
 		}
-		# Fire regional exchange bear-market contagion ONCE after evaluating ALL exposed banks, using the worst default severity.
 		if = {
 			limit = { local_var:mnt_exposed_bank_cnt > 0 }
 			mnt_stock_apply_sovereign_default_hub_contagion = yes
 		}
 	}
-	if = {
-		limit = { has_reform = government_reform:banking_country }
-		mnt_stock_refresh_financial_sheets = yes
-	}
-	clear_variable_list = mnt_tmp_exposed_banks
-	clear_variable_list = mnt_bank_active_creditors
-	if = { limit = { has_variable_map = mnt_bank_creditor_debt_map } clear_variable_map = mnt_bank_creditor_debt_map }
+}
 
-	# Pillar 7 Crisis Risk #5: Sovereign Bankruptcy Bank-Run on local staked market vaults.
-	# When a meaningful landed realm goes bankrupt, banks staked in its capital market suffer a
-	# one-shot 4%-10% write-down on their local stake (12-month per-hub cooldown) + sentiment dip.
+# Scope: country (staked bank hit by sovereign bankruptcy bank-run)
+# In/Out: expects scope:mnt_run_mloc, local_var:mnt_run_shock -> queues run loss & sentiment dip
+mnt_bank_bkr_apply_vault_run_to_bank = {
+	save_temporary_scope_as = mnt_run_bank
+	scope:mnt_run_mloc = {
+		set_local_variable = { name = mnt_run_local_stake value = 0 }
+		if = {
+			limit = {
+				has_variable_map = mnt_bank_stake_mkt_gold_map
+				is_key_in_variable_map = { name = mnt_bank_stake_mkt_gold_map target = scope:mnt_run_bank }
+			}
+			set_local_variable = { name = mnt_run_local_stake value = "variable_map(mnt_bank_stake_mkt_gold_map|scope:mnt_run_bank)" }
+		}
+	}
+	set_local_variable = { name = mnt_run_lev value = 0.70 }
+	if = {
+		limit = { has_variable = mnt_bank_stake_leverage }
+		set_local_variable = { name = mnt_run_lev value = var:mnt_bank_stake_leverage }
+	}
+	set_local_variable = { name = mnt_run_rema value = 0.10 }
+	if = {
+		limit = { scope:mnt_run_mloc = { has_variable = mnt_bank_stake_mkt_rate_ema } }
+		set_local_variable = {
+			name = mnt_run_rema
+			value = { value = scope:mnt_run_mloc.var:mnt_bank_stake_mkt_rate_ema min = 0.01 max = 0.50 }
+		}
+	}
+	set_local_variable = {
+		name = mnt_run_eff_lev
+		value = {
+			value = local_var:mnt_run_rema
+			divide = 0.10
+			min = 0.65
+			max = 1.80
+			multiply = local_var:mnt_run_lev
+			min = 0.35
+			max = 14.0
+		}
+	}
+	set_local_variable = {
+		name = mnt_run_lev_risk
+		value = {
+			value = local_var:mnt_run_eff_lev
+			multiply = 0.15
+			add = 0.65
+			min = 0.70
+			max = 1.80
+		}
+	}
+	set_local_variable = {
+		name = mnt_run_loss
+		value = {
+			value = local_var:mnt_run_local_stake
+			multiply = local_var:mnt_run_shock
+			multiply = local_var:mnt_run_lev_risk
+			max = var:mnt_bank_staked_capital
+			min = 0
+		}
+	}
+	if = {
+		limit = { local_var:mnt_run_loss > 0.01 }
+		mnt_bank_ensure_var_zero = { VAR = mnt_bank_stake_pending_run_loss }
+		change_variable = { name = mnt_bank_stake_pending_run_loss add = local_var:mnt_run_loss }
+		set_local_variable = { name = mnt_run_prev_m value = 0 }
+		if = {
+			limit = {
+				has_variable_map = mnt_bank_stake_pending_run_map
+				is_key_in_variable_map = { name = mnt_bank_stake_pending_run_map target = scope:mnt_run_mloc }
+			}
+			set_local_variable = { name = mnt_run_prev_m value = "variable_map(mnt_bank_stake_pending_run_map|scope:mnt_run_mloc)" }
+			remove_from_variable_map = { name = mnt_bank_stake_pending_run_map key = scope:mnt_run_mloc }
+		}
+		else = {
+			add_to_variable_list = { name = mnt_bank_stake_pending_run_mkts target = scope:mnt_run_mloc }
+		}
+		set_local_variable = {
+			name = mnt_run_sum_m
+			value = { value = local_var:mnt_run_prev_m add = local_var:mnt_run_loss }
+		}
+		add_to_variable_map = {
+			name = mnt_bank_stake_pending_run_map
+			key = scope:mnt_run_mloc
+			value = local_var:mnt_run_sum_m
+		}
+		set_variable = { name = mnt_bank_stake_calm_months value = 0 }
+		if = {
+			limit = { has_variable = mnt_stock_sentiment }
+			set_variable = {
+				name = mnt_stock_sentiment
+				value = { value = var:mnt_stock_sentiment subtract = 0.08 min = 0.50 }
+			}
+		}
+		change_local_variable = { name = mnt_run_banks_hit add = 1 }
+		change_local_variable = { name = mnt_run_tot_loss add = local_var:mnt_run_loss }
+	}
+}
+
+# Scope: location (market center of bankrupt landed realm)
+# In/Out: applies vault bank-run shock to every bank staked in this market
+mnt_bank_bkr_execute_vault_run_in_loc = {
+	save_temporary_scope_as = mnt_run_mloc
+	set_variable = { name = mnt_bank_stake_mkt_run_cd value = 12 }
+	every_in_list = {
+		variable = mnt_bank_stake_banks
+		limit = {
+			country_exists = this
+			has_variable = mnt_bank_staked_capital
+			var:mnt_bank_staked_capital > 0
+		}
+		mnt_bank_bkr_apply_vault_run_to_bank = yes
+		if = {
+			limit = {
+				local_var:mnt_run_loss > 0.01
+				mnt_bank_ai_debug_enabled = yes
+			}
+			set_local_variable = { name = mnt_run_dbg_v value = var:mnt_bank_staked_capital }
+			debug_log = "MNT-BankStake [GetCurrentYear] STAKE-BANK-RUN-BANK bank=[THIS.GetCountry.GetTag] mkt=[PREV.GetLocation.GetNameWithNoTooltip] local_stake=[SCOPE.GetLocalVariable('mnt_run_local_stake').GetValue|1] loss=[SCOPE.GetLocalVariable('mnt_run_loss').GetValue|2] vault_after=[SCOPE.GetLocalVariable('mnt_run_dbg_v').GetValue|1]"
+		}
+	}
+}
+
+# Scope: country (bankrupt landed realm)
+# In/Out: Pillar 7 Crisis Risk #5 sovereign bankruptcy bank-run on local staked market vaults
+mnt_bank_bkr_sovereign_vault_bank_run = {
 	if = {
 		limit = {
 			NOT = { country_type = building }
 			NOT = { has_reform = government_reform:banking_country }
 			monthly_income_trade_and_tax >= 3
-			exists = capital
-			exists = capital.market
 			exists = capital.market.location
-			capital.market.location = {
-				has_variable = mnt_bank_stake_mkt_bank_count
-				var:mnt_bank_stake_mkt_bank_count > 0
-				OR = {
-					NOT = { has_variable = mnt_bank_stake_mkt_run_cd }
-					var:mnt_bank_stake_mkt_run_cd <= 0
-				}
-			}
+			capital.market.location = { mnt_bank_loc_ready_for_vault_run = yes }
 		}
-		set_local_variable = { name = mnt_run_inc value = { value = monthly_income_trade_and_tax min = 0 } }
-		set_local_variable = { name = mnt_run_mval value = { value = capital.market.total_goods_value_traded min = 50 } }
+		set_local_variable = {
+			name = mnt_run_inc
+			value = { value = monthly_income_trade_and_tax min = 0 }
+		}
+		set_local_variable = {
+			name = mnt_run_mval
+			value = { value = capital.market.total_goods_value_traded min = 50 }
+		}
 		set_local_variable = {
 			name = mnt_run_shock
 			value = {
@@ -695,123 +852,13 @@ mnt_bank_handle_bankruptcy = {
 				max = 0.10
 			}
 		}
-		set_local_variable = { name = mnt_run_shock_pct value = { value = local_var:mnt_run_shock multiply = 100 } }
+		set_local_variable = {
+			name = mnt_run_shock_pct
+			value = { value = local_var:mnt_run_shock multiply = 100 }
+		}
 		set_local_variable = { name = mnt_run_banks_hit value = 0 }
 		set_local_variable = { name = mnt_run_tot_loss value = 0 }
-		capital.market.location = {
-			save_temporary_scope_as = mnt_run_mloc
-			set_variable = { name = mnt_bank_stake_mkt_run_cd value = 12 }
-			every_in_list = {
-				variable = mnt_bank_stake_banks
-				limit = {
-					country_exists = this
-					has_variable = mnt_bank_staked_capital
-					var:mnt_bank_staked_capital > 0
-				}
-				save_temporary_scope_as = mnt_run_bank
-				scope:mnt_run_mloc = {
-					set_local_variable = { name = mnt_run_local_stake value = 0 }
-					if = {
-						limit = {
-							has_variable_map = mnt_bank_stake_mkt_gold_map
-							is_key_in_variable_map = { name = mnt_bank_stake_mkt_gold_map target = scope:mnt_run_bank }
-						}
-						set_local_variable = { name = mnt_run_local_stake value = "variable_map(mnt_bank_stake_mkt_gold_map|scope:mnt_run_bank)" }
-					}
-				}
-				set_local_variable = { name = mnt_run_lev value = 0.70 }
-				if = {
-					limit = { has_variable = mnt_bank_stake_leverage }
-					set_local_variable = { name = mnt_run_lev value = var:mnt_bank_stake_leverage }
-				}
-				set_local_variable = { name = mnt_run_rema value = 0.10 }
-				if = {
-					limit = { scope:mnt_run_mloc = { has_variable = mnt_bank_stake_mkt_rate_ema } }
-					set_local_variable = {
-						name = mnt_run_rema
-						value = { value = scope:mnt_run_mloc.var:mnt_bank_stake_mkt_rate_ema min = 0.01 max = 0.50 }
-					}
-				}
-				set_local_variable = {
-					name = mnt_run_eff_lev
-					value = {
-						value = local_var:mnt_run_rema
-						divide = 0.10
-						min = 0.65
-						max = 1.80
-						multiply = local_var:mnt_run_lev
-						min = 0.35
-						max = 14.0
-					}
-				}
-				set_local_variable = {
-					name = mnt_run_lev_risk
-					value = {
-						value = local_var:mnt_run_eff_lev
-						multiply = 0.15
-						add = 0.65
-						min = 0.70
-						max = 1.80
-					}
-				}
-				set_local_variable = {
-					name = mnt_run_loss
-					value = {
-						value = local_var:mnt_run_local_stake
-						multiply = local_var:mnt_run_shock
-						multiply = local_var:mnt_run_lev_risk
-						max = var:mnt_bank_staked_capital
-						min = 0
-					}
-				}
-				if = {
-					limit = { local_var:mnt_run_loss > 0.01 }
-					# Queue bank-run loss to be billed once via engine-native monthly_gold_expense on the next staking tick
-					# (no direct vault subtraction here, preventing double deduction).
-					if = {
-						limit = { NOT = { has_variable = mnt_bank_stake_pending_run_loss } }
-						set_variable = { name = mnt_bank_stake_pending_run_loss value = 0 }
-					}
-					change_variable = { name = mnt_bank_stake_pending_run_loss add = local_var:mnt_run_loss }
-					set_local_variable = { name = mnt_run_prev_m value = 0 }
-					if = {
-						limit = {
-							has_variable_map = mnt_bank_stake_pending_run_map
-							is_key_in_variable_map = { name = mnt_bank_stake_pending_run_map target = scope:mnt_run_mloc }
-						}
-						set_local_variable = { name = mnt_run_prev_m value = "variable_map(mnt_bank_stake_pending_run_map|scope:mnt_run_mloc)" }
-						remove_from_variable_map = { name = mnt_bank_stake_pending_run_map key = scope:mnt_run_mloc }
-					}
-					else = {
-						add_to_variable_list = { name = mnt_bank_stake_pending_run_mkts target = scope:mnt_run_mloc }
-					}
-					set_local_variable = {
-						name = mnt_run_sum_m
-						value = { value = local_var:mnt_run_prev_m add = local_var:mnt_run_loss }
-					}
-					add_to_variable_map = {
-						name = mnt_bank_stake_pending_run_map
-						key = scope:mnt_run_mloc
-						value = local_var:mnt_run_sum_m
-					}
-					set_variable = { name = mnt_bank_stake_calm_months value = 0 }
-					if = {
-						limit = { has_variable = mnt_stock_sentiment }
-						set_variable = {
-							name = mnt_stock_sentiment
-							value = { value = var:mnt_stock_sentiment subtract = 0.08 min = 0.50 }
-						}
-					}
-					change_local_variable = { name = mnt_run_banks_hit add = 1 }
-					change_local_variable = { name = mnt_run_tot_loss add = local_var:mnt_run_loss }
-					if = {
-						limit = { mnt_bank_ai_debug_enabled = yes }
-						set_local_variable = { name = mnt_run_dbg_v value = var:mnt_bank_staked_capital }
-						debug_log = "MNT-BankStake [GetCurrentYear] STAKE-BANK-RUN-BANK bank=[THIS.GetCountry.GetTag] mkt=[PREV.GetLocation.GetNameWithNoTooltip] local_stake=[SCOPE.GetLocalVariable('mnt_run_local_stake').GetValue|1] loss=[SCOPE.GetLocalVariable('mnt_run_loss').GetValue|2] vault_after=[SCOPE.GetLocalVariable('mnt_run_dbg_v').GetValue|1]"
-					}
-				}
-			}
-		}
+		capital.market.location = { mnt_bank_bkr_execute_vault_run_in_loc = yes }
 		if = {
 			limit = {
 				mnt_bank_ai_debug_enabled = yes
@@ -822,4 +869,27 @@ mnt_bank_handle_bankruptcy = {
 			}
 		}
 	}
+}
+
+# Scope: country (root = bankrupt country, hooked on on_bankruptcy)
+# In/Out: orchestrates vault forfeiture, equity seizure, bank contagion, and local vault bank-run
+mnt_bank_handle_bankruptcy = {
+	save_scope_as = mnt_defaulter
+	if = {
+		limit = { has_reform = government_reform:banking_country }
+		mnt_bank_bkr_forfeit_bank_vault = yes
+	}
+	mnt_bank_bkr_forfeit_stock_and_orders = yes
+	mnt_bank_bkr_notify_exposed_banks = yes
+	if = {
+		limit = { has_reform = government_reform:banking_country }
+		mnt_stock_refresh_financial_sheets = yes
+	}
+	clear_variable_list = mnt_tmp_exposed_banks
+	clear_variable_list = mnt_bank_active_creditors
+	if = {
+		limit = { has_variable_map = mnt_bank_creditor_debt_map }
+		clear_variable_map = mnt_bank_creditor_debt_map
+	}
+	mnt_bank_bkr_sovereign_vault_bank_run = yes
 }

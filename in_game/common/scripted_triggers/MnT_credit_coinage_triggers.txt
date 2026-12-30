@@ -60,7 +60,6 @@ mnt_credit_bank_t1_pm_available = {
 	}
 }
 
-# Toggle off by setting global variable mnt_bank_ai_debug_off; on by default for testing.
 # Opt-in Bank AI / Staking telemetry (matches mnt_credit_debug & mnt_stock_debug). Enable via `set_global_variable = mnt_bank_ai_debug`.
 mnt_bank_ai_debug_enabled = {
 	mnt_debug_logging_allowed = yes
@@ -69,12 +68,10 @@ mnt_bank_ai_debug_enabled = {
 	NOT = { has_local_variable = mnt_suppress_debug_log }
 }
 
-# Host country scope; scope:actor is the banking country checking branch access.
-# Requires an explicit Banking Charter or Patron/State-Bank overlordship (no unchartered opinion backdoor).
-mnt_bank_host_allows_branches = {
-	exists = scope:actor
-	save_temporary_scope_as = mnt_bk_allow_host
-	NOR = {
+# Scope: country (host)
+# In/Out: expects scope:actor (bank), scope:mnt_bk_allow_host -> true if host blocks bank branches
+mnt_bank_host_blocks_actor_branches = {
+	OR = {
 		is_at_war_with = scope:actor
 		scope:actor = {
 			is_subject = yes
@@ -90,10 +87,15 @@ mnt_bank_host_allows_branches = {
 			has_variable_list = mnt_bank_excluded_hosts
 			is_target_in_variable_list = {
 				name = mnt_bank_excluded_hosts
-				target = prev
+				target = scope:mnt_bk_allow_host
 			}
 		}
 	}
+}
+
+# Scope: country (host or host's overlord)
+# In/Out: expects scope:actor (bank) -> true if this country directly authorizes scope:actor branches
+mnt_bank_host_directly_authorizes_actor = {
 	OR = {
 		giving_scripted_relation = {
 			type = relation_type:mnt_banking_charter
@@ -107,31 +109,26 @@ mnt_bank_host_allows_branches = {
 			is_subject_type = state_bank
 			is_subject_of = prev
 		}
+	}
+}
+
+# Scope: country (host)
+# In/Out: expects scope:actor (bank) -> requires Charter or Patron/State-Bank overlordship
+mnt_bank_host_allows_branches = {
+	exists = scope:actor
+	save_temporary_scope_as = mnt_bk_allow_host
+	NOT = { mnt_bank_host_blocks_actor_branches = yes }
+	OR = {
+		mnt_bank_host_directly_authorizes_actor = yes
 		AND = {
 			is_subject = yes
-			overlord ?= {
-				OR = {
-					giving_scripted_relation = {
-						type = relation_type:mnt_banking_charter
-						target = scope:actor
-					}
-					giving_scripted_relation = {
-						type = relation_type:mnt_bank_patronage
-						target = scope:actor
-					}
-					scope:actor = {
-						is_subject_type = state_bank
-						overlord ?= prev
-					}
-				}
-			}
+			overlord ?= { mnt_bank_host_directly_authorizes_actor = yes }
 		}
 	}
 }
 
-# Location scope, for the bank expansion AI (MnT_credit_bank_ai.txt, Steps 2b and 2c). The bank could add a level
-# of its best tier here, before the market test and the building's own rules.
-# Requires scope:mnt_credit_ai_bank_builder and scope:mnt_credit_ai_bank_type.
+# Scope: location
+# In/Out: expects scope:mnt_credit_ai_bank_builder, scope:mnt_credit_ai_bank_type -> open slot check
 mnt_credit_ai_bank_location_open = {
 	exists = market
 	num_civil_constructions < 4
@@ -148,40 +145,24 @@ mnt_credit_ai_bank_location_open = {
 	}
 }
 
-# Market scope: the market is short of credit, so a branch here serves a deficit (Step 2b).
-mnt_credit_ai_bank_market_short = {
-	OR = {
-		"market_price(goods:credit)" > 10.5
-		# Each market caches its deficit on its balanced pulse (mnt_bank_staking_market_step).
-		trigger_if = {
-			limit = {
-				exists = location
-				location = { has_variable = mnt_bank_market_credit_deficit_cached }
-			}
-			location.var:mnt_bank_market_credit_deficit_cached > 0
+# Scope: market
+# In/Out: true if market cached (or live) credit deficit is strictly positive
+mnt_credit_market_deficit_positive = {
+	trigger_if = {
+		limit = {
+			exists = location
+			location = { has_variable = mnt_bank_market_credit_deficit_cached }
 		}
-		trigger_else = {
-			mnt_bank_market_credit_deficit > 0
-		}
+		location.var:mnt_bank_market_credit_deficit_cached > 0
+	}
+	trigger_else = {
+		mnt_bank_market_credit_deficit > 0
 	}
 }
 
-# Market scope: secondary branch target when a cash-flush bank has no acute deficit targets left (Step 2c).
-# Requires scope:mnt_credit_ai_bank_builder.
-mnt_credit_ai_bank_market_profitable = {
-	OR = {
-		"market_price(goods:credit)" >= 9.0
-		AND = {
-			"market_price(goods:credit)" >= 8.0
-			scope:mnt_credit_ai_bank_builder = {
-				OR = {
-					NOT = { has_variable = mnt_bank_stake_total_branches }
-					var:mnt_bank_stake_total_branches < 8
-				}
-			}
-		}
-	}
-	# Each market caches its deficit on its balanced pulse (mnt_bank_staking_market_step).
+# Scope: market
+# In/Out: true if market cached (or live) credit deficit is >= -0.25
+mnt_credit_market_deficit_above_neg_quarter = {
 	trigger_if = {
 		limit = {
 			exists = location
@@ -194,9 +175,39 @@ mnt_credit_ai_bank_market_profitable = {
 	}
 }
 
-# Location scope: eligible already-owned foreign branch location to upgrade 1 obsolete tier level in-place.
-# Deliberately omits can_build_building and value < mnt_bank_max_level because the obsolete tier already
-# occupies the branch slot until mnt_bank_remove_one_obsolete_level frees it.
+# Scope: market
+# In/Out: true if market is short of credit (Step 2b)
+mnt_credit_ai_bank_market_short = {
+	OR = {
+		"market_price(goods:credit)" > 10.5
+		mnt_credit_market_deficit_positive = yes
+	}
+}
+
+# Scope: country (bank)
+# In/Out: true if bank has fewer than 8 total staked branches (or uncached)
+mnt_credit_ai_bank_has_few_branches = {
+	OR = {
+		NOT = { has_variable = mnt_bank_stake_total_branches }
+		var:mnt_bank_stake_total_branches < 8
+	}
+}
+
+# Scope: market
+# In/Out: expects scope:mnt_credit_ai_bank_builder -> secondary branch target (Step 2c)
+mnt_credit_ai_bank_market_profitable = {
+	OR = {
+		"market_price(goods:credit)" >= 9.0
+		AND = {
+			"market_price(goods:credit)" >= 8.0
+			scope:mnt_credit_ai_bank_builder = { mnt_credit_ai_bank_has_few_branches = yes }
+		}
+	}
+	mnt_credit_market_deficit_above_neg_quarter = yes
+}
+
+# Scope: location
+# In/Out: expects scope:mnt_credit_ai_bank_builder -> eligible location to upgrade 1 obsolete branch
 mnt_credit_ai_bank_upgrade_location = {
 	exists = owner
 	exists = market
@@ -216,8 +227,8 @@ mnt_credit_ai_bank_upgrade_location = {
 	}
 }
 
-# Location scope: eligible town/city for AI bank Trade Office construction (called on owned_non_rural_location).
-# Capped at 2 script-built levels + 5-year per-location cooldown to prevent rebuild churn against vanilla AI demolition.
+# Scope: location
+# In/Out: expects scope:mnt_credit_ai_bank_builder -> eligible town/city for AI bank Trade Office
 mnt_credit_ai_trade_office_location = {
 	NOT = { has_variable = mnt_bank_to_build_cd }
 	num_civil_constructions < 4
@@ -239,11 +250,11 @@ mnt_credit_ai_trade_office_location = {
 			building_levels_under_construction >= 1
 		}
 	}
-	# The building's own rules cost the most to check, so they run only on locations that pass the rest.
 	can_build_building = building_type:trade_office
 }
 
-# Location scope: checks if the bank owns any obsolete lower-tier branch here.
+# Scope: location
+# In/Out: expects scope:mnt_credit_ai_bank_builder, scope:mnt_credit_ai_bank_type -> obsolete lower-tier check
 mnt_credit_ai_has_obsolete_bank = {
 	OR = {
 		AND = {
@@ -269,112 +280,126 @@ mnt_credit_ai_has_obsolete_bank = {
 	}
 }
 
-# Market scope: Tier-1 (baseline) eligibility for spawning a dynamic regional banking house.
-mnt_market_eligible_for_bank_spawn_base = {
-	exists = location
-	location = {
-		exists = owner
-		NOT = { has_variable = mnt_bank_spawn_refused_cd }
-		location_tax_base >= 8
-		OR = {
-			location_rank ?= location_rank:city
-			location_rank ?= location_rank:megalopolis
-			AND = {
-				location_rank ?= location_rank:town
-				location_tax_base >= 10
-			}
+# Scope: country (market center owner)
+# In/Out: true if host country meets real-capital & solvency gates for dynamic bank spawn
+mnt_bank_spawn_owner_eligible = {
+	is_real_country = yes
+	NOT = { country_type = building }
+	NOT = { has_reform = government_reform:banking_country }
+	at_war = no
+	is_during_bankruptcy = no
+	NOT = { has_country_modifier = recently_defaulted }
+	NOT = { has_country_modifier = mnt_bank_credit_blacklist }
+	OR = {
+		AND = {
+			country_has_estate = estate_type:burghers_estate
+			"estate(estate_type:burghers_estate).estate_gold" >= 350
 		}
-		owner = {
-			is_real_country = yes
-			NOT = { country_type = building }
-			NOT = { has_reform = government_reform:banking_country }
-			at_war = no
-			is_during_bankruptcy = no
-			NOT = { has_country_modifier = recently_defaulted }
-			NOT = { has_country_modifier = mnt_bank_credit_blacklist }
-			# Real-capital-only bank seed: require host Burghers or Crown to hold >= 250g spare capital (0 printed gold).
-			OR = {
-				AND = {
-					country_has_estate = estate_type:burghers_estate
-					"estate(estate_type:burghers_estate).estate_gold" >= 350
-				}
-				gold >= 300
-			}
-		}
-		OR = {
-			mnt_stock_market_debug_unrestricted = yes
-			has_institution = institution:banking
-			owner = { has_embraced_institution = institution:banking }
+		gold >= 300
+	}
+}
+
+# Scope: location (market center)
+# In/Out: true if location meets rank, tax base, institution, and owner checks for dynamic bank spawn
+mnt_bank_spawn_location_eligible = {
+	exists = owner
+	NOT = { has_variable = mnt_bank_spawn_refused_cd }
+	location_tax_base >= 8
+	OR = {
+		location_rank ?= location_rank:city
+		location_rank ?= location_rank:megalopolis
+		AND = {
+			location_rank ?= location_rank:town
+			location_tax_base >= 10
 		}
 	}
-	# Baseline: 1 banking-country HQ per market. When Credit tightens (>= 11.5g or >= 12% deficit),
-	# allow competing rival houses in major commercial hubs (up to 2 HQs in Cities, up to 3 in Megalopolises);
-	# continuous scarcity + host personality probability in mnt_bank_global_dynamic_spawn_check governs actual entry rate.
+	owner = { mnt_bank_spawn_owner_eligible = yes }
 	OR = {
-		NOT = {
-			any_in_global_list = {
-				variable = mnt_all_banks
-				country_exists = this
-				has_reform = government_reform:banking_country
-				exists = capital
-				exists = capital.market
-				capital.market = prev
-			}
-		}
-		AND = {
-			OR = {
-				"market_price(goods:credit)" >= 11.5
-				mnt_bank_market_credit_deficit >= 0.12
-			}
-			OR = {
-				AND = {
-					location = {
-						OR = {
-							location_rank ?= location_rank:city
-							location_rank ?= location_rank:megalopolis
-						}
-						location_tax_base >= 18
-					}
-					any_in_global_list = {
-						variable = mnt_all_banks
-						country_exists = this
-						has_reform = government_reform:banking_country
-						exists = capital
-						exists = capital.market
-						capital.market = prev
-						count < 2
-					}
-				}
-				AND = {
-					location = {
-						location_rank ?= location_rank:megalopolis
-						location_tax_base >= 25
-					}
-					any_in_global_list = {
-						variable = mnt_all_banks
-						country_exists = this
-						has_reform = government_reform:banking_country
-						exists = capital
-						exists = capital.market
-						capital.market = prev
-						count < 3
-					}
-				}
-			}
+		mnt_stock_market_debug_unrestricted = yes
+		has_institution = institution:banking
+		owner = { has_embraced_institution = institution:banking }
+	}
+}
+
+# Scope: market
+# In/Out: $COUNT$ -> true if fewer than $COUNT$ banking countries are headquartered in this market
+mnt_market_bank_hq_count_lt = {
+	any_in_global_list = {
+		variable = mnt_all_banks
+		country_exists = this
+		has_reform = government_reform:banking_country
+		exists = capital
+		exists = capital.market
+		capital.market = prev
+		count < $COUNT$
+	}
+}
+
+# Scope: market
+# In/Out: true if zero banking countries are headquartered in this market
+mnt_market_has_no_bank_hq = {
+	NOT = {
+		any_in_global_list = {
+			variable = mnt_all_banks
+			country_exists = this
+			has_reform = government_reform:banking_country
+			exists = capital
+			exists = capital.market
+			capital.market = prev
 		}
 	}
 }
 
-# Market scope: Tier-2 (acute unmet credit need) eligibility when above soft cap but below hard cap.
+# Scope: location (market center)
+# In/Out: true if city/megalopolis has tax base >= 18 for a 2nd competing bank HQ
+mnt_bank_spawn_loc_supports_2nd_hq = {
+	OR = {
+		location_rank ?= location_rank:city
+		location_rank ?= location_rank:megalopolis
+	}
+	location_tax_base >= 18
+}
+
+# Scope: market
+# In/Out: true if tight commercial hub qualifies for a 2nd or 3rd competing bank HQ
+mnt_market_eligible_for_extra_bank_hq = {
+	OR = {
+		"market_price(goods:credit)" >= 11.5
+		mnt_bank_market_credit_deficit >= 0.12
+	}
+	OR = {
+		AND = {
+			location = { mnt_bank_spawn_loc_supports_2nd_hq = yes }
+			mnt_market_bank_hq_count_lt = { COUNT = 2 }
+		}
+		AND = {
+			location = {
+				location_rank ?= location_rank:megalopolis
+				location_tax_base >= 25
+			}
+			mnt_market_bank_hq_count_lt = { COUNT = 3 }
+		}
+	}
+}
+
+# Scope: market
+# In/Out: Tier-1 (baseline) eligibility for spawning a dynamic regional banking house
+mnt_market_eligible_for_bank_spawn_base = {
+	exists = location
+	location = { mnt_bank_spawn_location_eligible = yes }
+	OR = {
+		mnt_market_has_no_bank_hq = yes
+		mnt_market_eligible_for_extra_bank_hq = yes
+	}
+}
+
+# Scope: market
+# In/Out: Tier-2 (acute unmet credit need) eligibility when above soft cap but below hard cap
 mnt_market_has_acute_credit_need = {
 	mnt_market_eligible_for_bank_spawn_base = yes
 	location = {
 		location_tax_base >= 12
-		NOT = {
-			any_foreign_building_countries_in_location = {
-				has_reform = government_reform:banking_country
-			}
-		}
+		mnt_loc_has_no_banking_country_branch = yes
 	}
 	OR = {
 		mnt_bank_market_credit_deficit >= 0.15
