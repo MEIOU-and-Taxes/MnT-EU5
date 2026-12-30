@@ -1,0 +1,736 @@
+﻿# MnT Stock Market — Daily Staggered Scheduler & Day Bucket Helpers
+
+# The 28 stock days run one a day, from the day of mnt_stock_world_monthly_valuation_phase (stock day 0) to stock day 27.
+# Each company is valued and pays dividends on its stock day (0-23). Its order book is matched four days later.
+# Each country's investors trade on its investor day (0-27).
+mnt_stock_world_daily_step = {
+	set_local_variable = { name = mnt_stock_day_index value = global_var:mnt_stock_day_index }
+	set_local_variable = { name = mnt_stock_match_index value = { value = global_var:mnt_stock_day_index subtract = 4 } }
+	# A fill marks its investors dirty, and each investor refreshes its summary on its own investor day.
+	set_local_variable = { name = mnt_stock_defer_inv_refresh value = 1 }
+
+	# 1. The companies of this stock day flush any queued major HQ vault-looting contagion, update valuations,
+	#    120-month price charts, and pay dividends.
+	#    The batched estate dividends last one stock day. The host city caches last the stock month.
+	if = {
+		limit = { local_var:mnt_stock_day_index < 24 }
+		set_local_variable = { name = mnt_stock_cur_q value = 0 }
+		if = {
+			limit = { OR = { current_month = 2 current_month = 5 current_month = 8 current_month = 11 } }
+			set_local_variable = { name = mnt_stock_cur_q value = 1 }
+		}
+		else_if = {
+			limit = { OR = { current_month = 3 current_month = 6 current_month = 9 current_month = 12 } }
+			set_local_variable = { name = mnt_stock_cur_q value = 2 }
+		}
+		set_local_variable = { name = mnt_stock_batch_bdiv value = 1 }
+		set_local_variable = { name = mnt_stock_in_val_phase value = 1 }
+		clear_local_variable_list = mnt_stock_bdiv_recipients
+		clear_local_variable_list = mnt_stock_ndiv_recipients
+		clear_local_variable_list = mnt_stock_cdiv_recipients
+		mnt_stock_load_day_companies = { DAY = mnt_stock_day_index LIST = mnt_stock_today_valued }
+		every_in_local_list = {
+			variable = mnt_stock_today_valued
+			limit = { country_exists = this }
+			if = {
+				limit = { has_variable = mnt_stock_case_c_used_month }
+				remove_variable = mnt_stock_case_c_used_month
+			}
+			mnt_stock_flush_pending_loot_crash = yes
+			# Perf: only re-run full shareholder pct refresh when dirty, uninitialized, or (quarterly) when a holder died/lost estate.
+			if = {
+				limit = {
+					OR = {
+						NOT = { has_variable = mnt_stock_pcts_init }
+						has_variable = mnt_stock_shareholders_dirty
+						AND = {
+							OR = {
+								NOT = { has_variable = mnt_stock_host_g_q_bucket }
+								var:mnt_stock_host_g_q_bucket = local_var:mnt_stock_cur_q
+							}
+							OR = {
+								any_in_list = {
+									variable = mnt_stock_shareholders
+									NOT = { country_exists = this }
+								}
+								any_in_list = {
+									variable = mnt_stock_burgher_holders
+									OR = {
+										NOT = { country_exists = this }
+										NOT = { country_has_estate = estate_type:burghers_estate }
+									}
+								}
+								any_in_list = {
+									variable = mnt_stock_noble_holders
+									OR = {
+										NOT = { country_exists = this }
+										NOT = { country_has_estate = estate_type:nobles_estate }
+									}
+								}
+								any_in_list = {
+									variable = mnt_stock_commoner_holders
+									OR = {
+										NOT = { country_exists = this }
+										NOT = { country_has_estate = estate_type:peasants_estate }
+									}
+								}
+							}
+						}
+					}
+				}
+				set_variable = { name = mnt_stock_pcts_init value = 1 }
+				remove_variable = mnt_stock_shareholders_dirty
+				mnt_stock_refresh_shareholder_pcts = yes
+			}
+			mnt_stock_yearly_split_check = yes
+			mnt_stock_recalculate_company_valuation = yes
+			mnt_stock_push_price_history = yes
+			mnt_stock_pay_company_dividends = yes
+		}
+		remove_local_variable = mnt_stock_batch_bdiv
+		remove_local_variable = mnt_stock_in_val_phase
+		# Each country that got estate dividends today adds the day's batch to its monthly total, and a human country's
+		# summary refreshes today. Then the estate gets the gold.
+		every_in_local_list = {
+			variable = mnt_stock_bdiv_recipients
+			limit = {
+				country_exists = this
+				has_variable = mnt_stock_burgher_batch_dividends
+			}
+			if = {
+				limit = { NOT = { has_variable = mnt_stock_burgher_monthly_dividends } }
+				set_variable = { name = mnt_stock_burgher_monthly_dividends value = 0 }
+			}
+			change_variable = { name = mnt_stock_burgher_monthly_dividends add = var:mnt_stock_burgher_batch_dividends }
+			if = { limit = { is_human = yes } set_variable = { name = mnt_stock_inv_dirty value = 1 } }
+			if = {
+				limit = {
+					country_has_estate = estate_type:burghers_estate
+					var:mnt_stock_burgher_batch_dividends > 0
+				}
+				add_gold_to_estate = {
+					estate_type = estate_type:burghers_estate
+					value = var:mnt_stock_burgher_batch_dividends
+				}
+			}
+			remove_variable = mnt_stock_burgher_batch_dividends
+		}
+		clear_local_variable_list = mnt_stock_bdiv_recipients
+		every_in_local_list = {
+			variable = mnt_stock_ndiv_recipients
+			limit = {
+				country_exists = this
+				has_variable = mnt_stock_noble_batch_dividends
+			}
+			if = {
+				limit = { NOT = { has_variable = mnt_stock_noble_monthly_dividends } }
+				set_variable = { name = mnt_stock_noble_monthly_dividends value = 0 }
+			}
+			change_variable = { name = mnt_stock_noble_monthly_dividends add = var:mnt_stock_noble_batch_dividends }
+			if = { limit = { is_human = yes } set_variable = { name = mnt_stock_inv_dirty value = 1 } }
+			if = {
+				limit = {
+					country_has_estate = estate_type:nobles_estate
+					var:mnt_stock_noble_batch_dividends > 0
+				}
+				add_gold_to_estate = {
+					estate_type = estate_type:nobles_estate
+					value = var:mnt_stock_noble_batch_dividends
+				}
+			}
+			remove_variable = mnt_stock_noble_batch_dividends
+		}
+		clear_local_variable_list = mnt_stock_ndiv_recipients
+		every_in_local_list = {
+			variable = mnt_stock_cdiv_recipients
+			limit = {
+				country_exists = this
+				has_variable = mnt_stock_commoner_batch_dividends
+			}
+			if = {
+				limit = { NOT = { has_variable = mnt_stock_commoner_monthly_dividends } }
+				set_variable = { name = mnt_stock_commoner_monthly_dividends value = 0 }
+			}
+			change_variable = { name = mnt_stock_commoner_monthly_dividends add = var:mnt_stock_commoner_batch_dividends }
+			if = { limit = { is_human = yes } set_variable = { name = mnt_stock_inv_dirty value = 1 } }
+			if = {
+				limit = {
+					country_has_estate = estate_type:peasants_estate
+					var:mnt_stock_commoner_batch_dividends > 0
+				}
+				add_gold_to_estate = {
+					estate_type = estate_type:peasants_estate
+					value = var:mnt_stock_commoner_batch_dividends
+				}
+			}
+			remove_variable = mnt_stock_commoner_batch_dividends
+		}
+		clear_local_variable_list = mnt_stock_cdiv_recipients
+	}
+
+	# 2. The companies valued four days ago check listings, share issues, dividend policy and buybacks.
+	#    Then their order books are matched and their holders sorted.
+	if = {
+		limit = { local_var:mnt_stock_match_index >= 0 }
+		mnt_stock_load_day_companies = { DAY = mnt_stock_match_index LIST = mnt_stock_today_matched }
+		every_in_local_list = {
+			variable = mnt_stock_today_matched
+			limit = { country_exists = this }
+			set_local_variable = { name = mnt_stock_was_listed value = 0 }
+			if = {
+				limit = { has_variable = mnt_stock_is_listed var:mnt_stock_is_listed = 1 }
+				set_local_variable = { name = mnt_stock_was_listed value = 1 }
+			}
+			set_local_variable = { name = mnt_stock_defer_order_match value = 1 }
+			mnt_stock_company_listing_step = yes
+			remove_local_variable = mnt_stock_defer_order_match
+			# A listing or a delisting changes the company lists, so they are rebuilt at the end of the day.
+			if = {
+				limit = {
+					OR = {
+						AND = {
+							local_var:mnt_stock_was_listed = 0
+							has_variable = mnt_stock_is_listed
+							var:mnt_stock_is_listed = 1
+						}
+						AND = {
+							local_var:mnt_stock_was_listed = 1
+							OR = {
+								NOT = { has_variable = mnt_stock_is_listed }
+								var:mnt_stock_is_listed != 1
+							}
+						}
+					}
+				}
+				set_local_variable = { name = mnt_stock_lists_dirty value = 1 }
+			}
+			mnt_stock_match_order_book = yes
+			if = {
+				limit = { has_variable = mnt_stock_shareholders_dirty }
+				remove_variable = mnt_stock_shareholders_dirty
+				if = {
+					limit = {
+						OR = {
+							mnt_stock_is_human_watched = yes
+							NOT = { has_global_variable_list = mnt_stock_human_countries }
+						}
+					}
+					mnt_stock_sort_shareholders_and_pie = yes
+				}
+				else = {
+					mnt_stock_update_top1_holder = yes
+				}
+			}
+			if = {
+				limit = {
+					mnt_stock_market_debug_logging = yes
+					has_variable = mnt_stock_audit_dirty
+				}
+				mnt_stock_audit_company_invariants = yes
+			}
+		}
+	}
+
+	# 3. The countries of this investor day trade, and a human country with changed holdings refreshes its summary.
+	set_local_variable = { name = mnt_sw_hb_checked value = 0 }
+	set_local_variable = { name = mnt_sw_hb_buyers_ok value = 0 }
+	set_local_variable = { name = mnt_sw_hb_bids_placed value = 0 }
+	set_local_variable = { name = mnt_sw_hb_blocked_goal value = 0 }
+	set_local_variable = { name = mnt_sw_hb_blocked_seizure value = 0 }
+	set_local_variable = { name = mnt_sw_hb_blocked_stress value = 0 }
+	set_local_variable = { name = mnt_sw_hb_blocked_budget value = 0 }
+	set_local_variable = { name = mnt_sw_hb_sellers_liq value = 0 }
+	set_local_variable = { name = mnt_sw_hb_stressed_cos value = 0 }
+	set_local_variable = { name = mnt_sw_hb_missing_goal value = 0 }
+	set_local_variable = { name = mnt_sw_run_nobles value = 0 }
+	if = {
+		limit = {
+			OR = {
+				current_age_or_later = { age = age_5_absolutism }
+				mnt_stock_market_debug_unrestricted = yes
+			}
+		}
+		set_local_variable = { name = mnt_sw_run_nobles value = 1 }
+	}
+	set_local_variable = { name = mnt_sw_run_commoners value = 0 }
+	if = {
+		limit = {
+			OR = {
+				current_age_or_later = { age = age_6_revolutions }
+				mnt_stock_market_debug_unrestricted = yes
+			}
+		}
+		set_local_variable = { name = mnt_sw_run_commoners value = 1 }
+	}
+	if = { limit = { has_local_variable_map = mnt_ai_dr_cache } clear_local_variable_map = mnt_ai_dr_cache }
+	set_local_variable = { name = mnt_ai_dr_cache_dirty value = 0 }
+	set_local_variable = { name = mnt_stock_defer_order_match value = 1 }
+	mnt_stock_load_day_investors = yes
+	# A human country with changed holdings refreshes its summary today even when its investor day is another day.
+	every_in_global_list = {
+		variable = mnt_stock_human_countries
+		limit = {
+			country_exists = this
+			is_human = yes
+			has_variable = mnt_stock_inv_dirty
+			trigger_if = {
+				limit = { has_variable = mnt_stock_investor_day }
+				NOT = { var:mnt_stock_investor_day = local_var:mnt_stock_day_index }
+			}
+		}
+		add_to_local_variable_list = { name = mnt_stock_today_investors target = this }
+	}
+	every_in_local_list = {
+		variable = mnt_stock_today_investors
+		limit = { country_exists = this }
+		if = {
+			limit = {
+				has_variable = mnt_stock_investor_day
+				var:mnt_stock_investor_day = local_var:mnt_stock_day_index
+			}
+			# A human country's estates decide through script, not AI actions, so their unwanted bids leave here.
+			# The player's own treasury bids leave only by the player's buttons.
+			if = {
+				limit = {
+					is_human = yes
+					has_variable_list = mnt_stock_bid_companies
+				}
+				save_temporary_scope_as = mnt_stock_order_actor
+				clear_local_variable_list = mnt_stock_human_bid_cos_snap
+				every_in_list = {
+					variable = mnt_stock_bid_companies
+					limit = {
+						country_exists = this
+						has_variable_map = mnt_stock_bid_is_burgher_map
+						is_key_in_variable_map = { name = mnt_stock_bid_is_burgher_map target = scope:mnt_stock_order_actor }
+						"variable_map(mnt_stock_bid_is_burgher_map|scope:mnt_stock_order_actor)" >= 1
+					}
+					add_to_local_variable_list = { name = mnt_stock_human_bid_cos_snap target = this }
+				}
+				every_in_local_list = {
+					variable = mnt_stock_human_bid_cos_snap
+					mnt_stock_take_down_unwanted_bid = yes
+				}
+				clear_local_variable_list = mnt_stock_human_bid_cos_snap
+			}
+			mnt_stock_bbc_investor_step = yes
+			mnt_stock_burgher_investor_step = yes
+			if = {
+				limit = { local_var:mnt_sw_run_nobles = 1 }
+				mnt_stock_ai_estate_investing_pass = {
+					PREFIX = noble
+					ESTATE = estate_type:nobles_estate
+					IS_NOBLE = 1
+					CAN_BUY_TRIGGER = mnt_stock_can_nobles_invest
+					UNDER_CAP_TRIGGER = mnt_stock_noble_under_cap
+					BID_WRAPPER = mnt_stock_place_noble_bid_and_match
+					MIN_GOLD = 220
+					ALLOC_PCT = 0.20
+					MAX_QTY = 4
+				}
+			}
+			if = {
+				limit = { local_var:mnt_sw_run_commoners = 1 }
+				mnt_stock_ai_estate_investing_pass = {
+					PREFIX = commoner
+					ESTATE = estate_type:peasants_estate
+					IS_NOBLE = 0
+					CAN_BUY_TRIGGER = mnt_stock_can_commoners_invest
+					UNDER_CAP_TRIGGER = mnt_stock_commoner_under_cap
+					BID_WRAPPER = mnt_stock_place_commoner_bid_and_match
+					MIN_GOLD = 160
+					ALLOC_PCT = 0.15
+					MAX_QTY = 3
+				}
+			}
+			if = {
+				limit = { local_var:mnt_ai_dr_cache_dirty = 1 }
+				clear_local_variable_map = mnt_ai_dr_cache
+				set_local_variable = { name = mnt_ai_dr_cache_dirty value = 0 }
+			}
+		}
+		# Perf Pack 11: a summary refreshes for a human country, a company with a portfolio, holdings that changed
+		# this month (mnt_stock_inv_dirty), or a summary never built.
+		if = {
+			limit = {
+				OR = {
+					mnt_stock_is_human_watched = yes
+					has_variable = mnt_stock_inv_dirty
+					AND = {
+						NOT = { has_variable = mnt_stock_inv_summary_init }
+						OR = {
+							has_variable = mnt_stock_portfolio_count
+							has_variable = mnt_stock_burgher_portfolio_count
+							has_variable = mnt_stock_noble_portfolio_count
+							has_variable = mnt_stock_commoner_portfolio_count
+							has_variable_list = mnt_stock_portfolio
+							has_variable_list = mnt_stock_burgher_portfolio
+							has_variable_list = mnt_stock_noble_portfolio
+							has_variable_list = mnt_stock_commoner_portfolio
+						}
+					}
+					AND = {
+						current_month = 1
+						OR = {
+							has_variable_list = mnt_stock_portfolio
+							has_variable_list = mnt_stock_burgher_portfolio
+							has_variable_list = mnt_stock_noble_portfolio
+							has_variable_list = mnt_stock_commoner_portfolio
+						}
+					}
+				}
+			}
+			if = { limit = { has_variable = mnt_stock_inv_dirty } remove_variable = mnt_stock_inv_dirty }
+			set_variable = { name = mnt_stock_inv_summary_init value = 1 }
+			mnt_stock_refresh_investor_summary = yes
+		}
+	}
+	remove_local_variable = mnt_ai_dr_cache_dirty
+	remove_local_variable = mnt_stock_defer_order_match
+	remove_local_variable = mnt_stock_defer_inv_refresh
+	if = {
+		limit = { mnt_stock_market_debug_logging = yes }
+		debug_log = "MNT-StockWealth [GetCurrentYear] WEALTH-SYNC-HEARTBEAT checked=[SCOPE.GetLocalVariable('mnt_sw_hb_checked').GetValue|0] buyers_ok=[SCOPE.GetLocalVariable('mnt_sw_hb_buyers_ok').GetValue|0] bids=[SCOPE.GetLocalVariable('mnt_sw_hb_bids_placed').GetValue|0] blk_goal=[SCOPE.GetLocalVariable('mnt_sw_hb_blocked_goal').GetValue|0] blk_seize=[SCOPE.GetLocalVariable('mnt_sw_hb_blocked_seizure').GetValue|0] blk_stress=[SCOPE.GetLocalVariable('mnt_sw_hb_blocked_stress').GetValue|0] blk_budget=[SCOPE.GetLocalVariable('mnt_sw_hb_blocked_budget').GetValue|0] liq_sells=[SCOPE.GetLocalVariable('mnt_sw_hb_sellers_liq').GetValue|0] stressed=[SCOPE.GetLocalVariable('mnt_sw_hb_stressed_cos').GetValue|0] missing_goal=[SCOPE.GetLocalVariable('mnt_sw_hb_missing_goal').GetValue|0]"
+	}
+	if = {
+		limit = { has_local_variable = mnt_stock_lists_dirty }
+		remove_local_variable = mnt_stock_lists_dirty
+		mnt_stock_rebuild_global_lists = yes
+	}
+
+	# The next stock day runs tomorrow, until all 28 have run. A manual run (mnt_stock_world_monthly_update) runs them in a loop.
+	set_global_variable = { name = mnt_stock_day_index value = { value = local_var:mnt_stock_day_index add = 1 } }
+	if = {
+		limit = { global_var:mnt_stock_day_index >= 28 }
+		if = {
+			limit = { has_global_variable_list = mnt_stock_human_countries }
+			# Keep human player's (and currently selected company's) investor summary & Operations Dashboard live immediately after Day-4 dividends & valuations.
+			# Skip the 1/6 background sweep across AI companies in normal play (UI selection computes breakdowns on demand).
+			every_in_global_list = {
+				variable = mnt_stock_human_countries
+				limit = { country_exists = this is_human = yes }
+				mnt_stock_refresh_investor_summary = yes
+				if = {
+					limit = {
+						has_variable_list = mnt_stock_bookmarked_companies
+						NOT = { has_variable_map = mnt_stock_bookmarked_map }
+					}
+					mnt_stock_rebuild_player_market_lists = yes
+				}
+				if = {
+					limit = {
+						has_variable = mnt_stock_selected_company
+						var:mnt_stock_selected_company ?= {
+							country_exists = this
+							NOT = { this = prev }
+						}
+					}
+					var:mnt_stock_selected_company = { mnt_stock_refresh_investor_summary = yes }
+				}
+				set_local_variable = { name = mnt_ops_human_refreshed_self value = 0 }
+				if = {
+					limit = {
+						has_variable = mnt_stock_selected_company
+						var:mnt_stock_selected_company ?= {
+							country_exists = this
+							NOT = { is_subject_type = colonial_nation }
+						}
+					}
+					if = {
+						limit = { var:mnt_stock_selected_company ?= this }
+						set_local_variable = { name = mnt_ops_human_refreshed_self value = 1 }
+					}
+					var:mnt_stock_selected_company = { mnt_company_compute_revenue_breakdown = yes }
+				}
+				if = {
+					limit = {
+						local_var:mnt_ops_human_refreshed_self = 0
+						country_type = building
+						has_variable = mnt_stock_initialized
+					}
+					mnt_company_compute_revenue_breakdown = yes
+				}
+			}
+		}
+		if = {
+			limit = { mnt_stock_market_debug_logging = yes }
+			set_local_variable = { name = mnt_ob_hb_listed value = 0 }
+			set_local_variable = { name = mnt_ob_hb_wb value = 0 }
+			set_local_variable = { name = mnt_ob_hb_wa value = 0 }
+			set_local_variable = { name = mnt_ob_hb_bids value = 0 }
+			set_local_variable = { name = mnt_ob_hb_asks value = 0 }
+			set_local_variable = { name = mnt_ob_hb_zflt value = 0 }
+			set_local_variable = { name = mnt_ob_hb_crossed value = 0 }
+			if = {
+				limit = { has_global_variable_list = mnt_stock_listed_companies }
+				every_in_global_list = {
+					variable = mnt_stock_listed_companies
+					limit = { country_exists = this }
+					change_local_variable = { name = mnt_ob_hb_listed add = 1 }
+					if = {
+						limit = { OR = { NOT = { has_variable = mnt_stock_public_float } var:mnt_stock_public_float <= 0 } }
+						change_local_variable = { name = mnt_ob_hb_zflt add = 1 }
+					}
+					if = {
+						limit = { has_variable_list = mnt_stock_bidders }
+						change_local_variable = { name = mnt_ob_hb_wb add = 1 }
+						every_in_list = { variable = mnt_stock_bidders change_local_variable = { name = mnt_ob_hb_bids add = 1 } }
+					}
+					if = {
+						limit = { has_variable_list = mnt_stock_askers }
+						change_local_variable = { name = mnt_ob_hb_wa add = 1 }
+						every_in_list = { variable = mnt_stock_askers change_local_variable = { name = mnt_ob_hb_asks add = 1 } }
+					}
+					if = {
+						limit = {
+							has_variable = mnt_stock_best_bid
+							var:mnt_stock_best_bid > 0
+							has_variable = mnt_stock_best_ask
+							var:mnt_stock_best_ask > 0
+							var:mnt_stock_best_bid >= var:mnt_stock_best_ask
+						}
+						change_local_variable = { name = mnt_ob_hb_crossed add = 1 }
+					}
+				}
+			}
+			debug_log = "MNT-Stock [GetCurrentYear] ORDERBOOK-HEARTBEAT listed=[SCOPE.GetLocalVariable('mnt_ob_hb_listed').GetValue|0] with_bids=[SCOPE.GetLocalVariable('mnt_ob_hb_wb').GetValue|0] with_asks=[SCOPE.GetLocalVariable('mnt_ob_hb_wa').GetValue|0] bids=[SCOPE.GetLocalVariable('mnt_ob_hb_bids').GetValue|0] asks=[SCOPE.GetLocalVariable('mnt_ob_hb_asks').GetValue|0] zero_float=[SCOPE.GetLocalVariable('mnt_ob_hb_zflt').GetValue|0] crossed=[SCOPE.GetLocalVariable('mnt_ob_hb_crossed').GetValue|0]"
+			debug_log = "MNT-Stock [GetCurrentYear] MONTHLY-TICK-DONE"
+		}
+	}
+	else_if = {
+		limit = { NOT = { has_local_variable = mnt_stock_no_day_chain } }
+		trigger_event_silently = { on_action = MnT_stock_daily_run days = 1 }
+	}
+}
+
+mnt_ops_observer_monthly_rebuild = {
+	# An observer's clicks on the Operations Dashboard run nothing, so the dashboard cannot rebuild a company on a click.
+	# Each month this rebuilds one sixth of the listed companies, and every company that has no group yet.
+	if = {
+		limit = { NOT = { has_global_variable = mnt_ops_stagger_idx } }
+		set_global_variable = { name = mnt_ops_stagger_idx value = 0 }
+	}
+	if = {
+		limit = { NOT = { has_global_variable = mnt_ops_next_assign_b } }
+		set_global_variable = { name = mnt_ops_next_assign_b value = 0 }
+	}
+	set_local_variable = { name = mnt_ops_cur_bucket value = global_var:mnt_ops_stagger_idx }
+	every_in_global_list = {
+		variable = mnt_stock_listed_companies
+		limit = {
+			country_exists = this
+			NOT = { is_subject_type = colonial_nation }
+			OR = {
+				NOT = { has_variable = mnt_ops_bucket }
+				var:mnt_ops_bucket = local_var:mnt_ops_cur_bucket
+			}
+		}
+		if = {
+			limit = { NOT = { has_variable = mnt_ops_bucket } }
+			set_variable = { name = mnt_ops_bucket value = global_var:mnt_ops_next_assign_b }
+			change_global_variable = { name = mnt_ops_next_assign_b add = 1 }
+			if = {
+				limit = { global_var:mnt_ops_next_assign_b >= 6 }
+				set_global_variable = { name = mnt_ops_next_assign_b value = 0 }
+			}
+		}
+		mnt_company_compute_revenue_breakdown = yes
+	}
+	change_global_variable = { name = mnt_ops_stagger_idx add = 1 }
+	if = {
+		limit = { global_var:mnt_ops_stagger_idx >= 6 }
+		set_global_variable = { name = mnt_ops_stagger_idx value = 0 }
+	}
+}
+
+# Day 4 empties the lists of each stock day's companies and investor countries before it fills them again.
+mnt_stock_clear_day_lists = {
+	clear_global_variable_list = mnt_stock_day_companies_0
+	clear_global_variable_list = mnt_stock_day_companies_1
+	clear_global_variable_list = mnt_stock_day_companies_2
+	clear_global_variable_list = mnt_stock_day_companies_3
+	clear_global_variable_list = mnt_stock_day_companies_4
+	clear_global_variable_list = mnt_stock_day_companies_5
+	clear_global_variable_list = mnt_stock_day_companies_6
+	clear_global_variable_list = mnt_stock_day_companies_7
+	clear_global_variable_list = mnt_stock_day_companies_8
+	clear_global_variable_list = mnt_stock_day_companies_9
+	clear_global_variable_list = mnt_stock_day_companies_10
+	clear_global_variable_list = mnt_stock_day_companies_11
+	clear_global_variable_list = mnt_stock_day_companies_12
+	clear_global_variable_list = mnt_stock_day_companies_13
+	clear_global_variable_list = mnt_stock_day_companies_14
+	clear_global_variable_list = mnt_stock_day_companies_15
+	clear_global_variable_list = mnt_stock_day_companies_16
+	clear_global_variable_list = mnt_stock_day_companies_17
+	clear_global_variable_list = mnt_stock_day_companies_18
+	clear_global_variable_list = mnt_stock_day_companies_19
+	clear_global_variable_list = mnt_stock_day_companies_20
+	clear_global_variable_list = mnt_stock_day_companies_21
+	clear_global_variable_list = mnt_stock_day_companies_22
+	clear_global_variable_list = mnt_stock_day_companies_23
+	clear_global_variable_list = mnt_stock_day_investors_0
+	clear_global_variable_list = mnt_stock_day_investors_1
+	clear_global_variable_list = mnt_stock_day_investors_2
+	clear_global_variable_list = mnt_stock_day_investors_3
+	clear_global_variable_list = mnt_stock_day_investors_4
+	clear_global_variable_list = mnt_stock_day_investors_5
+	clear_global_variable_list = mnt_stock_day_investors_6
+	clear_global_variable_list = mnt_stock_day_investors_7
+	clear_global_variable_list = mnt_stock_day_investors_8
+	clear_global_variable_list = mnt_stock_day_investors_9
+	clear_global_variable_list = mnt_stock_day_investors_10
+	clear_global_variable_list = mnt_stock_day_investors_11
+	clear_global_variable_list = mnt_stock_day_investors_12
+	clear_global_variable_list = mnt_stock_day_investors_13
+	clear_global_variable_list = mnt_stock_day_investors_14
+	clear_global_variable_list = mnt_stock_day_investors_15
+	clear_global_variable_list = mnt_stock_day_investors_16
+	clear_global_variable_list = mnt_stock_day_investors_17
+	clear_global_variable_list = mnt_stock_day_investors_18
+	clear_global_variable_list = mnt_stock_day_investors_19
+	clear_global_variable_list = mnt_stock_day_investors_20
+	clear_global_variable_list = mnt_stock_day_investors_21
+	clear_global_variable_list = mnt_stock_day_investors_22
+	clear_global_variable_list = mnt_stock_day_investors_23
+	clear_global_variable_list = mnt_stock_day_investors_24
+	clear_global_variable_list = mnt_stock_day_investors_25
+	clear_global_variable_list = mnt_stock_day_investors_26
+	clear_global_variable_list = mnt_stock_day_investors_27
+	clear_global_variable_list = mnt_stock_human_countries
+}
+
+# Company scope, on day 4: the company joins the list of its stock day.
+mnt_stock_file_company_day = {
+	switch = {
+		trigger = var:mnt_stock_day
+		0 = { add_to_global_variable_list = { name = mnt_stock_day_companies_0 target = this } }
+		1 = { add_to_global_variable_list = { name = mnt_stock_day_companies_1 target = this } }
+		2 = { add_to_global_variable_list = { name = mnt_stock_day_companies_2 target = this } }
+		3 = { add_to_global_variable_list = { name = mnt_stock_day_companies_3 target = this } }
+		4 = { add_to_global_variable_list = { name = mnt_stock_day_companies_4 target = this } }
+		5 = { add_to_global_variable_list = { name = mnt_stock_day_companies_5 target = this } }
+		6 = { add_to_global_variable_list = { name = mnt_stock_day_companies_6 target = this } }
+		7 = { add_to_global_variable_list = { name = mnt_stock_day_companies_7 target = this } }
+		8 = { add_to_global_variable_list = { name = mnt_stock_day_companies_8 target = this } }
+		9 = { add_to_global_variable_list = { name = mnt_stock_day_companies_9 target = this } }
+		10 = { add_to_global_variable_list = { name = mnt_stock_day_companies_10 target = this } }
+		11 = { add_to_global_variable_list = { name = mnt_stock_day_companies_11 target = this } }
+		12 = { add_to_global_variable_list = { name = mnt_stock_day_companies_12 target = this } }
+		13 = { add_to_global_variable_list = { name = mnt_stock_day_companies_13 target = this } }
+		14 = { add_to_global_variable_list = { name = mnt_stock_day_companies_14 target = this } }
+		15 = { add_to_global_variable_list = { name = mnt_stock_day_companies_15 target = this } }
+		16 = { add_to_global_variable_list = { name = mnt_stock_day_companies_16 target = this } }
+		17 = { add_to_global_variable_list = { name = mnt_stock_day_companies_17 target = this } }
+		18 = { add_to_global_variable_list = { name = mnt_stock_day_companies_18 target = this } }
+		19 = { add_to_global_variable_list = { name = mnt_stock_day_companies_19 target = this } }
+		20 = { add_to_global_variable_list = { name = mnt_stock_day_companies_20 target = this } }
+		21 = { add_to_global_variable_list = { name = mnt_stock_day_companies_21 target = this } }
+		22 = { add_to_global_variable_list = { name = mnt_stock_day_companies_22 target = this } }
+		23 = { add_to_global_variable_list = { name = mnt_stock_day_companies_23 target = this } }
+	}
+}
+
+# Country scope, on day 4: the country joins the list of its investor day.
+mnt_stock_file_investor_day = {
+	switch = {
+		trigger = var:mnt_stock_investor_day
+		0 = { add_to_global_variable_list = { name = mnt_stock_day_investors_0 target = this } }
+		1 = { add_to_global_variable_list = { name = mnt_stock_day_investors_1 target = this } }
+		2 = { add_to_global_variable_list = { name = mnt_stock_day_investors_2 target = this } }
+		3 = { add_to_global_variable_list = { name = mnt_stock_day_investors_3 target = this } }
+		4 = { add_to_global_variable_list = { name = mnt_stock_day_investors_4 target = this } }
+		5 = { add_to_global_variable_list = { name = mnt_stock_day_investors_5 target = this } }
+		6 = { add_to_global_variable_list = { name = mnt_stock_day_investors_6 target = this } }
+		7 = { add_to_global_variable_list = { name = mnt_stock_day_investors_7 target = this } }
+		8 = { add_to_global_variable_list = { name = mnt_stock_day_investors_8 target = this } }
+		9 = { add_to_global_variable_list = { name = mnt_stock_day_investors_9 target = this } }
+		10 = { add_to_global_variable_list = { name = mnt_stock_day_investors_10 target = this } }
+		11 = { add_to_global_variable_list = { name = mnt_stock_day_investors_11 target = this } }
+		12 = { add_to_global_variable_list = { name = mnt_stock_day_investors_12 target = this } }
+		13 = { add_to_global_variable_list = { name = mnt_stock_day_investors_13 target = this } }
+		14 = { add_to_global_variable_list = { name = mnt_stock_day_investors_14 target = this } }
+		15 = { add_to_global_variable_list = { name = mnt_stock_day_investors_15 target = this } }
+		16 = { add_to_global_variable_list = { name = mnt_stock_day_investors_16 target = this } }
+		17 = { add_to_global_variable_list = { name = mnt_stock_day_investors_17 target = this } }
+		18 = { add_to_global_variable_list = { name = mnt_stock_day_investors_18 target = this } }
+		19 = { add_to_global_variable_list = { name = mnt_stock_day_investors_19 target = this } }
+		20 = { add_to_global_variable_list = { name = mnt_stock_day_investors_20 target = this } }
+		21 = { add_to_global_variable_list = { name = mnt_stock_day_investors_21 target = this } }
+		22 = { add_to_global_variable_list = { name = mnt_stock_day_investors_22 target = this } }
+		23 = { add_to_global_variable_list = { name = mnt_stock_day_investors_23 target = this } }
+		24 = { add_to_global_variable_list = { name = mnt_stock_day_investors_24 target = this } }
+		25 = { add_to_global_variable_list = { name = mnt_stock_day_investors_25 target = this } }
+		26 = { add_to_global_variable_list = { name = mnt_stock_day_investors_26 target = this } }
+		27 = { add_to_global_variable_list = { name = mnt_stock_day_investors_27 target = this } }
+	}
+}
+
+# The daily step copies the list of one stock day's companies into a local list, so one loop body serves every day.
+# DAY names the local variable with the stock day; LIST names the local list to fill.
+mnt_stock_load_day_companies = {
+	clear_local_variable_list = $LIST$
+	switch = {
+		trigger = local_var:$DAY$
+		0 = { every_in_global_list = { variable = mnt_stock_day_companies_0 add_to_local_variable_list = { name = $LIST$ target = this } } }
+		1 = { every_in_global_list = { variable = mnt_stock_day_companies_1 add_to_local_variable_list = { name = $LIST$ target = this } } }
+		2 = { every_in_global_list = { variable = mnt_stock_day_companies_2 add_to_local_variable_list = { name = $LIST$ target = this } } }
+		3 = { every_in_global_list = { variable = mnt_stock_day_companies_3 add_to_local_variable_list = { name = $LIST$ target = this } } }
+		4 = { every_in_global_list = { variable = mnt_stock_day_companies_4 add_to_local_variable_list = { name = $LIST$ target = this } } }
+		5 = { every_in_global_list = { variable = mnt_stock_day_companies_5 add_to_local_variable_list = { name = $LIST$ target = this } } }
+		6 = { every_in_global_list = { variable = mnt_stock_day_companies_6 add_to_local_variable_list = { name = $LIST$ target = this } } }
+		7 = { every_in_global_list = { variable = mnt_stock_day_companies_7 add_to_local_variable_list = { name = $LIST$ target = this } } }
+		8 = { every_in_global_list = { variable = mnt_stock_day_companies_8 add_to_local_variable_list = { name = $LIST$ target = this } } }
+		9 = { every_in_global_list = { variable = mnt_stock_day_companies_9 add_to_local_variable_list = { name = $LIST$ target = this } } }
+		10 = { every_in_global_list = { variable = mnt_stock_day_companies_10 add_to_local_variable_list = { name = $LIST$ target = this } } }
+		11 = { every_in_global_list = { variable = mnt_stock_day_companies_11 add_to_local_variable_list = { name = $LIST$ target = this } } }
+		12 = { every_in_global_list = { variable = mnt_stock_day_companies_12 add_to_local_variable_list = { name = $LIST$ target = this } } }
+		13 = { every_in_global_list = { variable = mnt_stock_day_companies_13 add_to_local_variable_list = { name = $LIST$ target = this } } }
+		14 = { every_in_global_list = { variable = mnt_stock_day_companies_14 add_to_local_variable_list = { name = $LIST$ target = this } } }
+		15 = { every_in_global_list = { variable = mnt_stock_day_companies_15 add_to_local_variable_list = { name = $LIST$ target = this } } }
+		16 = { every_in_global_list = { variable = mnt_stock_day_companies_16 add_to_local_variable_list = { name = $LIST$ target = this } } }
+		17 = { every_in_global_list = { variable = mnt_stock_day_companies_17 add_to_local_variable_list = { name = $LIST$ target = this } } }
+		18 = { every_in_global_list = { variable = mnt_stock_day_companies_18 add_to_local_variable_list = { name = $LIST$ target = this } } }
+		19 = { every_in_global_list = { variable = mnt_stock_day_companies_19 add_to_local_variable_list = { name = $LIST$ target = this } } }
+		20 = { every_in_global_list = { variable = mnt_stock_day_companies_20 add_to_local_variable_list = { name = $LIST$ target = this } } }
+		21 = { every_in_global_list = { variable = mnt_stock_day_companies_21 add_to_local_variable_list = { name = $LIST$ target = this } } }
+		22 = { every_in_global_list = { variable = mnt_stock_day_companies_22 add_to_local_variable_list = { name = $LIST$ target = this } } }
+		23 = { every_in_global_list = { variable = mnt_stock_day_companies_23 add_to_local_variable_list = { name = $LIST$ target = this } } }
+	}
+}
+
+# The daily step copies today's investor countries into the local list mnt_stock_today_investors.
+mnt_stock_load_day_investors = {
+	clear_local_variable_list = mnt_stock_today_investors
+	switch = {
+		trigger = local_var:mnt_stock_day_index
+		0 = { every_in_global_list = { variable = mnt_stock_day_investors_0 add_to_local_variable_list = { name = mnt_stock_today_investors target = this } } }
+		1 = { every_in_global_list = { variable = mnt_stock_day_investors_1 add_to_local_variable_list = { name = mnt_stock_today_investors target = this } } }
+		2 = { every_in_global_list = { variable = mnt_stock_day_investors_2 add_to_local_variable_list = { name = mnt_stock_today_investors target = this } } }
+		3 = { every_in_global_list = { variable = mnt_stock_day_investors_3 add_to_local_variable_list = { name = mnt_stock_today_investors target = this } } }
+		4 = { every_in_global_list = { variable = mnt_stock_day_investors_4 add_to_local_variable_list = { name = mnt_stock_today_investors target = this } } }
+		5 = { every_in_global_list = { variable = mnt_stock_day_investors_5 add_to_local_variable_list = { name = mnt_stock_today_investors target = this } } }
+		6 = { every_in_global_list = { variable = mnt_stock_day_investors_6 add_to_local_variable_list = { name = mnt_stock_today_investors target = this } } }
+		7 = { every_in_global_list = { variable = mnt_stock_day_investors_7 add_to_local_variable_list = { name = mnt_stock_today_investors target = this } } }
+		8 = { every_in_global_list = { variable = mnt_stock_day_investors_8 add_to_local_variable_list = { name = mnt_stock_today_investors target = this } } }
+		9 = { every_in_global_list = { variable = mnt_stock_day_investors_9 add_to_local_variable_list = { name = mnt_stock_today_investors target = this } } }
+		10 = { every_in_global_list = { variable = mnt_stock_day_investors_10 add_to_local_variable_list = { name = mnt_stock_today_investors target = this } } }
+		11 = { every_in_global_list = { variable = mnt_stock_day_investors_11 add_to_local_variable_list = { name = mnt_stock_today_investors target = this } } }
+		12 = { every_in_global_list = { variable = mnt_stock_day_investors_12 add_to_local_variable_list = { name = mnt_stock_today_investors target = this } } }
+		13 = { every_in_global_list = { variable = mnt_stock_day_investors_13 add_to_local_variable_list = { name = mnt_stock_today_investors target = this } } }
+		14 = { every_in_global_list = { variable = mnt_stock_day_investors_14 add_to_local_variable_list = { name = mnt_stock_today_investors target = this } } }
+		15 = { every_in_global_list = { variable = mnt_stock_day_investors_15 add_to_local_variable_list = { name = mnt_stock_today_investors target = this } } }
+		16 = { every_in_global_list = { variable = mnt_stock_day_investors_16 add_to_local_variable_list = { name = mnt_stock_today_investors target = this } } }
+		17 = { every_in_global_list = { variable = mnt_stock_day_investors_17 add_to_local_variable_list = { name = mnt_stock_today_investors target = this } } }
+		18 = { every_in_global_list = { variable = mnt_stock_day_investors_18 add_to_local_variable_list = { name = mnt_stock_today_investors target = this } } }
+		19 = { every_in_global_list = { variable = mnt_stock_day_investors_19 add_to_local_variable_list = { name = mnt_stock_today_investors target = this } } }
+		20 = { every_in_global_list = { variable = mnt_stock_day_investors_20 add_to_local_variable_list = { name = mnt_stock_today_investors target = this } } }
+		21 = { every_in_global_list = { variable = mnt_stock_day_investors_21 add_to_local_variable_list = { name = mnt_stock_today_investors target = this } } }
+		22 = { every_in_global_list = { variable = mnt_stock_day_investors_22 add_to_local_variable_list = { name = mnt_stock_today_investors target = this } } }
+		23 = { every_in_global_list = { variable = mnt_stock_day_investors_23 add_to_local_variable_list = { name = mnt_stock_today_investors target = this } } }
+		24 = { every_in_global_list = { variable = mnt_stock_day_investors_24 add_to_local_variable_list = { name = mnt_stock_today_investors target = this } } }
+		25 = { every_in_global_list = { variable = mnt_stock_day_investors_25 add_to_local_variable_list = { name = mnt_stock_today_investors target = this } } }
+		26 = { every_in_global_list = { variable = mnt_stock_day_investors_26 add_to_local_variable_list = { name = mnt_stock_today_investors target = this } } }
+		27 = { every_in_global_list = { variable = mnt_stock_day_investors_27 add_to_local_variable_list = { name = mnt_stock_today_investors target = this } } }
+	}
+}

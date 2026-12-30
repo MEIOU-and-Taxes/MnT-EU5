@@ -1,0 +1,1173 @@
+﻿# MnT Stock Market — AI Burgher Investor Step, Watchlist & Order Placement Wrappers
+
+# Country scope: one country's burghers trade on its investor day (mnt_stock_world_daily_step).
+mnt_stock_burgher_investor_step = {
+	# --- 3. Landed Countries' Burgher Estates invest autonomously from real estate_gold (AI + Player!) ---
+	# Coordinated with Location Wealth & Wages:
+	#   - Dividends stay national (estate_gold), flowing down via MnT_wealth_estate_capital_flow.txt.
+	#   - New bids (3c) ONLY spend 30% of surplus ABOVE mnt_wealth_estate_savings_goal (inside/above the
+	#     dead zone), so stock buying never triggers false city wealth seizures.
+	#   - Macro liquidity stress (3a) sells shares when at war, under savings_goal, during active city
+	#     seizures (mnt_wealth_get_seizure_demand > 0), or during post-crash liquidity stress.
+	if = {
+		limit = {
+			NOT = { country_type = building }
+			country_has_estate = estate_type:burghers_estate
+			OR = {
+				AND = {
+					mnt_stock_market_can_country_invest = yes
+					"estate(estate_type:burghers_estate)" = { estate_gold >= 160 }
+					OR = {
+						is_human = yes
+						is_great_power = yes
+						monthly_income_total >= 12
+						"estate(estate_type:burghers_estate)" = { estate_gold >= 250 }
+					}
+				}
+				AND = {
+					has_variable = mnt_stock_burgher_portfolio_count
+					var:mnt_stock_burgher_portfolio_count > 0
+				}
+			}
+		}
+		save_temporary_scope_as = mnt_stock_ai_actor
+		change_local_variable = { name = mnt_sw_hb_checked add = 1 }
+
+		"estate(estate_type:burghers_estate)" = {
+			save_temporary_scope_as = mnt_stock_ai_burgher_estate
+			set_local_variable = { name = mnt_sw_bgold value = estate_gold }
+			set_local_variable = { name = mnt_sw_savings_goal value = mnt_wealth_estate_savings_goal }
+			set_local_variable = { name = mnt_sw_savings_ceiling value = mnt_wealth_estate_savings_ceiling }
+		}
+		# Silent-failure guard: if mnt_wealth_estate_savings_goal unexpectedly returns <= 0, log and fall back to 160.
+		if = {
+			limit = { local_var:mnt_sw_savings_goal <= 0 }
+			change_local_variable = { name = mnt_sw_hb_missing_goal add = 1 }
+			set_local_variable = { name = mnt_sw_savings_goal value = 160 }
+		}
+		set_local_variable = { name = mnt_wealth_estate_key value = estate_type:burghers_estate }
+		set_local_variable = { name = mnt_sw_seizure_demand value = mnt_wealth_get_seizure_demand }
+		set_local_variable = { name = mnt_sw_stress_mo value = 0 }
+		if = {
+			limit = {
+				has_variable = mnt_stock_liquidity_stress_months
+				var:mnt_stock_liquidity_stress_months > 0
+			}
+			set_local_variable = { name = mnt_sw_stress_mo value = var:mnt_stock_liquidity_stress_months }
+			change_local_variable = { name = mnt_sw_hb_stressed_cos add = 1 }
+			# Precautionary hoarding: crash stress raises target cash buffer by +50%.
+			# Weak hands under the raised buffer panic-sell; cash-rich estates stay solvent and buy the dip.
+			change_local_variable = { name = mnt_sw_savings_goal multiply = 1.50 }
+		}
+
+		# 3a. Burgher Liquidation under macro liquidity pressure:
+		#     reason 4 = post-crash precautionary shortfall (bgold < 1.5x goal), 3 = active city seizure (below goal),
+		#     1 = at war, 2 = treasury below savings goal.
+		#     seizure_demand decays yearly on AI, so only treat it as active distress while bgold is still under goal.
+		set_local_variable = { name = mnt_sw_sell_reason value = 0 }
+		if = {
+			limit = {
+				local_var:mnt_sw_stress_mo > 0
+				local_var:mnt_sw_bgold < local_var:mnt_sw_savings_goal
+			}
+			set_local_variable = { name = mnt_sw_sell_reason value = 4 }
+		}
+		else_if = {
+			limit = {
+				local_var:mnt_sw_seizure_demand >= 0.05
+				local_var:mnt_sw_bgold < local_var:mnt_sw_savings_goal
+			}
+			set_local_variable = { name = mnt_sw_sell_reason value = 3 }
+		}
+		else_if = {
+			limit = {
+				at_war = yes
+				OR = {
+					local_var:mnt_sw_bgold < local_var:mnt_sw_savings_goal
+					AND = {
+						local_var:mnt_sw_seizure_demand >= 0.05
+						local_var:mnt_sw_bgold < { value = local_var:mnt_sw_savings_goal multiply = 1.15 }
+					}
+				}
+			}
+			set_local_variable = { name = mnt_sw_sell_reason value = 1 }
+		}
+		else_if = {
+			limit = { local_var:mnt_sw_bgold < local_var:mnt_sw_savings_goal }
+			set_local_variable = { name = mnt_sw_sell_reason value = 2 }
+		}
+
+		# The burghers' sell mode and any unspent buy budget from last month expire here, so each month decides afresh.
+		if = { limit = { has_variable = mnt_stock_burgher_sell_mode } remove_variable = mnt_stock_burgher_sell_mode }
+		if = { limit = { has_variable = mnt_stock_burgher_buy_budget } remove_variable = mnt_stock_burgher_buy_budget }
+		if = {
+			limit = {
+				has_variable = mnt_stock_burgher_portfolio_count
+				var:mnt_stock_burgher_portfolio_count > 0
+				local_var:mnt_sw_sell_reason > 0
+			}
+			# Severe stress (crash/seizure/war or <70% of goal) sells at higher urgency than mild under-goal drift.
+			# The burghers store a forced sale: sell mode 1 is severe, 2 is mild. An AI country's sell action then chooses the company.
+			if = {
+				limit = {
+					OR = {
+						local_var:mnt_sw_sell_reason = 4
+						local_var:mnt_sw_sell_reason = 3
+						local_var:mnt_sw_sell_reason = 1
+						local_var:mnt_sw_bgold < { value = local_var:mnt_sw_savings_goal multiply = 0.70 }
+					}
+				}
+				random_list = {
+					45 = { set_variable = { name = mnt_stock_burgher_sell_mode value = 1 days = 31 } }
+					55 = { }
+				}
+			}
+			else = {
+				random_list = {
+					18 = { set_variable = { name = mnt_stock_burgher_sell_mode value = 2 days = 31 } }
+					82 = { }
+				}
+			}
+			if = {
+				limit = { has_variable = mnt_stock_burgher_sell_mode }
+				change_local_variable = { name = mnt_sw_hb_sellers_liq add = 1 }
+				if = {
+					limit = { mnt_stock_market_debug_logging = yes }
+					set_variable = { name = mnt_stock_burgher_sell_reason value = local_var:mnt_sw_sell_reason days = 31 }
+					set_local_variable = { name = mnt_sw_log_mode value = var:mnt_stock_burgher_sell_mode }
+					debug_log = "MNT-StockWealth [GetCurrentYear] LIQ-SELL-TRIGGER country=[THIS.GetCountry.GetTag] mode=[SCOPE.GetLocalVariable('mnt_sw_log_mode').GetValue|0] reason=[SCOPE.GetLocalVariable('mnt_sw_sell_reason').GetValue|0] bgold=[SCOPE.GetLocalVariable('mnt_sw_bgold').GetValue|1] goal=[SCOPE.GetLocalVariable('mnt_sw_savings_goal').GetValue|1] seizure=[SCOPE.GetLocalVariable('mnt_sw_seizure_demand').GetValue|2] stress_mo=[SCOPE.GetLocalVariable('mnt_sw_stress_mo').GetValue|0]"
+				}
+				if = {
+					limit = { is_ai = no }
+					mnt_stock_sell_by_script = { KIND = burgher }
+				}
+			}
+		}
+		else = {
+			# 3b. Burgher rebalancing (sell mode 3, or 4 with tight cash): mnt_stock_burgher_sell_candidate names the
+			#     companies the burghers may trim, and mnt_stock_burgher_sell_rank orders them.
+			set_local_variable = { name = mnt_sw_sold_flag value = 0 }
+			if = {
+				limit = {
+					has_variable = mnt_stock_burgher_portfolio_count
+					var:mnt_stock_burgher_portfolio_count > 0
+				}
+				random_list = {
+					50 = {
+						set_variable = { name = mnt_stock_burgher_sell_mode value = 3 days = 31 }
+						# With tight cash the burghers also trim a company priced at 102% of fair price or more.
+						if = {
+							limit = {
+								OR = {
+									local_var:mnt_sw_bgold < { value = local_var:mnt_sw_savings_goal multiply = 1.12 }
+									AND = {
+										local_var:mnt_sw_seizure_demand >= 0.05
+										local_var:mnt_sw_bgold < local_var:mnt_sw_savings_ceiling
+									}
+								}
+							}
+							set_variable = { name = mnt_stock_burgher_sell_mode value = 4 days = 31 }
+						}
+					}
+					50 = { }
+				}
+				if = {
+					limit = { is_ai = no has_variable = mnt_stock_burgher_sell_mode }
+					mnt_stock_sell_by_script = { KIND = burgher }
+				}
+			}
+			# 3c. Surplus Burgher Estates place diversified Limit Bids strictly out of surplus ABOVE savings_goal.
+			if = {
+				limit = {
+					mnt_stock_market_can_country_invest = yes
+					at_war = no
+				}
+				if = {
+					limit = {
+						local_var:mnt_sw_stress_mo > 0
+						local_var:mnt_sw_bgold <= local_var:mnt_sw_savings_goal
+					}
+					change_local_variable = { name = mnt_sw_hb_blocked_stress add = 1 }
+				}
+				else_if = {
+					limit = { local_var:mnt_sw_bgold <= local_var:mnt_sw_savings_goal }
+					change_local_variable = { name = mnt_sw_hb_blocked_goal add = 1 }
+				}
+				else_if = {
+					limit = {
+						local_var:mnt_sw_seizure_demand >= 0.05
+						local_var:mnt_sw_bgold < { value = local_var:mnt_sw_savings_goal multiply = 1.25 }
+					}
+					change_local_variable = { name = mnt_sw_hb_blocked_seizure add = 1 }
+				}
+				else = {
+					set_local_variable = {
+						name = mnt_sw_surplus
+						value = {
+							value = local_var:mnt_sw_bgold
+							subtract = local_var:mnt_sw_savings_goal
+							min = 0
+						}
+					}
+					# Allocate 30% of surplus above savings_goal (40% when coffers exceed 2x savings_goal)
+					# so 60%-70% always stays for capital_flow / local cities.
+					set_local_variable = { name = mnt_sw_alloc_share value = 0.30 }
+					if = {
+						limit = { local_var:mnt_sw_bgold >= { value = local_var:mnt_sw_savings_goal multiply = 2.0 } }
+						set_local_variable = { name = mnt_sw_alloc_share value = 0.40 }
+					}
+					set_local_variable = {
+						name = mnt_sw_stock_budget
+						value = {
+							value = local_var:mnt_sw_surplus
+							multiply = local_var:mnt_sw_alloc_share
+						}
+					}
+					if = {
+						limit = { local_var:mnt_sw_stock_budget < 5 }
+						change_local_variable = { name = mnt_sw_hb_blocked_budget add = 1 }
+					}
+					# An AI country hands the budget to the action mnt_stock_ai_burgher_buy_shares, which chooses the company.
+					else_if = {
+						limit = { is_ai = yes }
+						change_local_variable = { name = mnt_sw_hb_buyers_ok add = 1 }
+						set_variable = { name = mnt_stock_burgher_buy_budget value = local_var:mnt_sw_stock_budget days = 31 }
+					}
+					else_if = {
+						limit = { NOT = { has_variable = mnt_stock_no_inrange_co_cd } }
+						change_local_variable = { name = mnt_sw_hb_buyers_ok add = 1 }
+						scope:mnt_stock_ai_actor = { save_temporary_scope_as = mnt_stock_check_buyer }
+						set_local_variable = {
+							name = mnt_sw_max_price
+							value = { value = local_var:mnt_sw_stock_budget divide = 1.12 }
+						}
+						set_local_variable = { name = mnt_sw_has_actor_mkt value = 0 }
+						if = {
+							limit = { exists = capital.market }
+							set_local_variable = { name = mnt_sw_has_actor_mkt value = 1 }
+							capital.market = { save_temporary_scope_as = mnt_stock_ai_actor_market }
+						}
+						random_list = {
+							75 = {
+								# Perf Pack 12: Defer per-actor bid/ask/share variable_map probes out of every_in_global_list
+								# into the existing 5-try rejection loop on mnt_ai_buy_cands (~95% Try-1 accept rate).
+								clear_local_variable_list = mnt_ai_buy_cands
+								set_local_variable = { name = mnt_cands_any_inrange value = 0 }
+								every_in_global_list = {
+									variable = mnt_stock_listed_companies
+									limit = {
+										var:mnt_stock_share_price <= local_var:mnt_sw_max_price
+										NOT = { this = scope:mnt_stock_ai_actor }
+										country_exists = this
+										has_variable = mnt_stock_is_listed
+										var:mnt_stock_is_listed = 1
+									}
+									# Lazy per-country diplomatic-range cache (shared across Burghers -> Nobles -> Commoners).
+									set_local_variable = { name = mnt_ai_dr_ok value = 0 }
+									if = {
+										limit = {
+											local_var:mnt_ai_dr_cache_dirty = 1
+											trigger_if = {
+												limit = { local_var:mnt_ai_dr_cache_dirty = 1 }
+												is_key_in_local_variable_map = { name = mnt_ai_dr_cache target = this }
+											}
+										}
+										set_local_variable = { name = mnt_ai_dr_ok value = "local_variable_map(mnt_ai_dr_cache|this)" }
+									}
+									else = {
+										if = {
+											limit = { scope:mnt_stock_ai_actor = { within_diplomatic_range = prev } }
+											set_local_variable = { name = mnt_ai_dr_ok value = 1 }
+										}
+										add_to_local_variable_map = { name = mnt_ai_dr_cache key = this value = local_var:mnt_ai_dr_ok }
+										set_local_variable = { name = mnt_ai_dr_cache_dirty value = 1 }
+									}
+									if = {
+										limit = { local_var:mnt_ai_dr_ok = 1 }
+										set_local_variable = { name = mnt_cands_any_inrange value = 1 }
+										if = {
+											limit = {
+												NOT = {
+													AND = {
+														local_var:mnt_sw_sold_flag = 1
+														this = scope:mnt_sw_sold_co
+													}
+												}
+											}
+											add_to_local_variable_list = { name = mnt_ai_buy_cands target = this }
+										}
+									}
+								}
+								set_local_variable = { name = mnt_rej_picked value = 0 }
+								if = {
+									limit = { has_local_variable_list = mnt_ai_buy_cands }
+									if = { limit = { has_local_variable_map = mnt_rej_seen } clear_local_variable_map = mnt_rej_seen }
+									set_local_variable = { name = mnt_rej_tries value = 0 }
+									set_local_variable = { name = mnt_rej_has_seen value = 0 }
+									set_local_variable = { name = mnt_rej_exhausted value = 0 }
+									while = {
+										limit = {
+											local_var:mnt_rej_picked = 0
+											local_var:mnt_rej_exhausted = 0
+											local_var:mnt_rej_tries < 5
+										}
+										change_local_variable = { name = mnt_rej_tries add = 1 }
+										set_local_variable = { name = mnt_rej_hit value = 0 }
+										random_in_local_list = {
+											variable = mnt_ai_buy_cands
+											limit = {
+												OR = {
+													local_var:mnt_rej_has_seen = 0
+													NOT = { is_key_in_local_variable_map = { name = mnt_rej_seen target = this } }
+												}
+											}
+											weight = {
+												base = 10
+												modifier = {
+													add = 28
+													local_var:mnt_sw_has_actor_mkt = 1
+													exists = capital.market
+													capital.market = scope:mnt_stock_ai_actor_market
+												}
+												modifier = { add = var:mnt_sw_b_wbase }
+												modifier = { factor = var:mnt_sw_b_wfac }
+											}
+											set_local_variable = { name = mnt_rej_hit value = 1 }
+											if = {
+												limit = {
+													NOT = {
+														AND = {
+															has_variable_map = mnt_stock_bid_qty_map
+															is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = scope:mnt_stock_ai_actor }
+														}
+													}
+													NOT = {
+														AND = {
+															has_variable_map = mnt_stock_ask_qty_map
+															is_key_in_variable_map = { name = mnt_stock_ask_qty_map target = scope:mnt_stock_ai_actor }
+														}
+													}
+													OR = {
+														NOT = { has_variable_map = mnt_stock_burgher_shares_map }
+														NOT = { is_key_in_variable_map = { name = mnt_stock_burgher_shares_map target = scope:mnt_stock_ai_actor } }
+														"variable_map(mnt_stock_burgher_shares_map|scope:mnt_stock_ai_actor)" < {
+															value = var:mnt_stock_total_shares
+															multiply = 0.25
+														}
+													}
+													mnt_stock_is_embargoed_pair_fast = no
+												}
+												save_temporary_scope_as = mnt_ai_picked_co
+												set_local_variable = { name = mnt_rej_picked value = 1 }
+											}
+											else = {
+												add_to_local_variable_map = { name = mnt_rej_seen key = this value = 1 }
+												set_local_variable = { name = mnt_rej_has_seen value = 1 }
+											}
+										}
+										if = {
+											limit = { local_var:mnt_rej_hit = 0 }
+											set_local_variable = { name = mnt_rej_exhausted value = 1 }
+										}
+									}
+									if = {
+										limit = {
+											local_var:mnt_rej_picked = 0
+											local_var:mnt_rej_exhausted = 0
+										}
+										random_in_local_list = {
+											variable = mnt_ai_buy_cands
+											limit = {
+												OR = {
+													local_var:mnt_rej_has_seen = 0
+													NOT = { is_key_in_local_variable_map = { name = mnt_rej_seen target = this } }
+												}
+												NOT = {
+													AND = {
+														has_variable_map = mnt_stock_bid_qty_map
+														is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = scope:mnt_stock_ai_actor }
+													}
+												}
+												NOT = {
+													AND = {
+														has_variable_map = mnt_stock_ask_qty_map
+														is_key_in_variable_map = { name = mnt_stock_ask_qty_map target = scope:mnt_stock_ai_actor }
+													}
+												}
+												OR = {
+													NOT = { has_variable_map = mnt_stock_burgher_shares_map }
+													NOT = { is_key_in_variable_map = { name = mnt_stock_burgher_shares_map target = scope:mnt_stock_ai_actor } }
+													"variable_map(mnt_stock_burgher_shares_map|scope:mnt_stock_ai_actor)" < {
+														value = var:mnt_stock_total_shares
+														multiply = 0.25
+													}
+												}
+												mnt_stock_is_embargoed_pair_fast = no
+											}
+											weight = {
+												base = 10
+												modifier = {
+													add = 28
+													local_var:mnt_sw_has_actor_mkt = 1
+													exists = capital.market
+													capital.market = scope:mnt_stock_ai_actor_market
+												}
+												modifier = { add = var:mnt_sw_b_wbase }
+												modifier = { factor = var:mnt_sw_b_wfac }
+											}
+											save_temporary_scope_as = mnt_ai_picked_co
+											set_local_variable = { name = mnt_rej_picked value = 1 }
+										}
+									}
+									if = { limit = { local_var:mnt_rej_has_seen = 1 } clear_local_variable_map = mnt_rej_seen }
+									clear_local_variable_list = mnt_ai_buy_cands
+								}
+								else_if = {
+									limit = {
+										local_var:mnt_cands_any_inrange = 0
+										NOT = {
+											any_in_global_list = {
+												variable = mnt_stock_listed_companies
+												country_exists = this
+												NOT = { this = scope:mnt_stock_ai_actor }
+												trigger_if = {
+													limit = {
+														local_var:mnt_ai_dr_cache_dirty = 1
+														trigger_if = {
+															limit = { local_var:mnt_ai_dr_cache_dirty = 1 }
+															is_key_in_local_variable_map = { name = mnt_ai_dr_cache target = this }
+														}
+													}
+													"local_variable_map(mnt_ai_dr_cache|this)" = 1
+												}
+												trigger_else = {
+													scope:mnt_stock_ai_actor = { within_diplomatic_range = prev }
+												}
+											}
+										}
+									}
+									scope:mnt_stock_ai_actor = { set_variable = { name = mnt_stock_no_inrange_co_cd value = 1 months = 6 } }
+								}
+								if = {
+									limit = { local_var:mnt_rej_picked = 1 }
+									scope:mnt_ai_picked_co = {
+											scope:mnt_stock_ai_actor = { save_temporary_scope_as = mnt_stock_order_actor }
+											# Dynamic coffer-scaled order sizing: scales smoothly with Burgher surplus budget
+											# (up to 15% of total shares per order, strictly bounded by affordability and 25% holding cap).
+											set_local_variable = {
+												name = mnt_sw_afford_qty
+												value = {
+													value = local_var:mnt_sw_stock_budget
+													divide = { value = var:mnt_stock_share_price multiply = 1.12 min = 0.5 }
+													floor = yes
+													min = 1
+												}
+											}
+											set_local_variable = { name = mnt_sw_cur_bshares value = 0 }
+											if = {
+												limit = {
+													has_variable_map = mnt_stock_burgher_shares_map
+													is_key_in_variable_map = { name = mnt_stock_burgher_shares_map target = scope:mnt_stock_ai_actor }
+												}
+												set_local_variable = { name = mnt_sw_cur_bshares value = "variable_map(mnt_stock_burgher_shares_map|scope:mnt_stock_ai_actor)" }
+											}
+											set_local_variable = {
+												name = mnt_sw_cap_room
+												value = {
+													value = var:mnt_stock_total_shares
+													multiply = 0.25
+													subtract = local_var:mnt_sw_cur_bshares
+													floor = yes
+													min = 1
+												}
+											}
+											set_local_variable = {
+												name = mnt_sw_order_cap
+												value = {
+													value = var:mnt_stock_total_shares
+													multiply = 0.15
+													floor = yes
+													min = 5
+												}
+											}
+											set_local_variable = {
+												name = mnt_sw_max_qty
+												value = {
+													value = local_var:mnt_sw_afford_qty
+													max = local_var:mnt_sw_cap_room
+													min = 1
+												}
+											}
+											if = {
+												limit = { local_var:mnt_sw_max_qty > local_var:mnt_sw_order_cap }
+												set_local_variable = { name = mnt_sw_max_qty value = local_var:mnt_sw_order_cap }
+											}
+											random_list = {
+												20 = { set_local_variable = { name = mnt_sw_qty_frac value = 0.40 } }
+												30 = { set_local_variable = { name = mnt_sw_qty_frac value = 0.55 } }
+												30 = { set_local_variable = { name = mnt_sw_qty_frac value = 0.75 } }
+												20 = { set_local_variable = { name = mnt_sw_qty_frac value = 0.90 } }
+											}
+											set_local_variable = {
+												name = mnt_stock_order_qty
+												value = {
+													value = local_var:mnt_sw_max_qty
+													multiply = local_var:mnt_sw_qty_frac
+													round = yes
+													min = 1
+													max = local_var:mnt_sw_max_qty
+												}
+											}
+											# Value-aware bidding mode: bid aggressively on undervalued bargains or high-yield stocks;
+											# bid patiently below market when already trading above Fair Value.
+											if = {
+												limit = {
+													OR = {
+														AND = {
+															has_variable = mnt_stock_fair_price
+															var:mnt_stock_fair_price > 0
+															var:mnt_stock_share_price < { value = var:mnt_stock_fair_price multiply = 0.92 }
+														}
+														AND = {
+															has_variable = mnt_stock_dividend_yield
+															var:mnt_stock_dividend_yield >= 2.5
+															has_variable = mnt_stock_public_float
+															var:mnt_stock_public_float < 10
+														}
+													}
+												}
+												random_list = {
+													60 = { set_local_variable = { name = mnt_stock_order_mode value = 1 } }
+													25 = { set_local_variable = { name = mnt_stock_order_mode value = 2 } }
+													15 = { set_local_variable = { name = mnt_stock_order_mode value = 3 } }
+												}
+											}
+											else_if = {
+												limit = {
+													has_variable = mnt_stock_fair_price
+													var:mnt_stock_fair_price > 0
+													var:mnt_stock_share_price > { value = var:mnt_stock_fair_price multiply = 1.08 }
+												}
+												random_list = {
+													10 = { set_local_variable = { name = mnt_stock_order_mode value = 1 } }
+													25 = { set_local_variable = { name = mnt_stock_order_mode value = 2 } }
+													65 = { set_local_variable = { name = mnt_stock_order_mode value = 3 } }
+												}
+											}
+											else = {
+												random_list = {
+													25 = { set_local_variable = { name = mnt_stock_order_mode value = 1 } }
+													50 = { set_local_variable = { name = mnt_stock_order_mode value = 2 } }
+													25 = { set_local_variable = { name = mnt_stock_order_mode value = 3 } }
+												}
+											}
+											mnt_stock_compute_personal_bid_price = yes
+											set_local_variable = { name = mnt_sw_log_qty value = local_var:mnt_stock_order_qty }
+											set_local_variable = { name = mnt_sw_log_price value = local_var:mnt_stock_order_price }
+											mnt_stock_place_burgher_bid_and_match = yes
+											change_local_variable = { name = mnt_sw_hb_bids_placed add = 1 }
+											if = {
+												limit = { mnt_stock_market_debug_logging = yes }
+												scope:mnt_stock_ai_actor = {
+													debug_log = "MNT-StockWealth [GetCurrentYear] LIQ-BUY-BUDGET country=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_sw_log_qty').GetValue|0] bid=[SCOPE.GetLocalVariable('mnt_sw_log_price').GetValue|2] bgold=[SCOPE.GetLocalVariable('mnt_sw_bgold').GetValue|1] goal=[SCOPE.GetLocalVariable('mnt_sw_savings_goal').GetValue|1] ceil=[SCOPE.GetLocalVariable('mnt_sw_savings_ceiling').GetValue|1] surplus=[SCOPE.GetLocalVariable('mnt_sw_surplus').GetValue|1] budget=[SCOPE.GetLocalVariable('mnt_sw_stock_budget').GetValue|1]"
+												}
+											}
+										}
+									}
+							}
+							25 = { }
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+# Company scope, with scope:actor as an AI investor. The action mnt_stock_ai_review_market chose this company
+# as one of up to 8 for the investor's watchlist.
+mnt_stock_ai_add_to_watchlist = {
+	save_temporary_scope_as = mnt_stock_watch_co
+	scope:actor = {
+		# The first company of a review replaces the old watchlist and restarts both timers.
+		if = {
+			limit = { NOT = { has_variable = mnt_stock_watchlist_review_day } }
+			set_variable = { name = mnt_stock_watchlist_review_day value = 1 days = 1 }
+			if = { limit = { has_variable_list = mnt_stock_watchlist } clear_variable_list = mnt_stock_watchlist }
+			if = { limit = { has_variable_map = mnt_stock_watch_interest } clear_variable_map = mnt_stock_watch_interest }
+			set_variable = { name = mnt_stock_watchlist_fresh value = 1 days = 360 }
+			set_variable = { name = mnt_stock_watchlist_active value = 1 days = 90 }
+		}
+		save_temporary_scope_as = mnt_stock_check_buyer
+	}
+	# An embargoed company never joins the watchlist. Each company gets its own interest, so two investors
+	# with the same affinity still rank it differently.
+	if = {
+		limit = { mnt_stock_is_embargoed_pair_fast = no }
+		random_list = {
+			20 = { set_local_variable = { name = mnt_stock_watch_roll value = 0.5 } }
+			20 = { set_local_variable = { name = mnt_stock_watch_roll value = 0.75 } }
+			20 = { set_local_variable = { name = mnt_stock_watch_roll value = 1 } }
+			20 = { set_local_variable = { name = mnt_stock_watch_roll value = 1.25 } }
+			20 = { set_local_variable = { name = mnt_stock_watch_roll value = 1.5 } }
+		}
+		scope:actor = {
+			add_to_variable_list = { name = mnt_stock_watchlist target = scope:mnt_stock_watch_co }
+			add_to_variable_map = { name = mnt_stock_watch_interest key = scope:mnt_stock_watch_co value = local_var:mnt_stock_watch_roll }
+		}
+	}
+}
+
+# Company scope, with scope:actor as an AI investor. Runs after an AI buy action placed its bid.
+# A bid placed renews the watchlist for 90 days. A bid refused for an embargo drops the company from
+# the watchlist, so the investor does not choose it again every month.
+mnt_stock_ai_after_buy_order = {
+	if = {
+		limit = {
+			has_local_variable = mnt_stock_bid_embargoed
+			local_var:mnt_stock_bid_embargoed = 1
+		}
+		save_temporary_scope_as = mnt_stock_watch_co
+		scope:actor = {
+			if = {
+				limit = { has_variable_list = mnt_stock_watchlist }
+				remove_list_variable = { name = mnt_stock_watchlist target = scope:mnt_stock_watch_co }
+			}
+			if = {
+				limit = {
+					has_variable_map = mnt_stock_watch_interest
+					is_key_in_variable_map = { name = mnt_stock_watch_interest target = scope:mnt_stock_watch_co }
+				}
+				remove_from_variable_map = { name = mnt_stock_watch_interest key = scope:mnt_stock_watch_co }
+			}
+		}
+	}
+	else = {
+		scope:actor = { set_variable = { name = mnt_stock_watchlist_active value = 1 days = 90 } }
+	}
+}
+
+# Company scope, with scope:actor as an AI bank or company. The action mnt_stock_ai_bbc_buy_shares chose this company.
+# Sizes the order the same way the old monthly pick did, then leaves the bid on the book for the monthly match.
+mnt_stock_ai_bbc_place_buy_order = {
+	scope:actor = {
+		save_temporary_scope_as = mnt_stock_order_actor
+		save_temporary_scope_as = mnt_stock_ai_actor
+	}
+	set_local_variable = { name = mnt_stock_defer_order_match value = 1 }
+	set_local_variable = { name = mnt_bbc_res_hi value = 250 }
+	set_local_variable = { name = mnt_bbc_res_mid value = 200 }
+	set_local_variable = { name = mnt_bbc_res_agg value = 300 }
+	if = {
+		limit = { scope:actor = { has_reform = government_reform:banking_country } }
+		set_local_variable = { name = mnt_bbc_res_hi value = 1050 }
+		set_local_variable = { name = mnt_bbc_res_mid value = 1000 }
+		set_local_variable = { name = mnt_bbc_res_agg value = 1100 }
+	}
+	if = {
+		limit = { scope:actor = { gold >= { value = prev.var:mnt_stock_share_price multiply = 5.5 add = local_var:mnt_bbc_res_hi } } }
+		random_list = {
+			20 = { set_local_variable = { name = mnt_stock_order_qty value = 2 } }
+			30 = { set_local_variable = { name = mnt_stock_order_qty value = 3 } }
+			30 = { set_local_variable = { name = mnt_stock_order_qty value = 4 } }
+			20 = { set_local_variable = { name = mnt_stock_order_qty value = 6 } }
+		}
+	}
+	else_if = {
+		limit = { scope:actor = { gold >= { value = prev.var:mnt_stock_share_price multiply = 2.5 add = local_var:mnt_bbc_res_mid } } }
+		random_list = {
+			45 = { set_local_variable = { name = mnt_stock_order_qty value = 1 } }
+			40 = { set_local_variable = { name = mnt_stock_order_qty value = 2 } }
+			15 = { set_local_variable = { name = mnt_stock_order_qty value = 3 } }
+		}
+	}
+	else = {
+		set_local_variable = { name = mnt_stock_order_qty value = 1 }
+	}
+	# Aggressive and expansionist investors buy more when flush; cautious ones buy less.
+	if = {
+		limit = {
+			scope:actor = {
+				OR = {
+					mnt_pers_is_predator = yes
+					mnt_pers_is_syndicate = yes
+				}
+				gold >= { value = prev.var:mnt_stock_share_price multiply = 7 add = local_var:mnt_bbc_res_agg }
+			}
+		}
+		change_local_variable = { name = mnt_stock_order_qty add = 1 }
+	}
+	else_if = {
+		limit = {
+			local_var:mnt_stock_order_qty > 1
+			scope:actor = {
+				mnt_pers_is_risk_averse = yes
+			}
+		}
+		change_local_variable = { name = mnt_stock_order_qty subtract = 1 }
+	}
+	# An aggressive, expansionist or opportunistic investor with no takeover target locks onto this company
+	# when it already holds 3% and the company is a reachable peer of the same class.
+	if = {
+		limit = {
+			scope:actor = {
+				mnt_stock_can_hostile_takeover = yes
+				mnt_pers_is_risk_seeking = yes
+				NOT = { has_variable = mnt_ai_takeover_target }
+			}
+			is_subject = no
+			NOT = {
+				AND = {
+					has_variable = mnt_bank_parent_company
+					var:mnt_bank_parent_company ?= scope:actor
+				}
+			}
+			NOT = {
+				scope:actor = {
+					has_variable = mnt_bank_parent_company
+					var:mnt_bank_parent_company ?= prev
+				}
+			}
+			NOT = {
+				AND = {
+					has_variable = mnt_bank_parent_company
+					scope:actor = {
+						has_variable = mnt_bank_parent_company
+						var:mnt_bank_parent_company ?= prev.var:mnt_bank_parent_company
+					}
+				}
+			}
+			mnt_company_is_takeover_reachable = yes
+			OR = {
+				AND = {
+					mnt_stock_market_is_bank_company = yes
+					scope:actor = { mnt_stock_market_is_bank_company = yes }
+				}
+				AND = {
+					mnt_company_is_mergeable_company = yes
+					scope:actor = { mnt_company_is_mergeable_company = yes }
+				}
+			}
+			has_variable = mnt_stock_total_shares
+			has_variable_map = mnt_stock_shares_map
+			is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:actor }
+			"variable_map(mnt_stock_shares_map|scope:actor)" >= {
+				value = var:mnt_stock_total_shares
+				multiply = 0.03
+			}
+			# Only lock onto realistically swallowable peers (target mcap <= 1.5x acquirer mcap).
+			has_variable = mnt_stock_market_cap
+			scope:actor = {
+				has_variable = mnt_stock_market_cap
+				var:mnt_stock_market_cap > 0
+			}
+			var:mnt_stock_market_cap <= {
+				value = scope:actor.var:mnt_stock_market_cap
+				multiply = 1.5
+			}
+			NOT = { mnt_company_has_takeover_stake_ai = yes }
+		}
+		save_temporary_scope_as = mnt_tk_cand
+		scope:actor = {
+			set_variable = { name = mnt_ai_takeover_target value = scope:mnt_tk_cand days = 3650 }
+		}
+	}
+	set_local_variable = { name = mnt_bbc_is_takeover value = 0 }
+	if = {
+		limit = {
+			scope:actor = {
+				mnt_stock_can_hostile_takeover = yes
+				has_variable = mnt_ai_takeover_target
+				var:mnt_ai_takeover_target ?= prev
+			}
+		}
+		set_local_variable = { name = mnt_bbc_is_takeover value = 1 }
+	}
+	if = {
+		limit = {
+			local_var:mnt_bbc_is_takeover = 1
+			scope:actor = { gold >= { value = prev.var:mnt_stock_share_price multiply = 5 add = 250 } }
+		}
+		change_local_variable = { name = mnt_stock_order_qty add = 2 }
+	}
+	if = {
+		limit = { local_var:mnt_bbc_is_takeover = 1 }
+		set_local_variable = { name = mnt_stock_order_mode value = 1 }
+	}
+	else_if = {
+		limit = {
+			has_variable = mnt_stock_dividend_yield
+			var:mnt_stock_dividend_yield >= 0.8
+			has_variable = mnt_stock_public_float
+			var:mnt_stock_public_float < 8
+		}
+		set_local_variable = { name = mnt_stock_order_mode value = 1 }
+	}
+	else_if = {
+		limit = {
+			has_variable = mnt_stock_public_float
+			var:mnt_stock_public_float >= 8
+		}
+		set_local_variable = { name = mnt_stock_order_mode value = 2 }
+	}
+	else = {
+		set_local_variable = { name = mnt_stock_order_mode value = 3 }
+	}
+	mnt_stock_compute_personal_bid_price = yes
+	if = {
+		limit = { local_var:mnt_bbc_is_takeover = 1 }
+		set_local_variable = { name = mnt_bbc_tk_cur value = mnt_stock_current_share_price }
+		set_local_variable = { name = mnt_bbc_tk_val_cap value = { value = local_var:mnt_bbc_tk_cur multiply = 1.25 min = 0.5 } }
+		if = {
+			limit = { has_variable = mnt_stock_fair_price var:mnt_stock_fair_price > 0 }
+			set_local_variable = { name = mnt_bbc_tk_val_cap value = { value = var:mnt_stock_fair_price multiply = 1.25 min = 0.5 } }
+		}
+		if = {
+			limit = { local_var:mnt_bbc_tk_val_cap > scope:actor.mnt_stock_ai_bbc_max_price }
+			set_local_variable = { name = mnt_bbc_tk_val_cap value = { value = scope:actor.mnt_stock_ai_bbc_max_price min = 0.5 } }
+		}
+		if = {
+			limit = { local_var:mnt_stock_order_price > local_var:mnt_bbc_tk_val_cap }
+			set_local_variable = { name = mnt_stock_order_price value = local_var:mnt_bbc_tk_val_cap }
+		}
+		set_local_variable = {
+			name = mnt_bbc_tk_floor
+			value = { value = local_var:mnt_bbc_tk_cur multiply = 1.055 max = local_var:mnt_bbc_tk_val_cap min = 0.5 }
+		}
+		if = {
+			limit = { local_var:mnt_stock_order_price < local_var:mnt_bbc_tk_floor }
+			set_local_variable = { name = mnt_stock_order_price value = local_var:mnt_bbc_tk_floor }
+		}
+		if = {
+			limit = {
+				has_variable = mnt_stock_best_bid
+				var:mnt_stock_best_bid >= local_var:mnt_stock_order_price
+				var:mnt_stock_best_bid < local_var:mnt_bbc_tk_val_cap
+			}
+			set_local_variable = {
+				name = mnt_stock_order_price
+				value = {
+					value = var:mnt_stock_best_bid
+					multiply = 1.015
+					max = local_var:mnt_bbc_tk_val_cap
+					min = 0.5
+				}
+			}
+		}
+	}
+	mnt_stock_place_bid_and_match = yes
+	mnt_stock_ai_after_buy_order = yes
+}
+
+# Company scope, with scope:actor as an AI country. The action mnt_stock_ai_burgher_buy_shares chose this company.
+# The burghers spend their monthly buy budget once, with the same order sizing as the human path.
+mnt_stock_ai_burgher_place_buy_order = {
+	scope:actor = {
+		save_temporary_scope_as = mnt_stock_order_actor
+		save_temporary_scope_as = mnt_stock_ai_actor
+		save_temporary_scope_as = mnt_stock_check_buyer
+	}
+	set_local_variable = { name = mnt_stock_defer_order_match value = 1 }
+	set_local_variable = { name = mnt_sw_stock_budget value = scope:actor.var:mnt_stock_burgher_buy_budget }
+	scope:actor = { remove_variable = mnt_stock_burgher_buy_budget }
+	set_local_variable = {
+		name = mnt_sw_afford_qty
+		value = {
+			value = local_var:mnt_sw_stock_budget
+			divide = { value = var:mnt_stock_share_price multiply = 1.12 min = 0.5 }
+			floor = yes
+			min = 1
+		}
+	}
+	set_local_variable = { name = mnt_sw_cur_bshares value = 0 }
+	if = {
+		limit = {
+			has_variable_map = mnt_stock_burgher_shares_map
+			is_key_in_variable_map = { name = mnt_stock_burgher_shares_map target = scope:actor }
+		}
+		set_local_variable = { name = mnt_sw_cur_bshares value = "variable_map(mnt_stock_burgher_shares_map|scope:actor)" }
+	}
+	set_local_variable = {
+		name = mnt_sw_cap_room
+		value = {
+			value = var:mnt_stock_total_shares
+			multiply = 0.25
+			subtract = local_var:mnt_sw_cur_bshares
+			floor = yes
+			min = 1
+		}
+	}
+	set_local_variable = {
+		name = mnt_sw_order_cap
+		value = {
+			value = var:mnt_stock_total_shares
+			multiply = 0.15
+			floor = yes
+			min = 5
+		}
+	}
+	set_local_variable = {
+		name = mnt_sw_max_qty
+		value = {
+			value = local_var:mnt_sw_afford_qty
+			max = local_var:mnt_sw_cap_room
+			min = 1
+		}
+	}
+	if = {
+		limit = { local_var:mnt_sw_max_qty > local_var:mnt_sw_order_cap }
+		set_local_variable = { name = mnt_sw_max_qty value = local_var:mnt_sw_order_cap }
+	}
+	random_list = {
+		20 = { set_local_variable = { name = mnt_sw_qty_frac value = 0.40 } }
+		30 = { set_local_variable = { name = mnt_sw_qty_frac value = 0.55 } }
+		30 = { set_local_variable = { name = mnt_sw_qty_frac value = 0.75 } }
+		20 = { set_local_variable = { name = mnt_sw_qty_frac value = 0.90 } }
+	}
+	set_local_variable = {
+		name = mnt_stock_order_qty
+		value = {
+			value = local_var:mnt_sw_max_qty
+			multiply = local_var:mnt_sw_qty_frac
+			round = yes
+			min = 1
+			max = local_var:mnt_sw_max_qty
+		}
+	}
+	# Burghers bid hard on bargains and high yields, and bid low on a company that trades above its fair value.
+	if = {
+		limit = {
+			OR = {
+				AND = {
+					has_variable = mnt_stock_fair_price
+					var:mnt_stock_fair_price > 0
+					var:mnt_stock_share_price < { value = var:mnt_stock_fair_price multiply = 0.92 }
+				}
+				AND = {
+					has_variable = mnt_stock_dividend_yield
+					var:mnt_stock_dividend_yield >= 2.5
+					has_variable = mnt_stock_public_float
+					var:mnt_stock_public_float < 10
+				}
+			}
+		}
+		random_list = {
+			60 = { set_local_variable = { name = mnt_stock_order_mode value = 1 } }
+			25 = { set_local_variable = { name = mnt_stock_order_mode value = 2 } }
+			15 = { set_local_variable = { name = mnt_stock_order_mode value = 3 } }
+		}
+	}
+	else_if = {
+		limit = {
+			has_variable = mnt_stock_fair_price
+			var:mnt_stock_fair_price > 0
+			var:mnt_stock_share_price > { value = var:mnt_stock_fair_price multiply = 1.08 }
+		}
+		random_list = {
+			10 = { set_local_variable = { name = mnt_stock_order_mode value = 1 } }
+			25 = { set_local_variable = { name = mnt_stock_order_mode value = 2 } }
+			65 = { set_local_variable = { name = mnt_stock_order_mode value = 3 } }
+		}
+	}
+	else = {
+		random_list = {
+			25 = { set_local_variable = { name = mnt_stock_order_mode value = 1 } }
+			50 = { set_local_variable = { name = mnt_stock_order_mode value = 2 } }
+			25 = { set_local_variable = { name = mnt_stock_order_mode value = 3 } }
+		}
+	}
+	mnt_stock_compute_personal_bid_price = yes
+	mnt_stock_place_burgher_bid_and_match = yes
+	mnt_stock_ai_after_buy_order = yes
+}
+
+# Company scope, with scope:actor as a country whose burghers have a sell mode this month.
+# The action mnt_stock_ai_burgher_sell_shares chose this company, or mnt_stock_sell_by_script did for a human country.
+# The burghers place one ask with the lot size and order mode of their sell mode.
+mnt_stock_burgher_place_sell_order = {
+	scope:actor = {
+		save_temporary_scope_as = mnt_stock_order_actor
+		save_temporary_scope_as = mnt_stock_ai_actor
+	}
+	set_local_variable = { name = mnt_stock_defer_order_match value = 1 }
+	set_local_variable = { name = mnt_stock_sell_mode value = scope:actor.var:mnt_stock_burgher_sell_mode }
+	# A severe forced sale hits the bids with up to 6 shares.
+	if = {
+		limit = { local_var:mnt_stock_sell_mode = 1 }
+		random_list = {
+			20 = { set_local_variable = { name = mnt_stock_order_qty value = 1 } }
+			30 = { set_local_variable = { name = mnt_stock_order_qty value = 2 } }
+			28 = { set_local_variable = { name = mnt_stock_order_qty value = 4 } }
+			22 = { set_local_variable = { name = mnt_stock_order_qty value = 6 } }
+		}
+		set_local_variable = { name = mnt_stock_order_mode value = 1 }
+	}
+	# A mild forced sale rests an ask of 1 or 2 shares.
+	else_if = {
+		limit = { local_var:mnt_stock_sell_mode = 2 }
+		random_list = {
+			55 = { set_local_variable = { name = mnt_stock_order_qty value = 1 } }
+			45 = { set_local_variable = { name = mnt_stock_order_qty value = 2 } }
+		}
+		set_local_variable = { name = mnt_stock_order_mode value = 2 }
+	}
+	# A rebalance sells 16-28% of the stake, at most 6% of the company's shares and at most 20.
+	else = {
+		set_local_variable = { name = mnt_stock_ask_held_sz value = "variable_map(mnt_stock_burgher_shares_map|scope:actor)" }
+		set_local_variable = { name = mnt_stock_ask_co_cap value = 20 }
+		if = {
+			limit = { has_variable = mnt_stock_total_shares var:mnt_stock_total_shares > 0 }
+			set_local_variable = {
+				name = mnt_stock_ask_co_cap
+				value = { value = var:mnt_stock_total_shares multiply = 0.06 floor = yes min = 2 max = 20 }
+			}
+		}
+		random_list = {
+			35 = { set_local_variable = { name = mnt_stock_ask_frac value = 0.16 } }
+			40 = { set_local_variable = { name = mnt_stock_ask_frac value = 0.22 } }
+			25 = { set_local_variable = { name = mnt_stock_ask_frac value = 0.28 } }
+		}
+		set_local_variable = {
+			name = mnt_stock_order_qty
+			value = {
+				value = local_var:mnt_stock_ask_held_sz
+				multiply = local_var:mnt_stock_ask_frac
+				floor = yes
+				min = 1
+				max = local_var:mnt_stock_ask_co_cap
+				max = local_var:mnt_stock_ask_held_sz
+			}
+		}
+		# An enemy company, or a weak company in bad sentiment, is sold into the bids.
+		# A bid wall is harvested 70% of the time; otherwise the ask rests.
+		if = {
+			limit = {
+				OR = {
+					AND = {
+						scope:actor = { at_war = yes }
+						mnt_stock_company_is_at_war_with_actor = yes
+					}
+					AND = {
+						has_variable = mnt_stock_fund_weak
+						has_variable = mnt_stock_sentiment
+						var:mnt_stock_sentiment < 0.95
+					}
+				}
+			}
+			set_local_variable = { name = mnt_stock_order_mode value = 1 }
+		}
+		else_if = {
+			limit = {
+				has_variable = mnt_stock_bid_overpay
+				has_variable = mnt_stock_best_bid
+				has_variable = mnt_stock_fair_price
+				var:mnt_stock_fair_price > 0
+				var:mnt_stock_best_bid > { value = var:mnt_stock_fair_price multiply = 1.04 }
+				var:mnt_stock_best_bid >= mnt_stock_current_share_price
+			}
+			random_list = {
+				70 = { set_local_variable = { name = mnt_stock_order_mode value = 3 } }
+				30 = { set_local_variable = { name = mnt_stock_order_mode value = 2 } }
+			}
+		}
+		else = {
+			set_local_variable = { name = mnt_stock_order_mode value = 2 }
+		}
+	}
+	mnt_stock_compute_personal_ask_price = yes
+	mnt_stock_place_burgher_ask_and_match = yes
+	if = {
+		limit = { mnt_stock_market_debug_logging = yes }
+		set_local_variable = { name = mnt_stock_sell_reason value = 0 }
+		if = {
+			limit = {
+				local_var:mnt_stock_sell_mode <= 2
+				scope:actor = { has_variable = mnt_stock_burgher_sell_reason }
+			}
+			set_local_variable = { name = mnt_stock_sell_reason value = scope:actor.var:mnt_stock_burgher_sell_reason }
+		}
+		scope:actor = {
+			debug_log = "MNT-Stock [GetCurrentYear] SELL-ORDER kind=burgher mode=[SCOPE.GetLocalVariable('mnt_stock_sell_mode').GetValue|0] reason=[SCOPE.GetLocalVariable('mnt_stock_sell_reason').GetValue|0] country=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_order_qty').GetValue|0] ask=[SCOPE.GetLocalVariable('mnt_stock_order_price').GetValue|2]"
+		}
+	}
+	# The human script path reads the sale from these locals; the buy action reads it from the variable.
+	set_local_variable = { name = mnt_sw_sold_flag value = 1 }
+	save_temporary_scope_as = mnt_sw_sold_co
+	scope:actor = {
+		set_variable = { name = mnt_stock_burgher_sold_co value = scope:mnt_sw_sold_co days = 30 }
+		remove_variable = mnt_stock_burgher_sell_mode
+	}
+}
+
+# Country scope, for a human country whose KIND investor (burgher, noble or commoner) has a sell mode.
+# AI countries sell through their sell actions. A human country's estates sell here, with the same choice and order.
+mnt_stock_sell_by_script = {
+	save_temporary_scope_as = actor
+	ordered_in_list = {
+		variable = mnt_stock_$KIND$_portfolio
+		limit = { mnt_stock_$KIND$_sell_candidate = yes }
+		order_by = { value = mnt_stock_$KIND$_sell_rank }
+		max = 1
+		check_range_bounds = no
+		mnt_stock_$KIND$_place_sell_order = yes
+	}
+	# No company may qualify, so the sell mode goes here as well.
+	if = { limit = { has_variable = mnt_stock_$KIND$_sell_mode } remove_variable = mnt_stock_$KIND$_sell_mode }
+}
+
+# Company scope, with scope:actor as a bank or company with a sell mode this month. The action mnt_stock_ai_bbc_sell_shares chose this company.
+mnt_stock_ai_bbc_place_sell_order = {
+	scope:actor = { save_temporary_scope_as = mnt_stock_order_actor }
+	set_local_variable = { name = mnt_stock_defer_order_match value = 1 }
+	set_local_variable = { name = mnt_stock_sell_mode value = scope:actor.var:mnt_stock_bbc_sell_mode }
+	# A war or debt liquidation hits the bids with 2 to 7 shares.
+	if = {
+		limit = { local_var:mnt_stock_sell_mode = 1 }
+		random_list = {
+			25 = { set_local_variable = { name = mnt_stock_order_qty value = 2 } }
+			35 = { set_local_variable = { name = mnt_stock_order_qty value = 4 } }
+			25 = { set_local_variable = { name = mnt_stock_order_qty value = 5 } }
+			15 = { set_local_variable = { name = mnt_stock_order_qty value = 7 } }
+		}
+		set_local_variable = { name = mnt_stock_order_mode value = 1 }
+	}
+	# A bank trading sale dumps into the bids in a bubble or a credit squeeze; otherwise it rests above the market.
+	else = {
+		random_list = {
+			25 = { set_local_variable = { name = mnt_stock_order_qty value = 2 } }
+			35 = { set_local_variable = { name = mnt_stock_order_qty value = 3 } }
+			25 = { set_local_variable = { name = mnt_stock_order_qty value = 5 } }
+			15 = { set_local_variable = { name = mnt_stock_order_qty value = 6 } }
+		}
+		if = {
+			limit = {
+				OR = {
+					AND = { has_variable = mnt_stock_sentiment var:mnt_stock_sentiment >= 1.50 }
+					AND = {
+						has_variable = mnt_stock_credit_price_cached
+						has_variable = mnt_stock_credit_price_ema
+						var:mnt_stock_credit_price_cached > { value = var:mnt_stock_credit_price_ema multiply = 1.08 }
+					}
+				}
+			}
+			set_local_variable = { name = mnt_stock_order_mode value = 1 }
+		}
+		else = {
+			set_local_variable = { name = mnt_stock_order_mode value = 2 }
+		}
+	}
+	mnt_stock_compute_personal_ask_price = yes
+	mnt_stock_place_ask_and_match = yes
+	if = {
+		limit = { mnt_stock_market_debug_logging = yes }
+		scope:actor = {
+			debug_log = "MNT-Stock [GetCurrentYear] SELL-ORDER kind=bbc mode=[SCOPE.GetLocalVariable('mnt_stock_sell_mode').GetValue|0] reason=0 country=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_order_qty').GetValue|0] ask=[SCOPE.GetLocalVariable('mnt_stock_order_price').GetValue|2]"
+		}
+	}
+	# The buy action reads the sale from this variable, so the company is not bought back this month.
+	save_temporary_scope_as = mnt_ai_sold_this_tick_co
+	scope:actor = {
+		set_variable = { name = mnt_stock_bbc_sold_co value = scope:mnt_ai_sold_this_tick_co days = 30 }
+		remove_variable = mnt_stock_bbc_sell_mode
+	}
+}
