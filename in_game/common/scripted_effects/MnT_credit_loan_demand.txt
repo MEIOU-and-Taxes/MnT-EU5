@@ -55,13 +55,22 @@ mnt_credit_subtract_previous_market_demand = {
 }
 
 # Scope: any
+# In/Out: $OUT$ -> reads global_var:mnt_credit_cur_month (or live campaign month fallback) into local_var:$OUT$
+mnt_credit_read_cur_month = {
+	if = {
+		limit = { has_global_variable = mnt_credit_cur_month }
+		set_local_variable = { name = $OUT$ value = global_var:mnt_credit_cur_month }
+	}
+	else = { set_local_variable = { name = $OUT$ value = mnt_wealth_months_since_campaign_start } }
+}
+
+# Scope: any
 # In/Out: $SUP$, $DEM$ -> evaluates unified base Credit interest curve into local_var:mnt_cr_c_{q,depth,surplus,base_adj}
 mnt_credit_eval_base_rate_curve = {
 	set_local_variable = {
 		name = mnt_cr_c_q
 		value = {
-			value = $DEM$
-			add = 0.1
+			value = $DEM$ add = 0.1
 			divide = { value = $SUP$ add = 0.1 }
 			min = 0.01
 		}
@@ -80,8 +89,7 @@ mnt_credit_eval_base_rate_curve = {
 		set_local_variable = {
 			name = mnt_cr_c_base_adj
 			value = {
-				value = local_var:mnt_cr_c_q
-				subtract = 1
+				value = local_var:mnt_cr_c_q subtract = 1
 				divide = { value = local_var:mnt_cr_c_q add = 14 }
 				multiply = 0.40
 			}
@@ -93,11 +101,8 @@ mnt_credit_eval_base_rate_curve = {
 		set_local_variable = {
 			name = mnt_cr_c_base_adj
 			value = {
-				value = local_var:mnt_cr_c_q
-				subtract = 1
-				multiply = 0.09
-				min = -0.05
-				multiply = local_var:mnt_cr_c_depth
+				value = local_var:mnt_cr_c_q subtract = 1 multiply = 0.09
+				min = -0.05 multiply = local_var:mnt_cr_c_depth
 			}
 		}
 	}
@@ -119,8 +124,7 @@ mnt_credit_apply_low_sat_discount = {
 			value = {
 				value = 1
 				subtract = { value = var:mnt_credit_loan_final_scale divide = local_var:mnt_cr_ls_den }
-				min = 0
-				max = 1
+				min = 0 max = 1
 			}
 		}
 	}
@@ -135,7 +139,7 @@ mnt_credit_apply_low_sat_discount = {
 }
 
 # Scope: location (market center)
-# In/Out: caches market-level credit supply, demand, depth, quantized (5 bps) base/low-sat rate adj & surplus flag
+# In/Out: caches market-level credit supply, demand, depth, quantized (5 bps) base/low-sat rate adj, surplus & cushion flags
 mnt_credit_refresh_market_rate_cache = {
 	if = {
 		limit = { exists = market }
@@ -143,9 +147,7 @@ mnt_credit_refresh_market_rate_cache = {
 			limit = { has_variable = mnt_bank_stake_mkt_native_supply }
 			set_local_variable = { name = mnt_cr_c_sup value = var:mnt_bank_stake_mkt_native_supply }
 		}
-		else = {
-			set_local_variable = { name = mnt_cr_c_sup value = "market.goods_supply_in_market(goods:credit)" }
-		}
+		else = { set_local_variable = { name = mnt_cr_c_sup value = "market.goods_supply_in_market(goods:credit)" } }
 		if = {
 			limit = { has_variable = mnt_bank_stake_mkt_total_credit }
 			change_local_variable = { name = mnt_cr_c_sup add = var:mnt_bank_stake_mkt_total_credit }
@@ -163,11 +165,27 @@ mnt_credit_refresh_market_rate_cache = {
 		}
 		mnt_credit_eval_base_rate_curve = { SUP = local_var:mnt_cr_c_sup DEM = local_var:mnt_cr_c_dem }
 		set_local_variable = { name = mnt_cr_c_low_sat_adj value = local_var:mnt_cr_c_base_adj }
+		set_local_variable = { name = mnt_cr_c_has_ls value = 0 }
+		set_local_variable = { name = mnt_cr_c_cush_sens value = 0 }
 		if = {
 			limit = { local_var:mnt_cr_c_surplus = 1 local_var:mnt_cr_c_sup >= 0.25 }
+			set_local_variable = { name = mnt_cr_c_has_ls value = 1 }
 			mnt_credit_apply_low_sat_discount = {
 				SUP = local_var:mnt_cr_c_sup DEPTH = local_var:mnt_cr_c_depth
 				THRESH = 0.25 TARGET = mnt_cr_c_low_sat_adj
+			}
+			mnt_lvar_mul_clamp = {
+				OUT = mnt_cr_c_cush_cap A = local_var:mnt_cr_c_sup
+				B = 0.40 MIN = 0.0625 MAX = 1000000
+			}
+			if = {
+				limit = {
+					local_var:mnt_cr_c_low_sat_adj > -0.065
+					has_variable = mnt_credit_loan_final_scale
+					var:mnt_credit_loan_final_scale > 0
+					var:mnt_credit_loan_final_scale < local_var:mnt_cr_c_cush_cap
+				}
+				set_local_variable = { name = mnt_cr_c_cush_sens value = 1 }
 			}
 		}
 		mnt_credit_quantize_5bps = { LOCAL = mnt_cr_c_base_adj }
@@ -177,7 +195,8 @@ mnt_credit_refresh_market_rate_cache = {
 		set_variable = { name = mnt_credit_mkt_cache_depth value = local_var:mnt_cr_c_depth }
 		set_variable = { name = mnt_credit_mkt_cache_base_adj value = local_var:mnt_cr_c_base_adj }
 		set_variable = { name = mnt_credit_mkt_cache_low_sat_adj value = local_var:mnt_cr_c_low_sat_adj }
-		set_variable = { name = mnt_credit_mkt_cache_surplus value = local_var:mnt_cr_c_surplus }
+		set_variable = { name = mnt_credit_mkt_cache_surplus value = local_var:mnt_cr_c_has_ls }
+		set_variable = { name = mnt_credit_mkt_cache_cushion_sens value = local_var:mnt_cr_c_cush_sens }
 	}
 }
 
@@ -238,10 +257,7 @@ mnt_prepare_credit_quote_market_base = {
 		mnt_init_credit_loan_demand_market_values = yes
 		if = {
 			limit = {
-				NAND = {
-					has_variable = mnt_credit_quote_native_demand
-					var:mnt_credit_quote_native_demand = local_var:mnt_cr_q_nat
-				}
+				NAND = { has_variable = mnt_credit_quote_native_demand var:mnt_credit_quote_native_demand = local_var:mnt_cr_q_nat }
 			}
 			set_local_variable = { name = mnt_cr_q_need value = 1 }
 		}
@@ -263,10 +279,8 @@ mnt_prepare_credit_quote_market_base = {
 			}
 			if = {
 				limit = {
-					mnt_bank_ai_debug_enabled = yes
-					local_var:mnt_cr_q_has_neg = 1
-					has_variable = mnt_bank_stake_mkt_neg_dem
-					var:mnt_bank_stake_mkt_neg_dem >= 0.1
+					mnt_bank_ai_debug_enabled = yes local_var:mnt_cr_q_has_neg = 1
+					has_variable = mnt_bank_stake_mkt_neg_dem var:mnt_bank_stake_mkt_neg_dem >= 0.1
 				}
 				debug_log = "MNT-BankStake [GetCurrentYear] QUOTE-REBASE mkt=[THIS.GetLocation.GetNameWithNoTooltip] native_dem=[THIS.GetLocation.MakeScope.Var('mnt_credit_quote_native_demand').GetValue|3] recovered_neg=[THIS.GetLocation.MakeScope.Var('mnt_bank_stake_mkt_neg_dem').GetValue|3] other_dem=[THIS.GetLocation.MakeScope.Var('mnt_credit_quote_other_demand').GetValue|3]"
 			}
@@ -382,9 +396,7 @@ mnt_recompute_credit_loan_demand_world = {
 		}
 	}
 	every_country = {
-		limit = {
-			OR = { total_debt > 0 has_variable = mnt_credit_loan_previous_market }
-		}
+		limit = { OR = { total_debt > 0 has_variable = mnt_credit_loan_previous_market } }
 		mnt_clear_credit_loan_country_cache = yes
 		if = {
 			limit = { total_debt > 0 exists = capital.market }
@@ -410,10 +422,7 @@ mnt_credit_reset_market_work_if_new_month = {
 	mnt_init_credit_loan_demand_market_values = yes
 	if = {
 		limit = {
-			OR = {
-				NOT = { has_variable = mnt_credit_loan_month }
-				NOT = { var:mnt_credit_loan_month = local_var:mnt_credit_loan_month }
-			}
+			NAND = { has_variable = mnt_credit_loan_month var:mnt_credit_loan_month = local_var:mnt_credit_loan_month }
 		}
 		set_variable = { name = mnt_credit_loan_month value = local_var:mnt_credit_loan_month }
 		mnt_credit_reset_loc_loan_work = yes
@@ -428,8 +437,8 @@ mnt_credit_monthly_market_prep = {
 		limit = {
 			OR = {
 				NOT = { has_global_variable = mnt_credit_cur_cal_month }
-				NOT = { has_global_variable = mnt_credit_cur_month }
 				NOT = { global_var:mnt_credit_cur_cal_month = current_month }
+				NOT = { has_global_variable = mnt_credit_cur_month }
 			}
 		}
 		set_global_variable = { name = mnt_credit_prep_country value = this }
@@ -510,21 +519,12 @@ mnt_credit_monthly_country = {
 # Scope: market (balanced market pulse; immediately followed by mnt_bank_staking_market_step)
 # In/Out: commits monthly loan demand, burgher trade credit demand, and burgher trade capacity
 mnt_credit_monthly_market = {
-	if = {
-		limit = { has_global_variable = mnt_credit_cur_month }
-		set_local_variable = { name = mnt_credit_loan_month value = global_var:mnt_credit_cur_month }
-	}
-	else = {
-		set_local_variable = { name = mnt_credit_loan_month value = mnt_wealth_months_since_campaign_start }
-	}
+	mnt_credit_read_cur_month = { OUT = mnt_credit_loan_month }
 	location = {
 		if = {
 			limit = {
 				has_variable = mnt_credit_loan_work_debt
-				NAND = {
-					has_variable = mnt_credit_loan_month
-					var:mnt_credit_loan_month = local_var:mnt_credit_loan_month
-				}
+				NAND = { has_variable = mnt_credit_loan_month var:mnt_credit_loan_month = local_var:mnt_credit_loan_month }
 			}
 			mnt_credit_reset_loc_loan_work = yes
 		}
@@ -562,10 +562,7 @@ mnt_ai_settle_and_cancel_loan = {
 	set_local_variable = { name = mnt_ai_settle_is_bank value = 0 }
 	if = {
 		limit = {
-			$LOAN$ = {
-				exists = owner
-				owner = { country_exists = this }
-			}
+			$LOAN$ = { exists = owner owner = { country_exists = this } }
 		}
 		set_local_variable = { name = mnt_ai_settle_is_owned value = 1 }
 		$LOAN$.owner = {
@@ -610,10 +607,7 @@ mnt_ai_borrow_commit_refi_loan = {
 				OR = { num_loans > local_var:mnt_credit_ai_loans_before total_debt >= local_var:mnt_refi_debt_floor }
 			}
 			mnt_ai_settle_and_cancel_loan = { LOAN = scope:mnt_credit_ai_old_loan AMT = local_var:mnt_credit_ai_refinance_amount REP_BONUS = no }
-			if = {
-				limit = { mnt_bank_ai_debug_enabled = yes }
-				debug_log = "MNT-Credit [GetCurrentYear] AI-REFI country=[THIS.GetCountry.GetTag] old_rate=[SCOPE.GetLocalVariable('mnt_credit_ai_old_rate').GetValue|3] new_rate=[SCOPE.GetLocalVariable('mnt_credit_ai_rate').GetValue|3] amt=[SCOPE.GetLocalVariable('mnt_credit_ai_refinance_amount').GetValue|1] bank_owned=[SCOPE.GetLocalVariable('mnt_ai_settle_is_owned').GetValue|0]"
-			}
+			if = { limit = { mnt_bank_ai_debug_enabled = yes } debug_log = "MNT-Credit [GetCurrentYear] AI-REFI country=[THIS.GetCountry.GetTag] old_rate=[SCOPE.GetLocalVariable('mnt_credit_ai_old_rate').GetValue|3] new_rate=[SCOPE.GetLocalVariable('mnt_credit_ai_rate').GetValue|3] amt=[SCOPE.GetLocalVariable('mnt_credit_ai_refinance_amount').GetValue|1] bank_owned=[SCOPE.GetLocalVariable('mnt_ai_settle_is_owned').GetValue|0]" }
 		}
 		set_variable = { name = mnt_credit_ai_debt_cooldown value = 1 days = 180 }
 	}
@@ -626,14 +620,9 @@ mnt_ai_borrow_try_refinance = {
 		limit = { num_loans > 0 gold >= 0 }
 		ordered_loan = {
 			limit = {
-				mnt_ai_loan_is_refinanceable = {
-					BORROWER = scope:mnt_credit_ai_borrower
-					RATE = local_var:mnt_credit_ai_rate
-				}
+				mnt_ai_loan_is_refinanceable = { BORROWER = scope:mnt_credit_ai_borrower RATE = local_var:mnt_credit_ai_rate }
 			}
-			order_by = loan_interest
-			max = 1
-			check_range_bounds = no
+			order_by = loan_interest max = 1 check_range_bounds = no
 			mnt_ai_borrow_commit_refi_loan = yes
 		}
 	}
@@ -643,23 +632,15 @@ mnt_ai_borrow_try_refinance = {
 # In/Out: $CD$, $DIAG$, $IS_WAR$ -> issues bond/estate loan, sets cooldown & diag counter, logs debug
 mnt_ai_borrow_commit_loan_and_log = {
 	set_local_variable = { name = mnt_credit_ai_cheap_size value = country_estate_loan_size }
-	if = {
-		limit = { mnt_ai_prefers_bonds = yes }
-		sell_bonds = { }
-	}
+	if = { limit = { mnt_ai_prefers_bonds = yes } sell_bonds = { } }
 	else = { create_estate_loan = { } }
 	set_variable = { name = mnt_credit_ai_debt_cooldown value = 1 days = $CD$ }
 	change_global_variable = { name = $DIAG$ add = 1 }
 	if = {
 		limit = { mnt_bank_ai_debug_enabled = yes }
 		set_local_variable = { name = mnt_credit_ai_cheap_debt_aft value = total_debt }
-		if = {
-			limit = { always = $IS_WAR$ }
-			debug_log = "MNT-Credit [GetCurrentYear] AI-CHEAP-BORROW mode=war country=[THIS.GetCountry.GetTag] rate=[SCOPE.GetLocalVariable('mnt_credit_ai_rate').GetValue|3] size=[SCOPE.GetLocalVariable('mnt_credit_ai_cheap_size').GetValue|1] debt_after=[SCOPE.GetLocalVariable('mnt_credit_ai_cheap_debt_aft').GetValue|1]"
-		}
-		else = {
-			debug_log = "MNT-Credit [GetCurrentYear] AI-CHEAP-BORROW mode=peace country=[THIS.GetCountry.GetTag] rate=[SCOPE.GetLocalVariable('mnt_credit_ai_rate').GetValue|3] size=[SCOPE.GetLocalVariable('mnt_credit_ai_cheap_size').GetValue|1] debt_after=[SCOPE.GetLocalVariable('mnt_credit_ai_cheap_debt_aft').GetValue|1]"
-		}
+		if = { limit = { always = $IS_WAR$ } debug_log = "MNT-Credit [GetCurrentYear] AI-CHEAP-BORROW mode=war country=[THIS.GetCountry.GetTag] rate=[SCOPE.GetLocalVariable('mnt_credit_ai_rate').GetValue|3] size=[SCOPE.GetLocalVariable('mnt_credit_ai_cheap_size').GetValue|1] debt_after=[SCOPE.GetLocalVariable('mnt_credit_ai_cheap_debt_aft').GetValue|1]" }
+		else = { debug_log = "MNT-Credit [GetCurrentYear] AI-CHEAP-BORROW mode=peace country=[THIS.GetCountry.GetTag] rate=[SCOPE.GetLocalVariable('mnt_credit_ai_rate').GetValue|3] size=[SCOPE.GetLocalVariable('mnt_credit_ai_cheap_size').GetValue|1] debt_after=[SCOPE.GetLocalVariable('mnt_credit_ai_cheap_debt_aft').GetValue|1]" }
 	}
 }
 
@@ -725,9 +706,7 @@ mnt_ai_borrow_war_fallback_loan = {
 mnt_save_strongest_war_opponent = {
 	if = { limit = { exists = scope:mnt_war_opponent } clear_saved_scope = mnt_war_opponent }
 	ordered_country_at_war_with = {
-		order_by = military_strength
-		max = 1
-		check_range_bounds = no
+		order_by = military_strength max = 1 check_range_bounds = no
 		save_temporary_scope_as = mnt_war_opponent
 	}
 }
@@ -745,11 +724,7 @@ mnt_ai_borrow_war_exec_lending = {
 	mnt_compute_ai_war_debt_risk_bias = yes
 	set_local_variable = { name = mnt_ai_war_eff_bias value = local_var:mnt_ai_risk_bias }
 	if = {
-		limit = {
-			local_var:mnt_ai_pers_def_only = 1
-			local_var:mnt_ai_war_eff_bias < 0
-			local_var:mnt_war_under_press = 1
-		}
+		limit = { local_var:mnt_ai_pers_def_only = 1 local_var:mnt_ai_war_eff_bias < 0 local_var:mnt_war_under_press = 1 }
 		set_local_variable = { name = mnt_ai_war_eff_bias value = 0 }
 	}
 	switch = {
@@ -815,20 +790,15 @@ mnt_ai_repay_one_non_bond_loan = {
 	set_local_variable = { name = mnt_ai_repay_cost value = local_var:mnt_ai_repay_principal }
 	if = {
 		limit = {
-			exists = owner
-			owner = { country_exists = this }
-			local_var:mnt_ai_repay_months > 1
-			local_var:mnt_ai_repay_rate > 0
+			exists = owner owner = { country_exists = this }
+			local_var:mnt_ai_repay_months > 1 local_var:mnt_ai_repay_rate > 0
 		}
 		change_local_variable = {
 			name = mnt_ai_repay_cost
 			add = {
-				value = local_var:mnt_ai_repay_principal
-				multiply = local_var:mnt_ai_repay_rate
-				multiply = local_var:mnt_ai_repay_months
-				divide = 12
-				multiply = 0.10
-				min = 0
+				value = local_var:mnt_ai_repay_principal multiply = local_var:mnt_ai_repay_rate
+				multiply = local_var:mnt_ai_repay_months divide = 12
+				multiply = 0.10 min = 0
 			}
 		}
 	}
@@ -851,10 +821,7 @@ mnt_ai_repay_one_non_bond_loan = {
 				change_global_variable = { name = mnt_repay_diag_bank add = 1 }
 			}
 			set_local_variable = { name = mnt_ai_repay_done value = 1 }
-			if = {
-				limit = { mnt_bank_ai_debug_enabled = yes }
-				debug_log = "MNT-Credit [GetCurrentYear] AI-REPAY-SMART country=[THIS.GetCountry.GetTag] owned=[SCOPE.GetLocalVariable('mnt_ai_settle_is_owned').GetValue|0] rate=[SCOPE.GetLocalVariable('mnt_ai_repay_rate').GetValue|3] cost=[SCOPE.GetLocalVariable('mnt_ai_repay_cost').GetValue|1] mleft=[SCOPE.GetLocalVariable('mnt_ai_repay_months').GetValue|0]"
-			}
+			if = { limit = { mnt_bank_ai_debug_enabled = yes } debug_log = "MNT-Credit [GetCurrentYear] AI-REPAY-SMART country=[THIS.GetCountry.GetTag] owned=[SCOPE.GetLocalVariable('mnt_ai_settle_is_owned').GetValue|0] rate=[SCOPE.GetLocalVariable('mnt_ai_repay_rate').GetValue|3] cost=[SCOPE.GetLocalVariable('mnt_ai_repay_cost').GetValue|1] mleft=[SCOPE.GetLocalVariable('mnt_ai_repay_months').GetValue|0]" }
 		}
 	}
 }
@@ -867,8 +834,7 @@ mnt_ai_redeem_one_bond = {
 	set_local_variable = { name = mnt_ai_repay_bond_rate value = loan_interest }
 	if = {
 		limit = {
-			local_var:mnt_ai_repay_bond_amt > 0
-			local_var:mnt_ai_repay_bond_rate >= 0
+			local_var:mnt_ai_repay_bond_amt > 0 local_var:mnt_ai_repay_bond_rate >= 0
 			scope:mnt_ai_repay_borrower = {
 				gold >= { value = local_var:mnt_ai_repay_req_res add = local_var:mnt_ai_repay_bond_amt }
 			}
