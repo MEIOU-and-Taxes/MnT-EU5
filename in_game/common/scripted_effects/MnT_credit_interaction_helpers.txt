@@ -41,10 +41,7 @@ mnt_charter_request_reject = {
 # In/Out: $AMT$, $BUF$ -> pulls from staked vault if liquid gold < $AMT$ + $BUF$
 mnt_bank_ensure_liquid_plus_buf = {
 	mnt_lvar_add = { OUT = mnt_bw_need_gold A = $AMT$ B = $BUF$ }
-	if = {
-		limit = { gold < local_var:mnt_bw_need_gold }
-		mnt_bank_war_ensure_liquid_gold = yes
-	}
+	if = { limit = { gold < local_var:mnt_bw_need_gold } mnt_bank_war_ensure_liquid_gold = yes }
 }
 
 # Scope: any
@@ -109,10 +106,7 @@ mnt_int_offer_bank_loan_effect = {
 mnt_int_find_largest_concession_loan = {
 	scope:actor = {
 		ordered_lent_loan = {
-			limit = {
-				borrower = scope:recipient
-				remaining_debt >= 30
-			}
+			limit = { borrower = scope:recipient remaining_debt >= 30 }
 			order_by = remaining_debt
 			max = 1
 			check_range_bounds = no
@@ -170,10 +164,37 @@ mnt_int_concession_apply_customs_farm = {
 	}
 	scope:actor = {
 		add_country_modifier = { modifier = mnt_bank_customs_farming_creditor years = 10 mode = replace }
-		if = {
-			limit = { local_var:mnt_customs_payout > 0 }
-			add_gold = local_var:mnt_customs_payout
+		if = { limit = { local_var:mnt_customs_payout > 0 } add_gold = local_var:mnt_customs_payout }
+	}
+}
+
+# Scope: country (debtor = scope:recipient, with scope:actor = bank)
+# In/Out: full effect body for mnt_demand_debt_concession (forgives largest loan for charter+branch or customs farm)
+mnt_int_demand_concession_effect = {
+	mnt_int_find_largest_concession_loan = yes
+	if = {
+		limit = {
+			exists = scope:loan
+			NOR = {
+				is_at_war_with = scope:actor
+				mnt_host_blocks_bank_access = { BANK = scope:actor }
+			}
 		}
+		set_local_variable = { name = mnt_concession_debt value = scope:loan.remaining_debt }
+		cancel_loan = scope:loan
+		mnt_recompute_credit_after_loan_taken = yes
+		scope:actor = { save_temporary_scope_as = mnt_creditor_bank }
+		mnt_bank_refresh_creditor_debt_cache = yes
+		scope:actor = {
+			mnt_bank_ai_init_telemetry = yes
+			change_variable = { name = mnt_bank_ytd_concessions add = 1 }
+			add_opinion = { target = scope:recipient modifier = opinion_mnt_bank_concession_granted }
+		}
+		if = {
+			limit = { mnt_host_can_grant_actor_charter = yes }
+			mnt_int_concession_grant_charter_and_branch = yes
+		}
+		else = { mnt_int_concession_apply_customs_farm = yes }
 	}
 }
 
@@ -239,9 +260,7 @@ mnt_int_refi_buyout_selected_loan = {
 	set_local_variable = { name = mnt_suppress_debug_log value = 1 }
 	set_local_variable = { name = mnt_refi_cost value = bank_loan_takeover_cost }
 	set_local_variable = { name = mnt_refi_paid value = 0 }
-	scope:actor = {
-		mnt_bank_pay_loan_purchase_cost = { COST = local_var:mnt_refi_cost PAID = mnt_refi_paid }
-	}
+	scope:actor = { mnt_bank_pay_loan_purchase_cost = { COST = local_var:mnt_refi_cost PAID = mnt_refi_paid } }
 	if = {
 		limit = { local_var:mnt_refi_paid = 1 }
 		scope:recipient = { distribute_gold_to_banking_estates = local_var:mnt_refi_cost }
@@ -250,9 +269,7 @@ mnt_int_refi_buyout_selected_loan = {
 			limit = { mnt_bank_has_charter_from = { BANK = scope:actor HOST = scope:recipient } }
 			change_loan_interest = -0.02
 		}
-		else = {
-			change_loan_interest = -0.015
-		}
+		else = { change_loan_interest = -0.015 }
 	}
 }
 
@@ -272,17 +289,14 @@ mnt_int_refi_estate_loan_effect = {
 		}
 	}
 	if = {
-		limit = {
-			local_var:mnt_refi_paid = 1
-			local_var:mnt_refi_cost > 0
-		}
+		limit = { local_var:mnt_refi_paid = 1 local_var:mnt_refi_cost > 0 }
 		scope:actor = { save_temporary_scope_as = mnt_creditor_bank }
 		scope:recipient = {
 			mnt_bank_register_active_creditor = yes
 			add_opinion = { target = scope:actor modifier = opinion_mnt_bank_refinanced_debt }
 		}
 		if = {
-			limit = { mnt_int_recip_can_get_concession_charter = yes }
+			limit = { scope:recipient = { mnt_host_can_grant_actor_charter = yes } }
 			mnt_bank_create_charter_silent = { BANK = scope:actor HOST = scope:recipient }
 			scope:actor = { change_variable = { name = mnt_bank_ytd_charters add = 1 } }
 			set_local_variable = { name = mnt_refi_charter_gained value = 1 }
@@ -291,6 +305,21 @@ mnt_int_refi_estate_loan_effect = {
 }
 
 # --- 6. mnt_buy_distressed_bank_loan ---
+
+# Scope: loan
+# In/Out: $NEW_BANK$, $OLD_BANK$ -> transfers loan owner to $NEW_BANK$ and syncs borrower's creditor registry/cache
+mnt_bank_xfer_loan_owner = {
+	if = { limit = { exists = scope:mnt_lx_borr } clear_saved_scope = mnt_lx_borr }
+	borrower ?= { save_temporary_scope_as = mnt_lx_borr }
+	change_loan_owner = $NEW_BANK$
+	if = {
+		limit = { exists = scope:mnt_lx_borr }
+		$NEW_BANK$ = { save_temporary_scope_as = mnt_creditor_bank }
+		scope:mnt_lx_borr = { mnt_bank_register_active_creditor = yes }
+		$OLD_BANK$ = { save_temporary_scope_as = mnt_creditor_bank }
+		scope:mnt_lx_borr = { mnt_bank_refresh_creditor_debt_cache = yes }
+	}
+}
 
 # Scope: any (with scope:actor = buying bank, scope:recipient = distressed bank)
 # In/Out: selects largest eligible distressed loan, transfers discounted cash price & reassigns registries
@@ -313,26 +342,14 @@ mnt_int_buy_distressed_loan_effect = {
 		set_local_variable = { name = mnt_sec_face value = scope:loan.remaining_debt }
 		set_local_variable = { name = mnt_sec_price value = scope:loan.mnt_bank_distressed_loan_price }
 		set_local_variable = { name = mnt_sec_paid value = 0 }
-		scope:actor = {
-			mnt_bank_pay_loan_purchase_cost = { COST = local_var:mnt_sec_price PAID = mnt_sec_paid }
-		}
+		scope:actor = { mnt_bank_pay_loan_purchase_cost = { COST = local_var:mnt_sec_price PAID = mnt_sec_paid } }
 		if = {
 			limit = { local_var:mnt_sec_paid = 1 }
 			scope:recipient = {
 				add_gold = local_var:mnt_sec_price
 				add_opinion = { target = scope:actor modifier = opinion_mnt_bank_distressed_rescue }
 			}
-			if = {
-				limit = { exists = scope:loan.borrower }
-				scope:loan.borrower = { save_temporary_scope_as = mnt_sec_borrower }
-			}
-			scope:loan = { change_loan_owner = scope:actor }
-			if = {
-				limit = { exists = scope:mnt_sec_borrower }
-				scope:mnt_sec_borrower = { mnt_bank_register_active_creditor = yes }
-				scope:recipient = { save_temporary_scope_as = mnt_creditor_bank }
-				scope:mnt_sec_borrower = { mnt_bank_refresh_creditor_debt_cache = yes }
-			}
+			scope:loan = { mnt_bank_xfer_loan_owner = { NEW_BANK = scope:actor OLD_BANK = scope:recipient } }
 		}
 	}
 }
@@ -388,10 +405,7 @@ mnt_bank_disburse_direct_loan = {
 		mnt_bank_war_ensure_liquid_gold = yes
 	}
 	if = {
-		limit = {
-			$AMT$ >= 1
-			gold >= $AMT$
-		}
+		limit = { $AMT$ >= 1 gold >= $AMT$ }
 		give_loan = {
 			target = scope:mnt_war_borrower amount = $AMT$
 			interest = $RATE$ months = 60
@@ -410,12 +424,8 @@ mnt_int_take_over_selected_loan = {
 	custom_description = {
 		text = pay_off_their_debt
 		value = bank_loan_takeover_cost
-		scope:actor = {
-			add_gold = { value = prev.bank_loan_takeover_cost multiply = -1 }
-		}
-		scope:recipient = {
-			distribute_gold_to_banking_estates = prev.bank_loan_takeover_cost
-		}
+		scope:actor = { add_gold = { value = prev.bank_loan_takeover_cost multiply = -1 } }
+		scope:recipient = { distribute_gold_to_banking_estates = prev.bank_loan_takeover_cost }
 	}
 	custom_description = {
 		text = mnt_take_over_loan_interest
@@ -453,10 +463,7 @@ mnt_int_find_best_direct_bank_loan = {
 			within_diplomatic_range = scope:mnt_war_borrower
 			mnt_bank_direct_relation_open = { BORROWER = scope:mnt_war_borrower }
 			mnt_bank_below_loan_cap = { BORROWER = scope:mnt_war_borrower }
-			NAND = {
-				is_subject_type = state_bank
-				NOT = { overlord ?= scope:mnt_war_borrower }
-			}
+			mnt_bank_not_foreign_state_bank = { BORROWER = scope:mnt_war_borrower }
 			NOT = { mnt_bank_burned_by_target = { TARGET = scope:mnt_war_borrower } }
 			mnt_bank_direct_willing_for_borrower = yes
 		}
@@ -464,7 +471,13 @@ mnt_int_find_best_direct_bank_loan = {
 		set_local_variable = { name = mnt_bl_cand_rate value = mnt_bank_war_offer_loan_interest }
 		set_local_variable = { name = mnt_bl_cand_amt value = mnt_bank_direct_loan_amount }
 		if = {
-			limit = { mnt_int_direct_loan_cand_beats_best = yes }
+			limit = {
+				local_var:mnt_bl_cand_amt >= 1
+				mnt_loan_bid_beats_best = {
+					CAND_R = mnt_bl_cand_rate BEST_R = mnt_bl_best_rate
+					CAND_A = mnt_bl_cand_amt BEST_A = mnt_bl_best_amt
+				}
+			}
 			save_temporary_scope_as = mnt_bl_best_lender
 			set_local_variable = { name = mnt_bl_best_rate value = local_var:mnt_bl_cand_rate }
 			set_local_variable = { name = mnt_bl_best_amt value = local_var:mnt_bl_cand_amt }
@@ -478,17 +491,12 @@ mnt_int_take_best_bank_loan_effect = {
 	save_temporary_scope_as = mnt_war_borrower
 	mnt_int_find_best_direct_bank_loan = yes
 	if = {
-		limit = {
-			exists = scope:mnt_bl_best_lender
-			local_var:mnt_bl_best_amt >= 1
-		}
+		limit = { exists = scope:mnt_bl_best_lender local_var:mnt_bl_best_amt >= 1 }
 		scope:mnt_bl_best_lender = {
 			mnt_bank_disburse_direct_loan = { AMT = local_var:mnt_bl_best_amt RATE = local_var:mnt_bl_best_rate }
 		}
 	}
-	else = {
-		mnt_refresh_player_best_bank_offer = yes
-	}
+	else = { mnt_refresh_player_best_bank_offer = yes }
 }
 
 # --- Interaction Source-List Helpers ---
@@ -537,7 +545,13 @@ mnt_int_offer_loan_populate_ai_source = {
 	scope:actor = {
 		every_related_country = {
 			type = mnt_banking_charter
-			limit = { mnt_int_offer_loan_chartered_source = yes }
+			limit = {
+				mnt_is_creditworthy_state = yes
+				NOT = { has_variable = mnt_bank_offer_declined_cd }
+				NOT = { is_at_war_with = scope:actor }
+				estate_loan_interest > 0.02
+				mnt_borrower_low_gold = { BASE_M = 4 DEF_M = 8 }
+			}
 			add_to_list = source
 		}
 	}
