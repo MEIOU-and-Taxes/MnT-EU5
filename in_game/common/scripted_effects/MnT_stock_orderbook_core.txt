@@ -25,6 +25,7 @@ mnt_stock_refresh_best_ask = {
 # Scope: country (company). Removes cleared order from $LIST$, refreshes best price & prunes active_orders.
 mnt_stock_ob_remove_side = {
 	remove_list_variable = { name = $LIST$ target = scope:mnt_stock_order_actor }
+	# Skip best-price recomputation during bulk sorts; caller refreshes once at the end.
 	if = {
 		limit = {
 			NOT = { has_local_variable = mnt_ob_in_sort }
@@ -34,6 +35,7 @@ mnt_stock_ob_remove_side = {
 		}
 		$REFRESH$ = yes
 	}
+	# Wallet 0 is Crown/BBC (tracked in human mnt_stock_active_orders).
 	if = {
 		limit = { local_var:$FLAG_LOCAL$ = 0 }
 		scope:mnt_stock_order_actor = { save_temporary_scope_as = mnt_ob_act_actor }
@@ -65,6 +67,7 @@ mnt_stock_ob_commit_side = {
 		add_to_variable_map = { name = mnt_stock_$SIDE$_is_burgher_map key = scope:mnt_stock_order_actor value = local_var:$FLAG_LOCAL$ }
 	}
 	add_to_variable_list = { name = $LIST$ target = scope:mnt_stock_order_actor }
+	# Update cached best price incrementally; full rescan only if the old top order worsened.
 	if = {
 		limit = {
 			NOT = { has_local_variable = mnt_ob_in_sort }
@@ -94,6 +97,7 @@ mnt_stock_ob_commit_side = {
 		}
 		scope:mnt_stock_order_actor = { add_to_variable_list = { name = mnt_stock_active_orders target = scope:mnt_stock_ob_co } }
 	}
+	# Cancel same-wallet opposing order (a single wallet cannot hold both a bid and an ask here).
 	set_local_variable = { name = mnt_ob_clr_opp_px value = 0 }
 	if = {
 		limit = { mnt_stock_has_map_key = { MAP = mnt_stock_$OPP$_qty_map KEY = scope:mnt_stock_order_actor } }
@@ -147,7 +151,10 @@ mnt_stock_set_bid_check_estate_afford = {
 		}
 		else = {
 			mnt_stock_escrow_get_wallet = yes
-			mnt_lset_mul = { OUT = mnt_sb_one_cost A = local_var:mnt_stock_order_price B = 1.01 }
+			set_local_variable = {
+				name = mnt_sb_one_cost
+				value = { value = local_var:mnt_stock_order_price multiply = 1.01 }
+			}
 			if = {
 				limit = { local_var:mnt_stock_escrow_wallet < local_var:mnt_sb_one_cost }
 				set_local_variable = { name = mnt_stock_bid_skip_estate value = 1 }
@@ -182,10 +189,13 @@ mnt_stock_set_bid_eps_reclamp = {
 		limit = { local_var:mnt_stock_escrow_wallet < local_var:mnt_sb_chk_total }
 		set_local_variable = {
 			name = mnt_stock_order_qty
+			# Add 1e-5 epsilon to divisor to absorb fixed-point truncation; max=ceiling, min=floor.
 			value = {
 				value = local_var:mnt_stock_escrow_wallet
 				divide = { value = local_var:mnt_stock_escrow_unit_cost add = 0.00001 }
-				floor = yes max = local_var:mnt_stock_order_qty min = 0
+				floor = yes
+				max = local_var:mnt_stock_order_qty
+				min = 0
 			}
 		}
 	}
@@ -197,10 +207,14 @@ mnt_stock_set_bid_eps_reclamp = {
 mnt_stock_set_bid = {
 	save_temporary_scope_as = mnt_stock_ob_co
 	mnt_stock_ob_init_order_flag = { OUT = mnt_stock_bid_flag }
-	mnt_lzero3 = { A = mnt_stock_bid_blocked_crown B = mnt_stock_bid_embargoed C = mnt_stock_bid_skip_estate }
+	set_local_variable = { name = mnt_stock_bid_blocked_crown value = 0 }
+	set_local_variable = { name = mnt_stock_bid_embargoed value = 0 }
+	set_local_variable = { name = mnt_stock_bid_skip_estate value = 0 }
+	# One order slot per country key: block an estate bid if a different wallet already rests here.
 	mnt_stock_ob_check_wallet_collision = {
 		SIDE = bid FLAG_LOCAL = mnt_stock_bid_flag WALLET_GETTER = mnt_stock_val_bid_wallet OUT = mnt_stock_bid_blocked_crown
 	}
+	# Crown bids against another country are blocked under mutual trade/bank embargoes.
 	if = {
 		limit = {
 			local_var:mnt_stock_bid_blocked_crown = 0
@@ -250,6 +264,7 @@ mnt_stock_set_bid = {
 				local_var:mnt_stock_order_price >= 0.5
 			}
 			mnt_stock_escrow_get_wallet = yes
+			# Escrow locks price + 1% buyer brokerage fee; max=requested qty ceiling, min=0 floor.
 			set_local_variable = {
 				name = mnt_stock_escrow_unit_cost
 				value = { value = local_var:mnt_stock_order_price multiply = 1.01 }
@@ -257,8 +272,11 @@ mnt_stock_set_bid = {
 			set_local_variable = {
 				name = mnt_stock_order_qty
 				value = {
-					value = local_var:mnt_stock_escrow_wallet divide = local_var:mnt_stock_escrow_unit_cost floor = yes
-					max = local_var:mnt_stock_order_qty min = 0
+					value = local_var:mnt_stock_escrow_wallet
+					divide = local_var:mnt_stock_escrow_unit_cost
+					floor = yes
+					max = local_var:mnt_stock_order_qty
+					min = 0
 				}
 			}
 			if = { limit = { local_var:mnt_stock_order_qty >= 1 } mnt_stock_set_bid_eps_reclamp = yes }
@@ -343,6 +361,7 @@ mnt_stock_escrow_return_bid = {
 		set_local_variable = { name = mnt_stock_escrow_back value = "variable_map(mnt_stock_bid_escrow_map|scope:mnt_stock_order_actor)" }
 		mnt_stock_ob_read_map = { ACTOR = scope:mnt_stock_order_actor GETTER = mnt_stock_val_bid_wallet OUT = mnt_stock_escrow_flag }
 		remove_from_variable_map = { name = mnt_stock_bid_escrow_map key = scope:mnt_stock_order_actor }
+		# Annexed bidders forfeit escrow to the exchange host market owner so gold is not destroyed.
 		if = {
 			limit = {
 				NOT = { has_local_variable = mnt_stock_escrow_bidder_annexed }
@@ -380,6 +399,7 @@ mnt_stock_escrow_return_all = {
 mnt_stock_take_down_unwanted_bid = {
 	scope:mnt_stock_order_actor = { save_temporary_scope_as = mnt_stock_take_down_bidder }
 	set_local_variable = { name = mnt_stock_take_down value = 0 }
+	# Takedown reason codes: 1 = mandatory leave, 2 = stale fade (25%), 3 = normal churn (12%).
 	if = {
 		limit = { mnt_stock_bid_must_leave = yes }
 		set_local_variable = { name = mnt_stock_take_down value = 1 }
@@ -427,6 +447,7 @@ mnt_stock_take_down_bid = {
 	if = { limit = { has_local_variable = mnt_stock_td_reason } remove_local_variable = mnt_stock_td_reason }
 	mnt_bank_read_pos = { LOCAL = mnt_td_pre_bb VAR = mnt_stock_best_bid }
 	mnt_stock_set_bid = yes
+	# Re-sort asks if removing a high bid (>135% share price) drops the bid ceiling that kept high asks alive.
 	if = { limit = { mnt_stock_company_is_viewed = yes } mnt_stock_sort_order_book = yes }
 	else_if = {
 		limit = {
@@ -448,7 +469,9 @@ mnt_stock_cancel_actor_bid_on_company = {
 
 # Scope: country (just annexed). Cancels all its open bids immediately; escrow goes to exchange host.
 mnt_stock_clear_annexed_country_bids = {
-	mnt_rm_var3 = { A = mnt_stock_investor_bucketed B = mnt_stock_reg_bbc C = mnt_stock_reg_bank }
+	mnt_stock_rm_var_if_set = { VAR = mnt_stock_investor_bucketed }
+	mnt_stock_rm_var_if_set = { VAR = mnt_stock_reg_bbc }
+	mnt_stock_rm_var_if_set = { VAR = mnt_stock_reg_bank }
 	if = {
 		limit = { has_global_variable_list = mnt_stock_human_countries }
 		remove_list_global_variable = { name = mnt_stock_human_countries target = this }
@@ -508,7 +531,9 @@ mnt_stock_cancel_all_bids = {
 mnt_stock_set_ask = {
 	save_temporary_scope_as = mnt_stock_ob_co
 	mnt_stock_ob_init_order_flag = { OUT = mnt_stock_ask_flag }
-	mnt_lzero3 = { A = mnt_stock_ask_blocked_crown B = mnt_stock_ask_clamped_qty C = mnt_stock_ask_skip_estate }
+	set_local_variable = { name = mnt_stock_ask_blocked_crown value = 0 }
+	set_local_variable = { name = mnt_stock_ask_clamped_qty value = 0 }
+	set_local_variable = { name = mnt_stock_ask_skip_estate value = 0 }
 	mnt_stock_ob_check_wallet_collision = {
 		SIDE = ask FLAG_LOCAL = mnt_stock_ask_flag WALLET_GETTER = mnt_stock_val_ask_wallet OUT = mnt_stock_ask_blocked_crown
 	}
@@ -518,9 +543,14 @@ mnt_stock_set_ask = {
 			local_var:mnt_stock_order_qty >= 1
 			local_var:mnt_stock_order_price >= 0.5
 		}
+		# Clamp ask quantity to wallet shares held (max=ceiling, min=floor).
 		mnt_stock_ob_get_wallet_shares = { ACTOR = scope:mnt_stock_order_actor WALLET = local_var:mnt_stock_ask_flag }
-		mnt_lset_cap0 = { OUT = mnt_stock_ask_clamped_qty A = local_var:mnt_stock_order_qty HI = local_var:mnt_ob_share_held }
+		set_local_variable = {
+			name = mnt_stock_ask_clamped_qty
+			value = { value = local_var:mnt_stock_order_qty max = local_var:mnt_ob_share_held min = 0 }
+		}
 	}
+	# Prevent a 0-share Crown clear from wiping an unrelated estate ask unless force_clear = 1.
 	if = {
 		limit = {
 			local_var:mnt_stock_ask_blocked_crown = 0

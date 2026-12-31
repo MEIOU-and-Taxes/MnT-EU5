@@ -4,7 +4,7 @@
 # Phase helpers live in MnT_company_merger_phases.txt.
 # ==============================================================================
 
-# Scope: global (expects scope:mnt_merge_acquirer, scope:mnt_merge_target, scope:mnt_merge_payer, local_var:mnt_merge_mode)
+# Scope: global (expects scope:mnt_merge_acquirer/target/payer, local_var:mnt_merge_mode)
 # In/Out: runs Step 2 asset transfer, Step 3 annexation/refresh, and post-merger investor/global-list refreshes
 mnt_merge_commit_transfer_and_finalize = {
 	mnt_co_zero3_lvar = { A = mnt_merge_acq_has_hq B = mnt_merge_charters_moved C = mnt_fprod_repat_mo }
@@ -34,6 +34,7 @@ mnt_merge_commit_transfer_and_finalize = {
 		}
 		clear_local_variable_list = mnt_merge_eq_refresh_list
 	}
+	# Skip per-merger global rebuilds during batch scans; the pass caller rebuilds once at the end.
 	if = {
 		limit = { NOT = { has_local_variable = mnt_merge_defer_rebuild } }
 		mnt_stock_rebuild_global_lists = yes
@@ -48,12 +49,15 @@ mnt_company_execute_merger_absorption = {
 	mnt_merge_clear_human_notify_state = yes
 	if = {
 		limit = {
-			exists = scope:mnt_merge_acquirer exists = scope:mnt_merge_target exists = scope:mnt_merge_payer
+			exists = scope:mnt_merge_acquirer
+			exists = scope:mnt_merge_target
+			exists = scope:mnt_merge_payer
 			scope:mnt_merge_acquirer = { mnt_company_is_mergeable_company = yes }
 			scope:mnt_merge_target = { mnt_company_is_mergeable_company = yes is_ai = yes }
 			NOT = { scope:mnt_merge_acquirer = scope:mnt_merge_target }
 		}
 		mnt_co_zero3_lvar = { A = mnt_merge_paid_out B = mnt_merge_cash_moved C = mnt_merge_bldgs_moved }
+		# Snapshot target remittance and cost caches before financing/transfer mutates or annexes target.
 		scope:mnt_merge_target = {
 			mnt_bank_read_pos = { LOCAL = mnt_merge_tgt_repat VAR = mnt_co_foreign_prod_profit_cached }
 			mnt_bank_read_pos = { LOCAL = mnt_merge_tgt_gross VAR = mnt_co_fprod_gross_mo }
@@ -76,6 +80,7 @@ mnt_company_execute_merger_absorption = {
 # Scope: country (distressed subject monopoly)
 # In/Out: transfers 15% of overlord gold (150-300g) to subject on recap roll success
 mnt_merge_commit_overlord_recap = {
+	# Send 15% of overlord gold clamped to [150, 300] (min=floor, max=ceiling).
 	set_local_variable = {
 		name = mnt_recap_amt
 		value = {
@@ -107,8 +112,11 @@ mnt_merge_try_peer_acquisition = {
 		limit = {
 			mnt_merge_open_ai_company = yes this != scope:mnt_merge_target
 			NOT = { has_variable = mnt_company_merger_cd }
-			is_during_bankruptcy = no gold >= 100 monthly_balance >= 0
+			is_during_bankruptcy = no
+			gold >= 100
+			monthly_balance >= 0
 			NOT = { is_at_war_with = scope:mnt_merge_target }
+			# Bind buyer scope expected by mnt_stock_is_embargoed_pair.
 			save_temporary_scope_as = mnt_stock_check_buyer
 			scope:mnt_merge_target = { mnt_stock_is_embargoed_pair = no }
 			OR = {
@@ -117,7 +125,11 @@ mnt_merge_try_peer_acquisition = {
 			}
 			OR = {
 				within_diplomatic_range = scope:mnt_merge_target
-				AND = { exists = capital exists = scope:mnt_merge_target.capital capital.continent = scope:mnt_merge_target.capital.continent }
+				AND = {
+					exists = capital
+					exists = scope:mnt_merge_target.capital
+					capital.continent = scope:mnt_merge_target.capital.continent
+				}
 				mnt_merge_same_overlord_as = { OTHER = scope:mnt_merge_target }
 			}
 		}
@@ -126,7 +138,8 @@ mnt_merge_try_peer_acquisition = {
 			if = { limit = { mnt_pers_is_risk_seeking = yes } add = 150 }
 		}
 		max = 1 check_range_bounds = no
-		save_temporary_scope_as = mnt_merge_acquirer save_temporary_scope_as = mnt_merge_payer
+		save_temporary_scope_as = mnt_merge_acquirer
+		save_temporary_scope_as = mnt_merge_payer
 		set_local_variable = { name = mnt_merge_found value = 1 }
 	}
 	if = {
@@ -165,11 +178,14 @@ mnt_merge_on_distress_roll = {
 			local_var:mnt_dist_ai_ovl = 1 NOT = { has_variable = mnt_ovl_recap_cd }
 			overlord = {
 				NOT = { country_type = building }
-				is_during_bankruptcy = no gold >= 300 monthly_balance >= 0
+				is_during_bankruptcy = no
+				gold >= 300
+				monthly_balance >= 0
 			}
 		}
 		random = { chance = 50 mnt_merge_commit_overlord_recap = yes }
 	}
+	# Unrescued AI-overlord monopoly forfeits its exclusive charter and turns independent.
 	if = {
 		limit = { local_var:mnt_dist_ai_ovl = 1 mnt_merge_forfeit_eligible = yes }
 		overlord = { save_temporary_scope_as = mnt_tc_old_ovl cancel_subject = scope:mnt_merge_target }
@@ -191,6 +207,7 @@ mnt_merge_on_distress_roll = {
 # Scope: country (distressed candidate)
 # In/Out: computes cash runway & roll probability, handles overlord recap/forfeit, and attempts peer acquisition
 mnt_merge_process_distress_candidate = {
+	# Months of cash runway using deficit burn (floor 0.25g/mo prevents divide-by-zero).
 	set_local_variable = {
 		name = mnt_dist_burn
 		value = { value = monthly_balance multiply = -1 min = 0.25 }
@@ -199,6 +216,7 @@ mnt_merge_process_distress_candidate = {
 		name = mnt_dist_runway
 		value = { value = gold divide = local_var:mnt_dist_burn min = 0 }
 	}
+	# Annual distress roll: 65% bankrupt/<40g, 40% <12m runway, 25% <36m or no HQ, 20% weak sentiment.
 	set_local_variable = { name = mnt_dist_prob value = 0 }
 	if = {
 		limit = { OR = { is_during_bankruptcy = yes gold < 40 } }
@@ -238,7 +256,8 @@ mnt_merge_process_distress_candidate = {
 # Scope: country (supermajority acquirer candidate)
 # In/Out: selects largest eligible portfolio target and executes Mode 2 supermajority absorption
 mnt_merge_process_supermaj_acquirer = {
-	save_temporary_scope_as = mnt_merge_acquirer save_temporary_scope_as = mnt_merge_payer
+	save_temporary_scope_as = mnt_merge_acquirer
+	save_temporary_scope_as = mnt_merge_payer
 	save_temporary_scope_as = actor
 	set_local_variable = { name = mnt_merge_found value = 0 }
 	ordered_in_list = {
@@ -288,7 +307,9 @@ mnt_merge_tc_hygiene_pass_country = {
 		if = {
 			limit = { has_variable = trade_company_home_region }
 			var:trade_company_home_region = { save_temporary_scope_as = mnt_tc_hyg_reg }
-			scope:mnt_tc_hyg_ovl = { mnt_co_add_unique_var_list = { LIST = trade_company_regions TARGET = scope:mnt_tc_hyg_reg } }
+			scope:mnt_tc_hyg_ovl = {
+				mnt_co_add_unique_var_list = { LIST = trade_company_regions TARGET = scope:mnt_tc_hyg_reg }
+			}
 		}
 	}
 	if = {
@@ -321,7 +342,9 @@ mnt_merge_tc_hygiene_global_pass = {
 		every_in_global_list = {
 			variable = mnt_stock_all_companies
 			limit = {
-				country_exists = this is_subject = yes exists = overlord
+				country_exists = this
+				is_subject = yes
+				exists = overlord
 				OR = { is_subject_type = trade_company is_subject_type = mnt_chartered_monopoly }
 			}
 			overlord = { mnt_co_add_unique_local_list = { LIST = mnt_tc_hyg_ovls TARGET = this } }
@@ -336,7 +359,7 @@ mnt_merge_tc_hygiene_global_pass = {
 }
 
 # Scope: world
-# In/Out: snapshots $ELIG$ companies from mnt_stock_all_companies, runs $PROC$, rebuilds global lists if local_var:$FLAG$ = 1
+# In/Out: snapshots $ELIG$ companies from mnt_stock_all_companies, runs $PROC$, rebuilds lists if $FLAG$=1
 mnt_merge_run_snapshot_pass = {
 	clear_local_variable_list = mnt_mscan_snap
 	every_in_global_list = {
@@ -365,7 +388,11 @@ mnt_company_ai_check_mergers = {
 	set_local_variable = { name = mnt_mscan_loop2_merged value = 0 }
 	set_local_variable = { name = mnt_merge_defer_rebuild value = 1 }
 	# 1. Probabilistic Distress Restructuring.
-	mnt_merge_run_snapshot_pass = { ELIG = mnt_merge_distress_target_eligible PROC = mnt_merge_process_distress_candidate FLAG = mnt_mscan_loop1_merged }
+	mnt_merge_run_snapshot_pass = {
+		ELIG = mnt_merge_distress_target_eligible
+		PROC = mnt_merge_process_distress_candidate
+		FLAG = mnt_mscan_loop1_merged
+	}
 	if = {
 		limit = { mnt_stock_market_debug_logging = yes local_var:mnt_mscan_distressed > 0 }
 		debug_log = "MNT-Company [GetCurrentYear] DISTRESS-SCAN cands=[SCOPE.GetLocalVariable('mnt_mscan_distressed').GetValue|0] rolled=[SCOPE.GetLocalVariable('mnt_mscan_rolled').GetValue|0] recap=[SCOPE.GetLocalVariable('mnt_mscan_recap').GetValue|0] forfeit=[SCOPE.GetLocalVariable('mnt_mscan_forfeit').GetValue|0] cash=[SCOPE.GetLocalVariable('mnt_mscan_cash').GetValue|0] lbo=[SCOPE.GetLocalVariable('mnt_mscan_lbo').GetValue|0] eqswap=[SCOPE.GetLocalVariable('mnt_mscan_eqswap').GetValue|0]"
@@ -375,7 +402,11 @@ mnt_company_ai_check_mergers = {
 		limit = {
 			OR = { current_age_or_later = { age = age_4_reformation } mnt_stock_market_debug_unrestricted = yes }
 		}
-		mnt_merge_run_snapshot_pass = { ELIG = mnt_merge_supermaj_acquirer_eligible PROC = mnt_merge_process_supermaj_acquirer FLAG = mnt_mscan_loop2_merged }
+		mnt_merge_run_snapshot_pass = {
+			ELIG = mnt_merge_supermaj_acquirer_eligible
+			PROC = mnt_merge_process_supermaj_acquirer
+			FLAG = mnt_mscan_loop2_merged
+		}
 	}
 	remove_local_variable = mnt_merge_defer_rebuild
 	# 3. Yearly hygiene pass: sync overlord trade_company_subjects / trade_company_regions.

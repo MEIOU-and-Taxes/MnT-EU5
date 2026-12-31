@@ -48,6 +48,7 @@ mnt_stock_daily_value_one_company = {
 		set_variable = { name = mnt_stock_pending_loot_crash_loss value = 0 }
 		mnt_stock_crash_apply_capped_reprice = { RAW_LOSS_LOCAL = mnt_sw_loot_raw_loss SOURCE_CODE = 5 }
 	}
+	# Recompute shareholder percentages when dirty or on the company's quarterly sweep if any holder died/lost its estate.
 	set_local_variable = { name = mnt_daily_need_pct value = 0 }
 	set_local_variable = { name = mnt_daily_do_q value = 0 }
 	if = {
@@ -131,6 +132,7 @@ mnt_stock_daily_match_one_company = {
 # Scope: country (investor on its investor day)
 # In/Out: branches on country_type = building (BBC vs landed estates) and clears per-investor DR cache
 mnt_stock_daily_trade_one_investor = {
+	# Non-human AI investors take down unwanted bids via generic_action; human countries' estates prune stale bids here.
 	if = {
 		limit = {
 			is_human = yes
@@ -261,7 +263,11 @@ mnt_stock_daily_refresh_one_human = {
 		var:mnt_stock_selected_company = { mnt_company_compute_revenue_breakdown = yes }
 	}
 	if = {
-		limit = { local_var:mnt_ops_human_refreshed_self = 0 country_type = building has_variable = mnt_stock_initialized }
+		limit = {
+			local_var:mnt_ops_human_refreshed_self = 0
+			country_type = building
+			has_variable = mnt_stock_initialized
+		}
 		mnt_company_compute_revenue_breakdown = yes
 	}
 }
@@ -269,8 +275,12 @@ mnt_stock_daily_refresh_one_human = {
 # Scope: any
 # In/Out: logs end-of-month orderbook heartbeat stats when debug logging is enabled
 mnt_stock_daily_log_ob_heartbeat = {
-	mnt_lzero3 = { A = mnt_ob_hb_listed B = mnt_ob_hb_wb C = mnt_ob_hb_wa }
-	mnt_lzero3 = { A = mnt_ob_hb_bids B = mnt_ob_hb_asks C = mnt_ob_hb_zflt }
+	set_local_variable = { name = mnt_ob_hb_listed value = 0 }
+	set_local_variable = { name = mnt_ob_hb_wb value = 0 }
+	set_local_variable = { name = mnt_ob_hb_wa value = 0 }
+	set_local_variable = { name = mnt_ob_hb_bids value = 0 }
+	set_local_variable = { name = mnt_ob_hb_asks value = 0 }
+	set_local_variable = { name = mnt_ob_hb_zflt value = 0 }
 	set_local_variable = { name = mnt_ob_hb_crossed value = 0 }
 	every_in_global_list = {
 		variable = mnt_stock_listed_companies
@@ -315,8 +325,13 @@ mnt_stock_daily_log_ob_heartbeat = {
 # Each company is valued and pays dividends on its stock day (0-23). Its order book is matched four days later.
 # Each country's investors trade on its investor day (0-27).
 mnt_stock_world_daily_step = {
+	# Stagger matching 4 days behind valuation so investors can react to fresh prices before the book crosses.
 	set_local_variable = { name = mnt_stock_day_index value = global_var:mnt_stock_day_index }
-	mnt_lset_sub = { OUT = mnt_stock_match_index A = global_var:mnt_stock_day_index B = 4 }
+	set_local_variable = {
+		name = mnt_stock_match_index
+		value = { value = global_var:mnt_stock_day_index subtract = 4 }
+	}
+	# Defer investor summary rebuilds during batch steps; flush dirty human summaries at end of day.
 	set_local_variable = { name = mnt_stock_defer_inv_refresh value = 1 }
 	if = {
 		limit = { local_var:mnt_stock_day_index < 24 }
@@ -324,27 +339,54 @@ mnt_stock_world_daily_step = {
 			name = mnt_stock_cur_q
 			value = { value = current_month subtract = 1 modulo = 3 }
 		}
+		# Batch estate dividends per recipient across today's bucket so add_gold_to_estate runs once per estate.
 		set_local_variable = { name = mnt_stock_batch_bdiv value = 1 }
 		set_local_variable = { name = mnt_stock_in_val_phase value = 1 }
 		clear_local_variable_list = mnt_stock_bdiv_recipients
 		clear_local_variable_list = mnt_stock_ndiv_recipients
 		clear_local_variable_list = mnt_stock_cdiv_recipients
-		mnt_stock_for_day_bucket = { DAY = mnt_stock_day_index PREFIX = mnt_stock_day_companies EFFECT = mnt_stock_daily_value_one_company }
+		mnt_stock_for_day_bucket = {
+			DAY = mnt_stock_day_index
+			PREFIX = mnt_stock_day_companies
+			EFFECT = mnt_stock_daily_value_one_company
+		}
 		remove_local_variable = mnt_stock_batch_bdiv
 		remove_local_variable = mnt_stock_in_val_phase
-		mnt_stock_daily_flush_estate_div_batch = { LIST = mnt_stock_bdiv_recipients PREFIX = burgher ESTATE = estate_type:burghers_estate }
-		mnt_stock_daily_flush_estate_div_batch = { LIST = mnt_stock_ndiv_recipients PREFIX = noble ESTATE = estate_type:nobles_estate }
-		mnt_stock_daily_flush_estate_div_batch = { LIST = mnt_stock_cdiv_recipients PREFIX = commoner ESTATE = estate_type:peasants_estate }
+		mnt_stock_daily_flush_estate_div_batch = {
+			LIST = mnt_stock_bdiv_recipients
+			PREFIX = burgher
+			ESTATE = estate_type:burghers_estate
+		}
+		mnt_stock_daily_flush_estate_div_batch = {
+			LIST = mnt_stock_ndiv_recipients
+			PREFIX = noble
+			ESTATE = estate_type:nobles_estate
+		}
+		mnt_stock_daily_flush_estate_div_batch = {
+			LIST = mnt_stock_cdiv_recipients
+			PREFIX = commoner
+			ESTATE = estate_type:peasants_estate
+		}
 	}
 	if = {
 		limit = { local_var:mnt_stock_match_index >= 0 }
-		mnt_stock_for_day_bucket = { DAY = mnt_stock_match_index PREFIX = mnt_stock_day_companies EFFECT = mnt_stock_daily_match_one_company }
+		mnt_stock_for_day_bucket = {
+			DAY = mnt_stock_match_index
+			PREFIX = mnt_stock_day_companies
+			EFFECT = mnt_stock_daily_match_one_company
+		}
 	}
 	if = {
 		limit = { mnt_stock_market_debug_logging = yes }
-		mnt_lzero3 = { A = mnt_sw_hb_checked B = mnt_sw_hb_buyers_ok C = mnt_sw_hb_bids_placed }
-		mnt_lzero3 = { A = mnt_sw_hb_blocked_goal B = mnt_sw_hb_blocked_seizure C = mnt_sw_hb_blocked_stress }
-		mnt_lzero3 = { A = mnt_sw_hb_blocked_budget B = mnt_sw_hb_sellers_liq C = mnt_sw_hb_stressed_cos }
+		set_local_variable = { name = mnt_sw_hb_checked value = 0 }
+		set_local_variable = { name = mnt_sw_hb_buyers_ok value = 0 }
+		set_local_variable = { name = mnt_sw_hb_bids_placed value = 0 }
+		set_local_variable = { name = mnt_sw_hb_blocked_goal value = 0 }
+		set_local_variable = { name = mnt_sw_hb_blocked_seizure value = 0 }
+		set_local_variable = { name = mnt_sw_hb_blocked_stress value = 0 }
+		set_local_variable = { name = mnt_sw_hb_blocked_budget value = 0 }
+		set_local_variable = { name = mnt_sw_hb_sellers_liq value = 0 }
+		set_local_variable = { name = mnt_sw_hb_stressed_cos value = 0 }
 		set_local_variable = { name = mnt_sw_hb_missing_goal value = 0 }
 	}
 	mnt_lflag_if = { OUT = mnt_sw_has_listed COND = has_global_variable_list VAL = mnt_stock_listed_companies }
@@ -357,7 +399,11 @@ mnt_stock_world_daily_step = {
 		limit = { has_global_variable_list = mnt_stock_human_countries }
 		every_in_global_list = {
 			variable = mnt_stock_human_countries
-			limit = { country_exists = this is_human = yes has_variable = mnt_stock_inv_dirty }
+			limit = {
+				country_exists = this
+				is_human = yes
+				has_variable = mnt_stock_inv_dirty
+			}
 			mnt_stock_daily_maybe_refresh_inv_summary = yes
 		}
 	}
@@ -392,6 +438,7 @@ mnt_stock_world_daily_step = {
 			mnt_stock_daily_log_ob_heartbeat = yes
 		}
 	}
+	# Queue the next daily tick unless running synchronously from the debug manual-tick button.
 	else_if = {
 		limit = { NOT = { has_local_variable = mnt_stock_no_day_chain } }
 		trigger_event_silently = { on_action = MnT_stock_daily_run days = 1 }

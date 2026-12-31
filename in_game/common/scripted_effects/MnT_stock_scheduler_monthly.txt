@@ -128,15 +128,42 @@ mnt_stock_monthly_run_migrations = {
 	}
 }
 
+# Scope: country (company). Refreshes ownership percentages, 1-year price change, and investor summary on startup.
+mnt_stock_world_init_refresh_company = {
+	mnt_stock_refresh_shareholder_pcts = yes
+	if = {
+		limit = {
+			has_variable = mnt_stock_share_price
+			has_variable = mnt_stock_hist_12
+			var:mnt_stock_hist_12 > 0
+		}
+		set_variable = {
+			name = mnt_stock_price_change_1y_pct
+			value = {
+				value = var:mnt_stock_share_price
+				subtract = var:mnt_stock_hist_12
+				divide = var:mnt_stock_hist_12
+				multiply = 100
+			}
+		}
+	}
+	else = { set_variable = { name = mnt_stock_price_change_1y_pct value = 0 } }
+	mnt_stock_refresh_investor_summary = yes
+}
+
 # One-time startup / manual sync initializer (also safe to run on existing saves).
 mnt_stock_world_init = {
 	if = { limit = { mnt_stock_market_debug_logging = yes } debug_log = "MNT-Stock [GetCurrentYear] WORLD-INIT-START" }
 	set_local_variable = { name = mnt_stock_dbg_new_cnt value = 0 }
+	# Defer per-country index stamping until mnt_stock_rebuild_global_lists runs once for everyone.
 	set_local_variable = { name = mnt_stock_defer_idx_stamp value = 1 }
 	clear_global_variable_list = mnt_stock_human_countries
 	every_country = {
 		if = {
-			limit = { mnt_stock_market_is_eligible_company = yes NOT = { has_variable = mnt_stock_initialized } }
+			limit = {
+				mnt_stock_market_is_eligible_company = yes
+				NOT = { has_variable = mnt_stock_initialized }
+			}
 			change_local_variable = { name = mnt_stock_dbg_new_cnt add = 1 }
 			mnt_stock_init_company = yes
 		}
@@ -152,13 +179,7 @@ mnt_stock_world_init = {
 		every_in_global_list = {
 			variable = mnt_stock_all_companies
 			limit = { country_exists = this }
-			mnt_stock_refresh_shareholder_pcts = yes
-			if = {
-				limit = { has_variable = mnt_stock_share_price has_variable = mnt_stock_hist_12 var:mnt_stock_hist_12 > 0 }
-				mnt_vset_pct_chg = { VAR = mnt_stock_price_change_1y_pct CUR = var:mnt_stock_share_price BASE = var:mnt_stock_hist_12 }
-			}
-			else = { set_variable = { name = mnt_stock_price_change_1y_pct value = 0 } }
-			mnt_stock_refresh_investor_summary = yes
+			mnt_stock_world_init_refresh_company = yes
 		}
 	}
 	if = {
@@ -247,12 +268,22 @@ mnt_stock_monthly_inelig_liquidate = {
 		}
 	}
 	mnt_stock_est_count_shares_all_3 = { CO_SCOPE = mnt_stock_inelig_co SUM_VAR = mnt_stock_delist_ext_sh }
+	# Liquidate up to 75% of company gold pro-rata across external shares, capped at current share price (no printed gold).
 	set_local_variable = { name = mnt_stock_delist_pps value = 0 }
 	if = {
 		limit = { local_var:mnt_stock_delist_ext_sh > 0 }
-		mnt_lset_mul0 = { OUT = mnt_stock_delist_pps A = gold B = 0.75 }
-		mnt_lset_div0 = { OUT = mnt_stock_delist_pps A = local_var:mnt_stock_delist_pps B = local_var:mnt_stock_delist_ext_sh }
-		mnt_lset_cap0 = { OUT = mnt_stock_delist_pps A = local_var:mnt_stock_delist_pps HI = var:mnt_stock_share_price }
+		set_local_variable = {
+			name = mnt_stock_delist_pps
+			value = { value = gold multiply = 0.75 min = 0 }
+		}
+		set_local_variable = {
+			name = mnt_stock_delist_pps
+			value = { value = local_var:mnt_stock_delist_pps divide = local_var:mnt_stock_delist_ext_sh min = 0 }
+		}
+		set_local_variable = {
+			name = mnt_stock_delist_pps
+			value = { value = local_var:mnt_stock_delist_pps max = var:mnt_stock_share_price min = 0 }
+		}
 	}
 	mnt_stock_pay_crown_pro_rata_loop = { PPS_VAR = mnt_stock_delist_pps PAID_VAR = mnt_stock_delist_paid TRACK_BUYOUT = no }
 	if = {
@@ -349,7 +380,11 @@ mnt_stock_monthly_prune_and_xfer = {
 		limit = { has_local_variable_list = mnt_stock_tmp_ovl_xfer }
 		every_in_local_list = {
 			variable = mnt_stock_tmp_ovl_xfer
-			limit = { country_exists = this is_subject = yes exists = overlord }
+			limit = {
+				country_exists = this
+				is_subject = yes
+				exists = overlord
+			}
 			mnt_stock_monthly_transfer_overlord_one = yes
 		}
 		clear_local_variable_list = mnt_stock_tmp_ovl_xfer
@@ -362,7 +397,11 @@ mnt_stock_monthly_prune_and_xfer = {
 			set_local_variable = { name = mnt_stock_delist_paid value = 0 }
 			mnt_ops_clear_lmap = { MAP = mnt_dl_h_pay_map }
 			if = {
-				limit = { gold > 0 has_variable = mnt_stock_share_price var:mnt_stock_share_price > 0 }
+				limit = {
+					gold > 0
+					has_variable = mnt_stock_share_price
+					var:mnt_stock_share_price > 0
+				}
 				mnt_stock_monthly_inelig_liquidate = yes
 			}
 			if = {
@@ -537,6 +576,7 @@ mnt_stock_monthly_flush_div_one = {
 # The stock day (day 4): discovery, pruning, the country sweep, the company lists and the exchange benchmarks.
 # It gives each company its stock day and each country its investor day, then starts the 28 stock days (mnt_stock_world_daily_step).
 mnt_stock_world_monthly_valuation_phase = {
+	# Roll fresh monthly LCG hash parameters (mod 673) for deterministic AI bid-fade rolls in script_values.
 	set_global_variable = {
 		name = mnt_stock_fade_roll_factor
 		value = { integer_range = { min = 1 max = 672 } }
@@ -547,6 +587,7 @@ mnt_stock_world_monthly_valuation_phase = {
 	}
 	if = { limit = { mnt_stock_market_debug_logging = yes } debug_log = "MNT-Stock [GetCurrentYear] MONTHLY-TICK-START" }
 	mnt_stock_clear_day_24 = { PREFIX = mnt_stock_day_companies }
+	# Clear host-city location caches monthly so fresh gross output, rubble, and neglect data are sampled.
 	mnt_stock_clear_gmap = { MAP = mnt_sw_loc_go_cache }
 	mnt_stock_clear_gmap = { MAP = mnt_sw_loc_rubble_cache }
 	mnt_stock_clear_gmap = { MAP = mnt_sw_loc_charter_cache }
@@ -565,6 +606,7 @@ mnt_stock_world_monthly_valuation_phase = {
 	}
 	set_global_variable = { name = mnt_stock_human_countries_synced value = 1 }
 	set_global_variable = { name = mnt_tc_overlords_seeded value = 1 }
+	# Roll previous month's dividend counters only for countries on the dirty list, then prune clean entries.
 	if = {
 		limit = { has_global_variable_list = mnt_stock_div_dirty_countries }
 		clear_local_variable_list = mnt_stock_stale_list
