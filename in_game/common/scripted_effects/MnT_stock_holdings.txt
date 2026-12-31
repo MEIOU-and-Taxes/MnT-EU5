@@ -72,6 +72,19 @@ mnt_stock_finalize_holding_update = {
 	}
 }
 
+# Scope: country (company). Writes holder's ownership % into $MAP$ (or removes key if total_shares <= 0).
+mnt_stock_update_pct_map_entry = {
+	if = {
+		limit = { mnt_stock_has_total_shares = yes }
+		set_local_variable = {
+			name = mnt_stock_set_pct
+			value = { value = local_var:$QTY_LOCAL$ divide = var:mnt_stock_total_shares multiply = 100 }
+		}
+		add_to_variable_map = { name = $MAP$ key = $KEY$ value = local_var:mnt_stock_set_pct }
+	}
+	else = { mnt_stock_rm_map_key = { MAP = $MAP$ KEY = $KEY$ } }
+}
+
 # Scope: country (company)
 # In/Out: scope:mnt_stock_investor, local_var:mnt_stock_new_shares -> sets Crown/BBC share holding
 mnt_stock_set_holding = {
@@ -79,15 +92,7 @@ mnt_stock_set_holding = {
 	if = {
 		limit = { local_var:mnt_stock_new_shares > 0 }
 		add_to_variable_map = { name = mnt_stock_shares_map key = scope:mnt_stock_investor value = local_var:mnt_stock_new_shares }
-		if = {
-			limit = { mnt_stock_has_total_shares = yes }
-			set_local_variable = {
-				name = mnt_stock_set_pct
-				value = { value = local_var:mnt_stock_new_shares divide = var:mnt_stock_total_shares multiply = 100 }
-			}
-			add_to_variable_map = { name = mnt_stock_shares_pct_map key = scope:mnt_stock_investor value = local_var:mnt_stock_set_pct }
-		}
-		else = { mnt_stock_rm_map_key = { MAP = mnt_stock_shares_pct_map KEY = scope:mnt_stock_investor } }
+		mnt_stock_update_pct_map_entry = { MAP = mnt_stock_shares_pct_map KEY = scope:mnt_stock_investor QTY_LOCAL = mnt_stock_new_shares }
 		if = {
 			limit = {
 				mnt_stock_has_map_key = { MAP = mnt_stock_frozen_shares_map KEY = scope:mnt_stock_investor }
@@ -137,8 +142,7 @@ mnt_stock_transfer_country_portfolio = {
 			limit = {
 				country_exists = this
 				NOT = { this = scope:mnt_stock_port_from }
-				has_variable_map = mnt_stock_shares_map
-				is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_stock_port_from }
+				mnt_stock_has_map_key = { MAP = mnt_stock_shares_map KEY = scope:mnt_stock_port_from }
 			}
 			save_temporary_scope_as = mnt_stock_company
 			set_local_variable = { name = mnt_xfer_qty value = "variable_map(mnt_stock_shares_map|scope:mnt_stock_port_from)" }
@@ -267,10 +271,7 @@ mnt_stock_audit_read_side_diff = {
 	mnt_bank_read_pos = { LOCAL = $C_OUT$ VAR = $VAR$ }
 	set_local_variable = { name = $T_OUT$ value = 0 }
 	if = {
-		limit = {
-			has_variable_list = $LIST$
-			has_variable_map = $MAP$
-		}
+		limit = { has_variable_list = $LIST$ has_variable_map = $MAP$ }
 		set_local_variable = { name = $T_OUT$ value = $GETTER$ }
 	}
 	set_local_variable = {
@@ -328,61 +329,48 @@ mnt_stock_audit_orderbook_extremes = {
 	}
 }
 
-# Scope: country (company). Executes invariant checks once debug_logging and audit_dirty gate pass.
-mnt_stock_audit_company_invariants_body = {
-	remove_variable = mnt_stock_audit_dirty
-	save_temporary_scope_as = mnt_stock_audit_co
-	set_local_variable = { name = mnt_stock_audit_sum value = 0 }
-	if = {
-		limit = { has_variable = mnt_stock_public_float }
-		change_local_variable = { name = mnt_stock_audit_sum add = var:mnt_stock_public_float }
-		if = {
-			limit = { var:mnt_stock_public_float < 0 }
-			set_local_variable = { name = mnt_stock_dbg_float value = var:mnt_stock_public_float }
-			debug_log = "MNT-Stock [GetCurrentYear] INVARIANT-ERROR company=[THIS.GetCountry.GetTag] issue=negative_public_float float=[SCOPE.GetLocalVariable('mnt_stock_dbg_float').GetValue]"
-		}
-	}
-	every_in_list = {
-		variable = mnt_stock_shareholders
-		save_temporary_scope_as = mnt_stock_audit_sh
-		scope:mnt_stock_audit_co = { mnt_stock_audit_one_crown_holder = yes }
-	}
-	every_in_list = {
-		variable = mnt_stock_bidders
-		save_temporary_scope_as = mnt_stock_audit_bidder
-		scope:mnt_stock_audit_co = { mnt_stock_audit_one_bidder = yes }
-	}
-	mnt_stock_audit_orderbook_extremes = yes
-	mnt_stock_est_for_all_3_pfx = { EFFECT = mnt_stock_audit_estate_invariants }
-	mnt_bank_read_pos = { LOCAL = mnt_stock_audit_total VAR = mnt_stock_total_shares }
-	set_local_variable = {
-		name = mnt_stock_audit_diff
-		value = { value = local_var:mnt_stock_audit_sum subtract = local_var:mnt_stock_audit_total }
-	}
-	if = {
-		limit = { OR = { local_var:mnt_stock_audit_diff > 0.01 local_var:mnt_stock_audit_diff < -0.01 } }
-		debug_log = "MNT-Stock [GetCurrentYear] INVARIANT-ERROR company=[THIS.GetCountry.GetTag] issue=share_conservation_mismatch sum=[SCOPE.GetLocalVariable('mnt_stock_audit_sum').GetValue] total=[SCOPE.GetLocalVariable('mnt_stock_audit_total').GetValue] diff=[SCOPE.GetLocalVariable('mnt_stock_audit_diff').GetValue]"
-	}
-	if = {
-		limit = {
-			NOT = {
-				mnt_stock_var_cmp = {
-					VAR = mnt_stock_share_price
-					OP = >
-					VAL = 0
-				}
-			}
-		}
-		debug_log = "MNT-Stock [GetCurrentYear] INVARIANT-ERROR company=[THIS.GetCountry.GetTag] issue=invalid_share_price"
-	}
-}
-
 # Scope: country (company)
 # In/Out: audits share conservation, escrow, orderbook extremes (gated on debug_logging & audit_dirty)
 mnt_stock_audit_company_invariants = {
 	if = {
 		limit = { mnt_stock_market_debug_logging = yes has_variable = mnt_stock_audit_dirty }
-		mnt_stock_audit_company_invariants_body = yes
+		remove_variable = mnt_stock_audit_dirty
+		save_temporary_scope_as = mnt_stock_audit_co
+		set_local_variable = { name = mnt_stock_audit_sum value = 0 }
+		if = {
+			limit = { has_variable = mnt_stock_public_float }
+			change_local_variable = { name = mnt_stock_audit_sum add = var:mnt_stock_public_float }
+			if = {
+				limit = { var:mnt_stock_public_float < 0 }
+				set_local_variable = { name = mnt_stock_dbg_float value = var:mnt_stock_public_float }
+				debug_log = "MNT-Stock [GetCurrentYear] INVARIANT-ERROR company=[THIS.GetCountry.GetTag] issue=negative_public_float float=[SCOPE.GetLocalVariable('mnt_stock_dbg_float').GetValue]"
+			}
+		}
+		every_in_list = {
+			variable = mnt_stock_shareholders
+			save_temporary_scope_as = mnt_stock_audit_sh
+			scope:mnt_stock_audit_co = { mnt_stock_audit_one_crown_holder = yes }
+		}
+		every_in_list = {
+			variable = mnt_stock_bidders
+			save_temporary_scope_as = mnt_stock_audit_bidder
+			scope:mnt_stock_audit_co = { mnt_stock_audit_one_bidder = yes }
+		}
+		mnt_stock_audit_orderbook_extremes = yes
+		mnt_stock_est_for_all_3_pfx = { EFFECT = mnt_stock_audit_estate_invariants }
+		mnt_bank_read_pos = { LOCAL = mnt_stock_audit_total VAR = mnt_stock_total_shares }
+		set_local_variable = {
+			name = mnt_stock_audit_diff
+			value = { value = local_var:mnt_stock_audit_sum subtract = local_var:mnt_stock_audit_total }
+		}
+		if = {
+			limit = { OR = { local_var:mnt_stock_audit_diff > 0.01 local_var:mnt_stock_audit_diff < -0.01 } }
+			debug_log = "MNT-Stock [GetCurrentYear] INVARIANT-ERROR company=[THIS.GetCountry.GetTag] issue=share_conservation_mismatch sum=[SCOPE.GetLocalVariable('mnt_stock_audit_sum').GetValue] total=[SCOPE.GetLocalVariable('mnt_stock_audit_total').GetValue] diff=[SCOPE.GetLocalVariable('mnt_stock_audit_diff').GetValue]"
+		}
+		if = {
+			limit = { NAND = { has_variable = mnt_stock_share_price var:mnt_stock_share_price > 0 } }
+			debug_log = "MNT-Stock [GetCurrentYear] INVARIANT-ERROR company=[THIS.GetCountry.GetTag] issue=invalid_share_price"
+		}
 	}
 }
 
@@ -416,14 +404,7 @@ mnt_stock_reclaim_grant_crown_shares = {
 		value = { value = local_var:mnt_se_prev add = local_var:$QTY$ }
 	}
 	add_to_variable_map = { name = mnt_stock_shares_map key = scope:mnt_se_rec value = local_var:mnt_se_new }
-	if = {
-		limit = { mnt_stock_has_total_shares = yes }
-		set_local_variable = {
-			name = mnt_se_pct
-			value = { value = local_var:mnt_se_new divide = var:mnt_stock_total_shares multiply = 100 }
-		}
-		add_to_variable_map = { name = mnt_stock_shares_pct_map key = scope:mnt_se_rec value = local_var:mnt_se_pct }
-	}
+	mnt_stock_update_pct_map_entry = { MAP = mnt_stock_shares_pct_map KEY = scope:mnt_se_rec QTY_LOCAL = mnt_se_new }
 	if = {
 		limit = { always = $DEFER_JOIN$ }
 		mnt_stock_reclaim_defer_join = yes
@@ -472,11 +453,7 @@ mnt_stock_reclaim_dead_crown_core = {
 		}
 	}
 	else_if = {
-		limit = {
-			local_var:mnt_stock_reclaimed > 0
-			has_variable = mnt_stock_is_listed
-			var:mnt_stock_is_listed = 1
-		}
+		limit = { local_var:mnt_stock_reclaimed > 0 has_variable = mnt_stock_is_listed var:mnt_stock_is_listed = 1 }
 		change_variable = { name = mnt_stock_public_float add = local_var:mnt_stock_reclaimed }
 		mnt_stock_mark_audit_dirty = yes
 		set_variable = { name = mnt_stock_pcts_dirty value = 1 }
