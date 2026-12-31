@@ -5,6 +5,7 @@
   - Urban Rights for industry specialization now completely uncap their associated industry levels rather than giving inherent production bonuses/maluses
   - The Borough Privileges advance, which unlocks generic specialization Urban Rights, has been moved from the Age of Discovery to the Age of Renaissance (banking tree) so it is available earlier
 - Change scaling production efficiency to 1% per additional building level, not modified by current age
+- Local pop satisfaction now scales max control from -20% at 0% satisfaction to +10% at 100% (previously -10% to 0%, unchanged at -5% for 50%)
 - Buildings that only boost the output of goods in their location, without producing anything themselves, are now Infrastructure buildings: mercury patios, smelters, windmills, sawmills and the special buildings doing the same. They are no longer left unstaffed by employment systems that staff the most profitable buildings first, and they moved out of other building categories, which also affects the categories' triggers.
 - China institutional and Red Turban Rebellions balancing
   - Added Imperial Literati Administration (Middle Kingdom leader) and Chinese Provincial Administration (independent Chinese-group tags with 40+ locations) auto modifiers to lower court and stability overhead and improve road proximity, at the cost of stronger gentry (Nobles) estate power
