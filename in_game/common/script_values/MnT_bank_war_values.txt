@@ -162,13 +162,73 @@ mnt_bw_war_score_loan = {
 	else_if = { limit = { local_var:mnt_bw_loan_frac >= 0.05 } value = 10 }
 }
 
-# Scope: country (bank) | war-score capital-size component from local_var:mnt_bw_tot_cap
+# Scope: country (bank) | war-score capital-size + distress loss component from local_var:mnt_bw_tot_cap
 mnt_bw_war_score_cap = {
 	value = 0
 	if = { limit = { local_var:mnt_bw_tot_cap >= 8000 } value = 15 }
 	else_if = { limit = { local_var:mnt_bw_tot_cap >= 3500 } value = 8 }
 	else_if = { limit = { local_var:mnt_bw_tot_cap < 1000 } value = -15 }
 	else_if = { limit = { local_var:mnt_bw_tot_cap < 2000 } value = -8 }
+	if = {
+		limit = {
+			has_variable = mnt_bank_stake_monthly_loss
+			has_variable = mnt_bank_staked_capital
+			var:mnt_bank_staked_capital > 100
+			var:mnt_bank_stake_monthly_loss > { value = var:mnt_bank_staked_capital multiply = 0.02 }
+		}
+		subtract = 20
+	}
+}
+
+# Scope: country (bank) | war-score spoils component from rival/opponent/compact locals
+mnt_bw_war_score_spoil = {
+	value = 0
+	if = { limit = { local_var:mnt_bw_opp_has_rival = 1 } add = 25 }
+	else_if = {
+		limit = {
+			local_var:mnt_bw_has_cached_riv = 1
+			scope:mnt_bw_sb_rival = { has_variable = mnt_bank_patron var:mnt_bank_patron ?= scope:mnt_bw_opponent }
+		}
+		add = 18
+	}
+	else_if = {
+		limit = { scope:mnt_bw_opponent = { mnt_bank_has_private_patron = yes } }
+		add = 10
+	}
+	if = { limit = { local_var:mnt_bw_opp_bank_br >= 5 } add = 15 }
+	if = { limit = { local_var:mnt_bw_compact_tier = 1 } add = 10 }
+	else_if = { limit = { local_var:mnt_bw_compact_tier = 3 } subtract = 15 }
+}
+
+# Scope: country (bank) | war-score fatigue component (-15 if fought within last 10 years)
+mnt_bw_war_score_fat = {
+	value = 0
+	if = {
+		limit = {
+			has_variable = mnt_bank_last_war_year
+			var:mnt_bank_last_war_year > { value = current_year subtract = 10 }
+		}
+		value = -15
+	}
+}
+
+# Scope: country (bank) | Tier-1 subsidy liquid gold floor (150 for State Banks, 250 for Private Banks)
+mnt_bw_t1_sub_floor = {
+	value = 250
+	if = { limit = { is_subject_type = state_bank } value = 150 }
+}
+
+# Scope: country (bank) | Tier-1 monthly subsidy rate (0 if gold <= floor+30, else 1.5% clamped [5, min(150, gold-floor)])
+mnt_bw_calc_t1_sub_rate = {
+	value = 0
+	if = {
+		limit = { gold > { value = mnt_bw_t1_sub_floor add = 30 } }
+		value = gold
+		multiply = 0.015
+		min = 5
+		max = 150
+		max = { value = gold subtract = mnt_bw_t1_sub_floor min = 0 }
+	}
 }
 
 # Scope: country | highest unlocked bank building tier (1..5)
@@ -225,6 +285,131 @@ mnt_bw_detect_foreign_branch_tier = {
 	}
 }
 
+# Scope: location | expects scope:mnt_bw_tier_owner; existing foreign branch tier or owner's unlocked tier (1..5)
+mnt_bw_resolved_branch_tier = {
+	if = {
+		limit = { mnt_bw_detect_foreign_branch_tier > 0 }
+		value = mnt_bw_detect_foreign_branch_tier
+	}
+	else = { value = scope:mnt_bw_tier_owner.mnt_bw_get_unlocked_bank_tier }
+}
+
+# Scope: country (bank) | bullion seizure cap = min(mnt_seize_bk_lvls * 150, 15% of nonneg total capital)
+mnt_bw_seize_vault_cap = {
+	value = local_var:mnt_seize_bk_lvls
+	multiply = 150
+	max = { value = mnt_bw_nonneg_total_capital multiply = 0.15 min = 0 }
+	min = 0
+}
+
+# Scope: country (host) | wartime debt threshold for distress seizure reason (18 months trade+tax income)
+mnt_bw_host_debt_seize_thresh = {
+	value = monthly_income_trade_and_tax
+	multiply = 18
+}
+
+# Scope: any | foreign bank seizure reason code (1=war/patron war, 2=bankrupt, 3=wartime debt, 4=hostile)
+mnt_bw_seize_reason = {
+	value = 4
+	if = {
+		limit = { scope:mnt_seize_bank = { is_at_war_with = scope:mnt_seize_host } }
+		value = 1
+	}
+	else_if = {
+		limit = {
+			scope:mnt_seize_bank = { has_variable = mnt_bank_patron }
+			scope:mnt_seize_bank.var:mnt_bank_patron ?= { country_exists = this is_at_war_with = scope:mnt_seize_host }
+		}
+		value = 1
+	}
+	else_if = {
+		limit = { scope:mnt_seize_host = { is_during_bankruptcy = yes } }
+		value = 2
+	}
+	else_if = {
+		limit = { scope:mnt_seize_host = { at_war = yes total_debt > mnt_bw_host_debt_seize_thresh } }
+		value = 3
+	}
+}
+
+# Scope: country (bank) | AI private bank eclipse/default flip reason vs scope:mnt_bw_live_patron (2=default, 3=eclipse, 0=keep)
+mnt_bw_patron_flip_reason = {
+	value = 0
+	if = {
+		limit = { scope:mnt_bw_live_patron = { has_country_modifier = recently_defaulted } }
+		value = 2
+	}
+	else_if = {
+		limit = {
+			scope:mnt_bw_live_patron = { is_great_power = no }
+			opinion = { target = scope:mnt_bw_live_patron value < 0 }
+		}
+		value = 3
+	}
+}
+
+# Scope: any | max branch levels transferable in Branch Transfer peace treaty (cap 10 or 3 under compact 3, keeping >= 1 worldwide)
+mnt_bw_bt_max_cap = {
+	value = 10
+	if = {
+		limit = { local_var:mnt_bw_has_ally = 1 local_var:mnt_bw_ally_compact = 3 }
+		value = 3
+	}
+	max = { value = local_var:mnt_bw_bt_world_lvls subtract = 1 min = 0 }
+	min = 0
+}
+
+# Scope: country (company) | one-time embargo treasury buyback share quantity (0 if already frozen, colonial, or gold <= 200)
+mnt_bw_unwind_bb_qty = {
+	value = 0
+	if = {
+		limit = {
+			local_var:mnt_bw_uw_already = 0
+			NOT = { is_subject_type = colonial_nation }
+			gold > 200
+		}
+		value = gold
+		multiply = 0.25
+		divide = local_var:mnt_bw_uw_px
+		floor = yes
+		min = 0
+		max = local_var:mnt_bw_uw_held
+	}
+}
+
+# Scope: any | mnt_bank_war.12 embargo notification kind (4=frozen only, 3=buyback+frozen, 2=buyback only)
+mnt_bw_ev12_embargo_kind = {
+	value = 4
+	if = {
+		limit = { local_var:mnt_bw_uw_bb_qty >= 1 local_var:mnt_bw_uw_held >= 1 }
+		value = 3
+	}
+	else_if = {
+		limit = { local_var:mnt_bw_uw_bb_qty >= 1 }
+		value = 2
+	}
+}
+
+# Scope: country (bank) | standing mercenary retainer minimum capital gate (480 in Age 5-6, else 450)
+mnt_bw_retainer_min_cap = {
+	value = 450
+	if = { limit = { mnt_bw_is_late_age = yes } value = 480 }
+}
+
+# Scope: country (bank) | Lobby War AI base + personality score modifier
+mnt_bw_lobby_pers_mod = {
+	value = 20
+	if = { limit = { mnt_pers_is_predator = yes } add = 35 }
+	else_if = {
+		limit = { OR = { mnt_pers_is_syndicate = yes mnt_pers_is_speculator = yes } }
+		add = 25
+	}
+	else_if = {
+		limit = { OR = { mnt_pers_is_patron = yes mnt_pers_is_risk_averse = yes } }
+		add = -20
+	}
+}
+
 # Scope: country (patron) | private bank patronage slot cap (2 GP, 1 rank>=3, 0 otherwise)
 mnt_bw_calc_patron_slot_cap = {
 	value = 1
@@ -238,31 +423,24 @@ mnt_bw_buyout_base_cost = {
 	if = {
 		limit = { local_var:mnt_buy_price_tier = 5 }
 		value = building_type:mnt_clearing_bank.building_base_cost_in_gold
-		min = 360
-		max = 1400
+		min = 360 max = 1400
 	}
 	else_if = {
 		limit = { local_var:mnt_buy_price_tier = 4 }
 		value = building_type:mnt_joint_stock_bank.building_base_cost_in_gold
-		min = 280
-		max = 1150
+		min = 280 max = 1150
 	}
 	else_if = {
 		limit = { local_var:mnt_buy_price_tier = 3 }
 		value = building_type:mnt_public_exchange_bank.building_base_cost_in_gold
-		min = 220
-		max = 950
+		min = 220 max = 950
 	}
 	else_if = {
 		limit = { local_var:mnt_buy_price_tier = 2 }
 		value = building_type:mnt_deposit_bank.building_base_cost_in_gold
-		min = 170
-		max = 750
+		min = 170 max = 750
 	}
-	else = {
-		min = 120
-		max = 550
-	}
+	else = { min = 120 max = 550 }
 }
 
 # Scope: country (bank) | age merc cost multiplier (war: 1.0/1.3/1.6; retainer when mnt_bw_age_ret=1: 1.0/1.35/1.75)
@@ -329,6 +507,37 @@ mnt_bw_buyout_loc_mult = {
 		min = 0
 		max = 0.15
 	}
+}
+
+# Scope: location | level-scaled burgher buyout base cost from local_var:mnt_buy_price_tier & mnt_buy_cand_lvls
+mnt_bw_buyout_scaled_base = {
+	value = mnt_bw_buyout_base_cost
+	multiply = {
+		value = local_var:mnt_buy_cand_lvls
+		multiply = mnt_credit_increase_per_level_cost
+		add = 1
+		max = 2.5
+	}
+	round = yes
+}
+
+# Scope: location | final burgher buyout offer price clamped [120, 3000]
+mnt_bw_buyout_final_price = {
+	value = local_var:mnt_buy_base_cost
+	multiply = mnt_bw_buyout_loc_mult
+	min = 120
+	max = 3000
+	round = yes
+}
+
+# Scope: any | burgher buyout profit percentage over base cost (min 10%)
+mnt_bw_buyout_profit_pct = {
+	value = local_var:mnt_buy_price
+	subtract = local_var:mnt_buy_base_cost
+	divide = { value = local_var:mnt_buy_base_cost min = 1 }
+	multiply = 100
+	min = 10
+	round = yes
 }
 
 # Scope: country (bank) | ranks allied T2 bank in scope:mnt_bw_war (winner's patronized bank +100000000 over same-side fallback)
