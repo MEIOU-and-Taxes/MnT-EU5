@@ -5,8 +5,8 @@
   - Urban Rights for industry specialization now completely uncap their associated industry levels rather than giving inherent production bonuses/maluses
   - The Borough Privileges advance, which unlocks generic specialization Urban Rights, has been moved from the Age of Discovery to the Age of Renaissance (banking tree) so it is available earlier
 - Change scaling production efficiency to 1% per additional building level, not modified by current age
-- Local pop satisfaction now scales max control from -20% at 0% satisfaction to +10% at 100% (previously -10% to 0%, unchanged at -5% for 50%) and proximity propagation speed from -30% to +30% (0% at 50%)
-- Rebalanced higher-tier provincial governors: Regional Intendancy (T2) raised to 55 proximity at 12 Crown salary (from 50 / 25), Naval Governor and Italian Administration Center to 60 proximity at 12 salary (from 55 / 25), Viceregal Chancellery (T3) to 75 proximity at 35 salary (from 70 / 55), and scaled T2/T3 goods upkeep down proportionally
+- Local pop satisfaction now scales max control (-20% to +10%) and proximity propagation (-30% to +30%)
+- Rebalanced higher-tier governors: T2 to 55 proximity / 12 salary, Naval and Italian Admin Center to 60 / 12, T3 to 75 / 35, with lower goods upkeep
 - Buildings that only boost the output of goods in their location, without producing anything themselves, are now Infrastructure buildings: mercury patios, smelters, windmills, sawmills and the special buildings doing the same. They are no longer left unstaffed by employment systems that staff the most profitable buildings first, and they moved out of other building categories, which also affects the categories' triggers.
 - China institutional and Red Turban Rebellions balancing
   - Added Imperial Literati Administration (Middle Kingdom leader) and Chinese Provincial Administration (independent Chinese-group tags with 40+ locations) auto modifiers to lower court and stability overhead and improve road proximity, at the cost of stronger gentry (Nobles) estate power
