@@ -1,0 +1,290 @@
+﻿# Domain 3 (Companies & Foreign Production) - Buyout & Greenfield Build AI
+
+# Scope: country (company; expects scope:mnt_fprod_target_good)
+# In/Out: resolves target good and marks local_var:mnt_co_fprod_picked = 1 + scope:mnt_fprod_first_good on success
+mnt_company_fprod_try_resolve_pick = {
+	mnt_company_fprod_resolve_good = yes
+	if = {
+		limit = { local_var:mnt_co_fprod_resolved = 1 }
+		set_local_variable = { name = mnt_co_fprod_picked value = 1 }
+		scope:mnt_fprod_target_good = { save_temporary_scope_as = mnt_fprod_first_good }
+	}
+}
+
+# Scope: country (company)
+# In/Out: picks slot 3 or 4 (50/50 if both exist) as scope:mnt_fprod_target_good and attempts resolution
+mnt_company_fprod_roll_bonus_slot = {
+	if = {
+		limit = { has_variable = mnt_co_spec_good_4 }
+		random_list = {
+			50 = { var:mnt_co_spec_good_3 = { save_temporary_scope_as = mnt_fprod_target_good } }
+			50 = { var:mnt_co_spec_good_4 = { save_temporary_scope_as = mnt_fprod_target_good } }
+		}
+	}
+	else = { var:mnt_co_spec_good_3 = { save_temporary_scope_as = mnt_fprod_target_good } }
+	mnt_company_fprod_try_resolve_pick = yes
+}
+
+# Scope: country (company)
+# In/Out: attempts resolving spec slot $SLOT$ if nothing has been picked yet
+mnt_company_fprod_try_pick_slot = {
+	if = {
+		limit = { local_var:mnt_co_fprod_picked = 0 has_variable = mnt_co_spec_good_$SLOT$ }
+		var:mnt_co_spec_good_$SLOT$ = { save_temporary_scope_as = mnt_fprod_target_good }
+		mnt_company_fprod_try_resolve_pick = yes
+	}
+}
+
+# Scope: country (commercial company)
+# In/Out: picks highest-tier unlocked mnt_fprod_* for a specialized good into scope:mnt_co_fprod_btype
+mnt_company_fprod_pick_building_type = {
+	# 45% chance to lead with slot 2, 35% chance to override with slot 3/4, then fall back 1..4.
+	set_local_variable = { name = mnt_fprod_pick_second value = 0 }
+	set_local_variable = { name = mnt_co_fprod_picked value = 0 }
+	if = {
+		limit = { has_variable = mnt_co_spec_count var:mnt_co_spec_count >= 2 }
+		random = {
+			chance = 45
+			set_local_variable = { name = mnt_fprod_pick_second value = 1 }
+		}
+	}
+	if = {
+		limit = { local_var:mnt_fprod_pick_second = 1 }
+		mnt_company_fprod_try_pick_slot = { SLOT = 2 }
+	}
+	mnt_company_fprod_try_pick_slot = { SLOT = 1 }
+	if = {
+		limit = { has_variable = mnt_co_spec_good_3 }
+		random = { chance = 35 mnt_company_fprod_roll_bonus_slot = yes }
+	}
+	mnt_company_fprod_try_pick_slot = { SLOT = 2 }
+	mnt_company_fprod_try_pick_slot = { SLOT = 3 }
+	mnt_company_fprod_try_pick_slot = { SLOT = 4 }
+}
+
+# Scope: country (company)
+# In/Out: resolves and records spec slot $SLOT$ if not already recorded as scope:mnt_fprod_first_good
+mnt_company_fprod_record_spec_slot = {
+	if = {
+		limit = {
+			has_variable = mnt_co_spec_good_$SLOT$
+			OR = {
+				local_var:mnt_co_fprod_picked = 0
+				NOT = { scope:mnt_fprod_first_good ?= var:mnt_co_spec_good_$SLOT$ }
+			}
+		}
+		var:mnt_co_spec_good_$SLOT$ = { save_temporary_scope_as = mnt_fprod_target_good }
+		mnt_company_fprod_resolve_good = yes
+		if = { limit = { local_var:mnt_co_fprod_resolved = 1 } mnt_company_fprod_record_build_type = yes }
+	}
+}
+
+# Scope: country (company; caller guarantees gold >= 300)
+# In/Out: refreshes quarterly build budget and urban/rural build-type lists for AI greenfield action
+mnt_company_ai_prepare_build_queue = {
+	# Keep 200g operating reserve, then allow 1 greenfield build per 500g surplus (clamped [1, 25]).
+	set_variable = {
+		name = mnt_co_fprod_build_budget
+		value = {
+			value = gold subtract = 200 divide = 500
+			floor = yes
+			min = 1
+			max = 25
+		}
+	}
+	clear_variable_list = mnt_co_fprod_urban_build_types
+	clear_variable_list = mnt_co_fprod_rural_build_types
+	mnt_company_fprod_pick_building_type = yes
+	if = { limit = { local_var:mnt_co_fprod_picked = 1 } mnt_company_fprod_record_build_type = yes }
+	mnt_company_fprod_record_spec_slot = { SLOT = 1 }
+	mnt_company_fprod_record_spec_slot = { SLOT = 2 }
+	mnt_company_fprod_record_spec_slot = { SLOT = 3 }
+	mnt_company_fprod_record_spec_slot = { SLOT = 4 }
+}
+
+# Scope: country (company; expects scope:mnt_co_fprod_builder)
+# In/Out: closes one level of the worst chronically losing foreign factory when gold < 200
+mnt_company_ai_divest_losing_factory = {
+	ordered_owned_foreign_building = {
+		limit = {
+			building_level > 0 building_profit < -0.10
+			building_type = { has_tag = mnt_foreign_prod_building }
+		}
+		order_by = { value = building_profit multiply = -1 }
+		max = 1 check_range_bounds = no
+		set_local_variable = { name = mnt_fprod_div_prof value = building_profit }
+		if = {
+			limit = { mnt_stock_market_debug_logging = yes exists = location }
+			set_local_variable = { name = mnt_fprod_dbg_gold value = scope:mnt_co_fprod_builder.gold }
+			location = {
+				scope:mnt_co_fprod_builder = {
+					debug_log = "MNT-Company [GetCurrentYear] FPROD-DIVEST company=[THIS.GetCountry.GetTag] loc=[PREV.GetLocation.GetNameWithNoTooltip] profit=[SCOPE.GetLocalVariable('mnt_fprod_div_prof').GetValue|2] gold=[SCOPE.GetLocalVariable('mnt_fprod_dbg_gold').GetValue|0]"
+				}
+			}
+		}
+		change_building_level = -1
+	}
+}
+
+# Scope: country (commercial company AI quarterly pulse)
+# In/Out: refreshes buyout/build-type queues for worker-thread AI actions and divests losing factories when cash is thin
+mnt_company_ai_manage_foreign_factories = {
+	if = {
+		limit = {
+			mnt_stock_market_is_commercial_company = yes
+			is_ai = yes
+			is_during_bankruptcy = no
+		}
+		mnt_company_profit_pivot_check = yes
+		# Save actor/owner scopes required by build/buyout triggers and max-level cap values.
+		save_temporary_scope_as = mnt_co_fprod_builder
+		save_temporary_scope_as = actor
+		save_temporary_scope_as = owner
+		if = {
+			limit = { gold >= 300 monthly_balance >= 0 }
+			mnt_company_ai_prepare_build_queue = yes
+		}
+		else_if = { limit = { has_variable = mnt_co_fprod_build_budget } remove_variable = mnt_co_fprod_build_budget }
+		if = { limit = { gold < 200 } mnt_company_ai_divest_losing_factory = yes }
+	}
+}
+
+# Scope: country (company; expects scope:mnt_co_fprod_btype, local_var:mnt_co_fprod_btype_is_rural)
+# In/Out: appends scope:mnt_co_fprod_btype to the rural or urban build-type list if not already present
+mnt_company_fprod_record_build_type = {
+	if = {
+		limit = { exists = scope:mnt_co_fprod_btype }
+		if = {
+			limit = { local_var:mnt_co_fprod_btype_is_rural = 1 }
+			mnt_co_add_unique_var_list = { LIST = mnt_co_fprod_rural_build_types TARGET = scope:mnt_co_fprod_btype }
+		}
+		else = { mnt_co_add_unique_var_list = { LIST = mnt_co_fprod_urban_build_types TARGET = scope:mnt_co_fprod_btype } }
+	}
+}
+
+# Scope: country (company; expects scope:actor, scope:mnt_fprod_build_location, local_var:mnt_co_fprod_built)
+# In/Out: tries constructing the first buildable type from $LIST$ under $CAP$ in scope:mnt_fprod_build_location
+mnt_company_ai_try_construct_list = {
+	if = {
+		limit = { has_variable_list = $LIST$ }
+		every_in_list = {
+			variable = $LIST$
+			limit = {
+				local_var:mnt_co_fprod_built = 0
+				mnt_company_ai_can_build_fprod_type = { CAP = $CAP$ }
+			}
+			scope:mnt_fprod_build_location = {
+				construct_building = { building_type = scope:mnt_fprod_build_type owner = scope:actor payer = scope:actor }
+			}
+			set_local_variable = { name = mnt_co_fprod_built value = 1 }
+		}
+	}
+}
+
+# Scope: location (saved as scope:mnt_fprod_build_location, company in scope:actor)
+# In/Out: starts the first recorded type buildable here and spends 1 build from quarterly budget
+mnt_company_ai_construct_recorded_type = {
+	set_local_variable = { name = mnt_co_fprod_built value = 0 }
+	scope:actor = {
+		save_temporary_scope_as = owner
+		# Try urban build types first in towns/cities, then rural types if free labor >= 0.40.
+		if = {
+			limit = { scope:mnt_fprod_build_location = { mnt_loc_is_urban_rank = yes } }
+			mnt_company_ai_try_construct_list = { LIST = mnt_co_fprod_urban_build_types CAP = mnt_foreign_prod_max_level }
+		}
+		if = {
+			limit = {
+				local_var:mnt_co_fprod_built = 0
+				scope:mnt_fprod_build_location = { mnt_fprod_free_labor_in_location >= 0.40 }
+			}
+			mnt_company_ai_try_construct_list = { LIST = mnt_co_fprod_rural_build_types CAP = mnt_foreign_rgo_max_level }
+		}
+	}
+	if = {
+		limit = { local_var:mnt_co_fprod_built = 1 }
+		scope:actor = {
+			change_variable = { name = mnt_co_fprod_build_budget subtract = 1 }
+			if = {
+				limit = { mnt_stock_market_debug_logging = yes }
+				set_local_variable = { name = mnt_fprod_dbg_gold value = gold }
+				debug_log = "MNT-Company [GetCurrentYear] FPROD-BUILD company=[THIS.GetCountry.GetTag] host=[PREV.GetLocation.GetOwner.GetTag] loc=[PREV.GetLocation.GetNameWithNoTooltip] gold_after=[SCOPE.GetLocalVariable('mnt_fprod_dbg_gold').GetValue|0]"
+			}
+		}
+	}
+}
+
+# Scope: building (expects scope:mnt_buyout_co, scope:mnt_buyout_loc, scope:mnt_buyout_host, local_var:mnt_buyout_price)
+# In/Out: pays zero-sum buyout to host city burghers, notifies human host on cooldown, and decrements domestic level
+mnt_fprod_buyout_finalize = {
+	# Zero-sum buyout: pay host city Burghers (or location pool fallback) before dropping domestic level.
+	scope:mnt_buyout_co = { add_gold = { value = local_var:mnt_buyout_price multiply = -1 } }
+	scope:mnt_buyout_loc = {
+		mnt_wealth_update_location = yes
+		if = {
+			limit = {
+				owner ?= { country_has_estate = estate_type:burghers_estate }
+				mnt_stock_has_map_key = { MAP = mnt_estate_raw_power KEY = estate_type:burghers_estate }
+			}
+			mnt_wealth_change_estate_wealth = { ESTATE = estate_type:burghers_estate AMOUNT = local_var:mnt_buyout_price }
+		}
+		else = { mnt_wealth_change_location_wealth = { AMOUNT = local_var:mnt_buyout_price } }
+		if = {
+			limit = { mnt_stock_market_debug_logging = yes }
+			mnt_bank_read_pos = { LOCAL = mnt_buyout_pool_after VAR = mnt_wealth_pool }
+			scope:mnt_buyout_co = {
+				debug_log = "MNT-Company [GetCurrentYear] BUYOUT-FACTORY company=[THIS.GetCountry.GetTag] host=[PREV.GetLocation.GetOwner.GetTag] loc=[PREV.GetLocation.GetNameWithNoTooltip] price=[SCOPE.GetLocalVariable('mnt_buyout_price').GetValue|0] loc_pool_after=[SCOPE.GetLocalVariable('mnt_buyout_pool_after').GetValue|0]"
+			}
+		}
+	}
+	if = {
+		limit = {
+			NOT = { has_local_variable = mnt_buyout_is_player_sale }
+			scope:mnt_buyout_host = {
+				is_ai = no
+				NOR = { has_variable = mnt_fprod_buyout_notified_cd has_variable = mnt_stock_mute_minor_alerts }
+			}
+		}
+		set_local_variable = { name = mnt_buyout_ev_bt value = building_type }
+		scope:mnt_buyout_co = { save_scope_as = mnt_ev_buyout_co }
+		scope:mnt_buyout_loc = { save_scope_as = mnt_ev_buyout_loc }
+		scope:mnt_buyout_host = {
+			set_variable = { name = mnt_ev_buyout_btype value = local_var:mnt_buyout_ev_bt }
+			set_variable = { name = mnt_ev_buyout_price value = local_var:mnt_buyout_price }
+			set_variable = { name = mnt_fprod_buyout_notified_cd value = 1 days = 1095 }
+			trigger_event_non_silently = { id = mnt_stock_ev.3 }
+		}
+	}
+	change_building_level = -1
+}
+
+# Scope: building (expects scope:mnt_buyout_co)
+# In/Out: buys 1 domestic level for scope:mnt_buyout_co, pays local burghers, sets local_var:mnt_buyout_succeeded
+mnt_fprod_buyout_domestic_building = {
+	set_local_variable = { name = mnt_buyout_succeeded value = 0 }
+	if = {
+		limit = {
+			building_level >= 1
+			exists = location.owner
+			exists = scope:mnt_buyout_co
+		}
+		location = {
+			save_temporary_scope_as = mnt_buyout_loc
+			owner = { save_temporary_scope_as = mnt_buyout_host }
+		}
+		set_local_variable = { name = mnt_buyout_price value = mnt_company_sell_factory_price }
+		if = {
+			limit = { scope:mnt_buyout_co = { gold >= local_var:mnt_buyout_price } }
+			set_local_variable = { name = mnt_fp_xfer_ok value = 0 }
+			set_local_variable = { name = mnt_fp_xfer_lvls value = 1 }
+			scope:mnt_buyout_loc = { save_temporary_scope_as = mnt_fp_xfer_loc }
+			scope:mnt_buyout_co = { save_temporary_scope_as = mnt_fp_xfer_owner }
+			# MAX_KIND=7 allows all buyout-eligible domestic kinds (1..5 incorporable + 6..7 buyout-only).
+			mnt_fp_xfer_from_registry = { MAX_KIND = 7 }
+			if = {
+				limit = { local_var:mnt_fp_xfer_ok = 1 }
+				set_local_variable = { name = mnt_buyout_succeeded value = 1 }
+				mnt_fprod_buyout_finalize = yes
+			}
+		}
+	}
+}

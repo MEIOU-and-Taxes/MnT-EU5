@@ -1,0 +1,330 @@
+﻿# MnT Stock Market - Share Buy/Sell Execution, Slippage & Dilution Repricing
+
+# Scope: country (company)
+# In/Out: local_var:mnt_stock_dbg_price, local_var:mnt_stock_trade_qty; params $OP$ (add|subtract), $OUT$ -> sets base_val, fee, $OUT$
+mnt_stock_compute_float_quote = {
+	set_local_variable = {
+		name = mnt_stock_base_val
+		value = { value = local_var:mnt_stock_dbg_price multiply = local_var:mnt_stock_trade_qty }
+	}
+	set_local_variable = {
+		name = mnt_stock_fee
+		value = { value = local_var:mnt_stock_base_val multiply = mnt_stock_brokerage_fee_rate }
+	}
+	set_local_variable = {
+		name = $OUT$
+		value = { value = local_var:mnt_stock_base_val $OP$ = local_var:mnt_stock_fee min = 0 }
+	}
+}
+
+# Scope: country (company). Pays market-owner brokerage fee, applies slippage & demand shift, refreshes investor summary.
+# In: local_var:mnt_stock_trade_qty, local_var:mnt_stock_fee. Params: $ACTOR$, $SLIP_OP$, $DP_OP$, $IS_BUY$.
+mnt_stock_float_apply_price_and_demand = {
+	if = {
+		limit = { exists = capital.market.owner }
+		capital.market.owner = { add_gold = local_var:mnt_stock_fee }
+	}
+	if = {
+		limit = {
+			OR = { always = $IS_BUY$ NOT = { has_local_variable = mnt_stock_skip_sell_slippage } }
+			has_variable = mnt_stock_share_price
+			var:mnt_stock_share_price > 0
+		}
+		# Slippage factor = 1 - min(0.004 * qty, 0.02): buys divide (price up), sells multiply (price down).
+		set_local_variable = {
+			name = mnt_flt_slip_fac
+			value = {
+				value = 1
+				subtract = { value = local_var:mnt_stock_trade_qty multiply = 0.004 max = 0.020 }
+			}
+		}
+		set_variable = {
+			name = mnt_stock_share_price
+			value = { value = var:mnt_stock_share_price $SLIP_OP$ = local_var:mnt_flt_slip_fac min = 0.5 }
+		}
+		mnt_stock_ob_update_market_cap = yes
+		set_variable = { name = mnt_stock_traded_this_month value = 1 }
+		set_variable = { name = mnt_stock_last_trade_price value = var:mnt_stock_share_price }
+	}
+	set_local_variable = {
+		name = mnt_flt_dp_delta
+		value = { value = local_var:mnt_stock_trade_qty multiply = 0.012 max = 0.15 }
+	}
+	mnt_stock_ob_adjust_demand = { OP = $DP_OP$ DELTA = local_var:mnt_flt_dp_delta }
+	if = {
+		limit = { NOT = { has_local_variable = mnt_stock_defer_inv_refresh } }
+		$ACTOR$ = { mnt_stock_refresh_investor_summary = yes }
+	}
+}
+
+# Scope: country (company)
+# In/Out: scope:mnt_stock_buyer, local_var:mnt_stock_trade_qty, local_var:mnt_ob_gold_wallet (0..3) -> validates & settles float buy
+mnt_stock_float_exec_buy_wallet = {
+	set_local_variable = { name = mnt_bw_emb_result value = 0 }
+	if = {
+		limit = {
+			local_var:mnt_ob_gold_wallet = 0
+			country_exists = this
+			NOT = { this = scope:mnt_stock_buyer }
+		}
+		scope:mnt_stock_buyer = { save_temporary_scope_as = mnt_stock_check_buyer }
+		if = {
+			limit = { mnt_stock_is_embargoed_pair_fast = yes }
+			set_local_variable = { name = mnt_bw_emb_result value = 1 }
+			if = {
+				limit = { mnt_bank_war_debug_enabled = yes }
+				scope:mnt_stock_buyer = {
+					debug_log = "MNT-BankWar [GetCurrentYear] STOCK-EMBARGO-FLOAT-BLOCK company=[PREV.GetCountry.GetTag] buyer=[THIS.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_trade_qty').GetValue|0]"
+				}
+			}
+		}
+	}
+	if = {
+		limit = {
+			mnt_stock_gui_is_listed_company = yes
+			has_variable = mnt_stock_public_float
+			var:mnt_stock_public_float >= local_var:mnt_stock_trade_qty
+			scope:mnt_stock_buyer = { country_exists = this }
+			OR = { local_var:mnt_ob_gold_wallet >= 1 NOT = { this = scope:mnt_stock_buyer } }
+			local_var:mnt_bw_emb_result = 0
+		}
+		set_local_variable = { name = mnt_stock_dbg_price value = mnt_stock_current_share_price }
+		mnt_stock_compute_float_quote = { OP = add OUT = mnt_stock_total_cost }
+		scope:mnt_stock_buyer = { save_temporary_scope_as = mnt_stock_order_actor }
+		set_local_variable = { name = mnt_stock_bid_flag value = local_var:mnt_ob_gold_wallet }
+		mnt_stock_escrow_get_wallet = yes
+		if = {
+			limit = { local_var:mnt_stock_escrow_wallet >= local_var:mnt_stock_total_cost }
+			set_local_variable = { name = mnt_stock_buy_ok value = 1 }
+			mnt_stock_ob_debit_wallet = {
+				ACTOR = scope:mnt_stock_buyer WALLET = local_var:mnt_ob_gold_wallet AMT = local_var:mnt_stock_total_cost
+			}
+			add_gold = local_var:mnt_stock_base_val
+			change_variable = { name = mnt_stock_public_float subtract = local_var:mnt_stock_trade_qty }
+			mnt_stock_ob_get_wallet_shares = { ACTOR = scope:mnt_stock_buyer WALLET = local_var:mnt_ob_gold_wallet }
+			set_local_variable = {
+				name = mnt_stock_new_shares
+				value = { value = local_var:mnt_ob_share_held add = local_var:mnt_stock_trade_qty }
+			}
+			scope:mnt_stock_buyer = { save_temporary_scope_as = mnt_stock_investor }
+			mnt_stock_ob_set_wallet_holding = yes
+			mnt_stock_float_apply_price_and_demand = {
+				ACTOR = scope:mnt_stock_buyer SLIP_OP = divide DP_OP = add IS_BUY = yes
+			}
+			if = {
+				limit = { mnt_stock_market_debug_logging = yes }
+				set_local_variable = { name = mnt_stock_dbg_float value = var:mnt_stock_public_float }
+				scope:mnt_stock_buyer = {
+					debug_log = "MNT-Stock [GetCurrentYear] BUY wallet=[SCOPE.GetLocalVariable('mnt_ob_gold_wallet').GetValue|0] buyer=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_trade_qty').GetValue] price=[SCOPE.GetLocalVariable('mnt_stock_dbg_price').GetValue] cost=[SCOPE.GetLocalVariable('mnt_stock_total_cost').GetValue] fee=[SCOPE.GetLocalVariable('mnt_stock_fee').GetValue] new_shares=[SCOPE.GetLocalVariable('mnt_stock_new_shares').GetValue] float_after=[SCOPE.GetLocalVariable('mnt_stock_dbg_float').GetValue]"
+				}
+			}
+		}
+		else_if = {
+			limit = { mnt_stock_market_debug_logging = yes }
+			scope:mnt_stock_buyer = {
+				debug_log = "MNT-Stock [GetCurrentYear] BUY-REJECTED wallet=[SCOPE.GetLocalVariable('mnt_ob_gold_wallet').GetValue|0] buyer=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_trade_qty').GetValue] cost=[SCOPE.GetLocalVariable('mnt_stock_total_cost').GetValue] reason=insufficient_gold"
+			}
+		}
+	}
+	else_if = {
+		limit = { mnt_stock_market_debug_logging = yes }
+		scope:mnt_stock_buyer = {
+			debug_log = "MNT-Stock [GetCurrentYear] BUY-REJECTED wallet=[SCOPE.GetLocalVariable('mnt_ob_gold_wallet').GetValue|0] buyer=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_trade_qty').GetValue] reason=unlisted_or_insufficient_float"
+		}
+	}
+}
+
+# Scope: country (company)
+# In/Out: scope:mnt_stock_seller, local_var:mnt_stock_trade_qty, local_var:mnt_ob_gold_wallet (0..3) -> validates & settles float/buyback sell
+mnt_stock_float_exec_sell_wallet = {
+	set_local_variable = { name = mnt_stock_sell_ok value = 0 }
+	mnt_stock_ob_get_wallet_shares = { ACTOR = scope:mnt_stock_seller WALLET = local_var:mnt_ob_gold_wallet }
+	if = {
+		limit = {
+			mnt_stock_gui_is_listed_company = yes
+			OR = { local_var:mnt_ob_gold_wallet >= 1 NOT = { this = scope:mnt_stock_seller } }
+			local_var:mnt_ob_share_held >= local_var:mnt_stock_trade_qty
+			OR = { has_local_variable = mnt_stock_skip_sell_slippage mnt_stock_gui_has_no_public_float = yes }
+		}
+		if = {
+			limit = { has_local_variable = mnt_stock_skip_sell_slippage }
+			set_local_variable = { name = mnt_stock_dbg_price value = mnt_stock_current_share_price }
+		}
+		else = { set_local_variable = { name = mnt_stock_dbg_price value = mnt_stock_instant_buyback_unit_price } }
+		mnt_stock_compute_float_quote = { OP = subtract OUT = mnt_stock_net_proceeds }
+		set_local_variable = {
+			name = mnt_se_min_co_gold
+			value = { value = local_var:mnt_stock_base_val add = 150 }
+		}
+		if = {
+			limit = { gold >= local_var:mnt_se_min_co_gold }
+			set_local_variable = { name = mnt_stock_sell_ok value = 1 }
+			add_gold = { value = local_var:mnt_stock_base_val multiply = -1 }
+			mnt_stock_ob_credit_wallet = {
+				ACTOR = scope:mnt_stock_seller WALLET = local_var:mnt_ob_gold_wallet AMT = local_var:mnt_stock_net_proceeds
+			}
+			set_local_variable = {
+				name = mnt_stock_new_shares
+				value = { value = local_var:mnt_ob_share_held subtract = local_var:mnt_stock_trade_qty }
+			}
+			set_local_variable = { name = mnt_sell_after_sh value = local_var:mnt_stock_new_shares }
+			scope:mnt_stock_seller = { save_temporary_scope_as = mnt_stock_investor }
+			set_local_variable = { name = mnt_ob_share_wallet value = local_var:mnt_ob_gold_wallet }
+			mnt_stock_ob_set_wallet_holding = yes
+			# Case C (skip_sell_slippage set) parks shares in public float; instant buyback retires shares down to 50-share floor.
+			if = {
+				limit = { has_local_variable = mnt_stock_skip_sell_slippage }
+				change_variable = { name = mnt_stock_public_float add = local_var:mnt_stock_trade_qty }
+			}
+			else = {
+				save_temporary_scope_as = mnt_ob_trade_buyer
+				scope:mnt_stock_seller = { save_temporary_scope_as = mnt_ob_trade_seller }
+				set_local_variable = { name = mnt_ob_trade_qty value = local_var:mnt_stock_trade_qty }
+				set_local_variable = { name = mnt_ob_buyer_pay value = local_var:mnt_stock_base_val }
+				mnt_stock_ob_retire_self_buyback = { LOG_BUYBACK = no SORT_PIE = no BOOST_DEMAND = no }
+				set_local_variable = { name = mnt_stock_new_shares value = local_var:mnt_sell_after_sh }
+			}
+			mnt_stock_float_apply_price_and_demand = {
+				ACTOR = scope:mnt_stock_seller SLIP_OP = multiply DP_OP = subtract IS_BUY = no
+			}
+			if = {
+				limit = { mnt_stock_market_debug_logging = yes }
+				mnt_bank_read_pos = { LOCAL = mnt_stock_dbg_float VAR = mnt_stock_public_float }
+				scope:mnt_stock_seller = {
+					debug_log = "MNT-Stock [GetCurrentYear] SELL wallet=[SCOPE.GetLocalVariable('mnt_ob_gold_wallet').GetValue|0] seller=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_trade_qty').GetValue] price=[SCOPE.GetLocalVariable('mnt_stock_dbg_price').GetValue] proceeds=[SCOPE.GetLocalVariable('mnt_stock_net_proceeds').GetValue] fee=[SCOPE.GetLocalVariable('mnt_stock_fee').GetValue] new_shares=[SCOPE.GetLocalVariable('mnt_stock_new_shares').GetValue] float_after=[SCOPE.GetLocalVariable('mnt_stock_dbg_float').GetValue]"
+				}
+			}
+		}
+		else_if = {
+			limit = { mnt_stock_market_debug_logging = yes }
+			scope:mnt_stock_seller = {
+				debug_log = "MNT-Stock [GetCurrentYear] SELL-REJECTED wallet=[SCOPE.GetLocalVariable('mnt_ob_gold_wallet').GetValue|0] seller=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_trade_qty').GetValue] reason=insufficient_company_buyback_cash"
+			}
+		}
+	}
+	else_if = {
+		limit = { mnt_stock_market_debug_logging = yes }
+		scope:mnt_stock_seller = {
+			debug_log = "MNT-Stock [GetCurrentYear] SELL-REJECTED wallet=[SCOPE.GetLocalVariable('mnt_ob_gold_wallet').GetValue|0] seller=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_trade_qty').GetValue] reason=unlisted_or_insufficient_shares"
+		}
+	}
+}
+
+# Scope: country (company). Recomputes capped P/B ratio (0..99) when share_price > 0 and nav_per_share > 0.01.
+mnt_stock_update_pb_ratio_capped = {
+	if = {
+		limit = {
+			has_variable = mnt_stock_share_price
+			var:mnt_stock_share_price > 0
+			has_variable = mnt_stock_nav_per_share_cached
+			var:mnt_stock_nav_per_share_cached > 0.01
+		}
+		set_variable = {
+			name = mnt_stock_pb_ratio_cached
+			value = { value = var:mnt_stock_share_price divide = var:mnt_stock_nav_per_share_cached min = 0 }
+		}
+		set_variable = {
+			name = mnt_stock_pb_ratio_cached
+			value = { value = var:mnt_stock_pb_ratio_cached min = 0 max = 99 }
+		}
+	}
+}
+
+# Scope: country (company). Multiplies positive var:$VAR$ by local_var:mnt_dil_ratio (min $FLOOR$).
+mnt_stock_dil_scale_pos_var = {
+	if = {
+		limit = { has_variable = $VAR$ var:$VAR$ > 0 }
+		set_variable = {
+			name = $VAR$
+			value = { value = var:$VAR$ multiply = local_var:mnt_dil_ratio min = $FLOOR$ }
+		}
+	}
+}
+
+# Scope: country (company)
+# In/Out: local_var:mnt_dil_ratio, optional mnt_dil_cash_added/mnt_dil_old_total -> reprices shares, NAV & bids for dilution
+mnt_stock_apply_dilution_reprice = {
+	set_local_variable = { name = mnt_dil_do value = 0 }
+	if = {
+		limit = {
+			has_local_variable = mnt_dil_ratio
+			local_var:mnt_dil_ratio > 0
+			local_var:mnt_dil_ratio < 1
+		}
+		set_local_variable = { name = mnt_dil_do value = 1 }
+		if = {
+			limit = { has_variable = mnt_stock_share_price var:mnt_stock_share_price > 0 }
+			mnt_stock_dil_scale_pos_var = { VAR = mnt_stock_share_price FLOOR = 0.5 }
+			mnt_stock_ob_update_market_cap = yes
+		}
+		mnt_stock_dil_scale_pos_var = { VAR = mnt_stock_last_trade_price FLOOR = 0.5 }
+		mnt_stock_dil_scale_pos_var = { VAR = mnt_stock_prev_month_price FLOOR = 0.5 }
+		set_local_variable = { name = mnt_dil_cash_eff value = 0 }
+		if = {
+			limit = { has_local_variable = mnt_dil_cash_added local_var:mnt_dil_cash_added > 0 }
+			set_local_variable = { name = mnt_dil_cash_eff value = local_var:mnt_dil_cash_added }
+		}
+	}
+	# When new equity brought in cash (e.g. merger/cash raise), blend cash per share into NAV and fair price instead of pure scaling.
+	if = {
+		limit = { local_var:mnt_dil_do = 1 local_var:mnt_dil_cash_eff > 0 }
+		set_local_variable = {
+			name = mnt_dil_tot_safe
+			value = { value = var:mnt_stock_total_shares min = 1 }
+		}
+		if = {
+			limit = { has_variable = mnt_stock_nav_cached }
+			change_variable = { name = mnt_stock_nav_cached add = local_var:mnt_dil_cash_eff }
+			set_variable = {
+				name = mnt_stock_nav_per_share_cached
+				value = { value = var:mnt_stock_nav_cached divide = local_var:mnt_dil_tot_safe min = 0 }
+			}
+		}
+		else_if = {
+			limit = { has_variable = mnt_stock_nav_per_share_cached var:mnt_stock_nav_per_share_cached > 0 }
+			set_local_variable = {
+				name = mnt_dil_cash_ps
+				value = { value = local_var:mnt_dil_cash_eff divide = local_var:mnt_dil_tot_safe }
+			}
+			set_variable = {
+				name = mnt_stock_nav_per_share_cached
+				value = {
+					value = var:mnt_stock_nav_per_share_cached multiply = local_var:mnt_dil_ratio
+					add = local_var:mnt_dil_cash_ps min = 0
+				}
+			}
+		}
+		if = {
+			limit = { has_variable = mnt_stock_fair_price var:mnt_stock_fair_price > 0 }
+			set_local_variable = {
+				name = mnt_dil_old_t_eff
+				value = { value = var:mnt_stock_total_shares multiply = local_var:mnt_dil_ratio }
+			}
+			set_local_variable = {
+				name = mnt_dil_old_t_eff
+				value = { value = local_var:mnt_dil_old_t_eff min = 1 }
+			}
+			if = {
+				limit = { has_local_variable = mnt_dil_old_total local_var:mnt_dil_old_total > 0 }
+				set_local_variable = { name = mnt_dil_old_t_eff value = local_var:mnt_dil_old_total }
+			}
+			set_variable = {
+				name = mnt_stock_fair_price
+				value = {
+					value = var:mnt_stock_fair_price multiply = local_var:mnt_dil_old_t_eff
+					add = local_var:mnt_dil_cash_eff divide = local_var:mnt_dil_tot_safe min = 0.5
+				}
+			}
+		}
+	}
+	else_if = {
+		limit = { local_var:mnt_dil_do = 1 }
+		mnt_stock_dil_scale_pos_var = { VAR = mnt_stock_fair_price FLOOR = 0.5 }
+		mnt_stock_dil_scale_pos_var = { VAR = mnt_stock_nav_per_share_cached FLOOR = 0 }
+	}
+	if = {
+		limit = { local_var:mnt_dil_do = 1 }
+		mnt_stock_update_pb_ratio_capped = yes
+		mnt_stock_rescale_bids_for_dilution = yes
+	}
+}

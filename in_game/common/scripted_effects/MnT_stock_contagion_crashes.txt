@@ -1,0 +1,615 @@
+﻿# MnT Stock Market - Crash Contagion, Sovereign Default Crashes & Loot Crash Flush
+# All debug logs use prefix `MNT-StockWealth` gated by `mnt_stock_market_debug_logging = yes`.
+# All local variables use `mnt_sw_*` prefix to prevent clobbering `mnt_wealth_*` locals.
+
+# ==============================================================================
+# Crash Contagion Helpers (Leverage, Burgher, Estate Stress, Hub, Bank Domino)
+# ==============================================================================
+
+# Scope: country (listed company)
+# In/Out: DROP_LOCAL, FLOOR, PREV_LOCAL, NEW_LOCAL -> applies floored sentiment drop & records prev/new locals
+mnt_stock_crash_apply_sent_drop = {
+	mnt_stock_fs_read_pos_or = { LOCAL = $PREV_LOCAL$ VAR = mnt_stock_sentiment DEFAULT = 1.0 }
+	set_variable = {
+		name = mnt_stock_sentiment
+		value = { value = local_var:$PREV_LOCAL$ subtract = local_var:$DROP_LOCAL$ }
+	}
+	set_variable = {
+		name = mnt_stock_sentiment
+		value = { value = var:mnt_stock_sentiment min = $FLOOR$ max = 10 }
+	}
+	set_local_variable = { name = $NEW_LOCAL$ value = var:mnt_stock_sentiment }
+}
+
+# Scope: country (any). Raises var:$VAR$ to at least $FLOOR$.
+mnt_stock_set_var_floor = {
+	if = {
+		limit = {
+			OR = { NOT = { has_variable = $VAR$ } var:$VAR$ < $FLOOR$ }
+		}
+		set_variable = { name = $VAR$ value = $FLOOR$ }
+	}
+}
+
+# Scope: country (holder or hub owner)
+# In/Out: KIND (1=burgher, 2=hub), LOSS_LOCAL, scope:mnt_sw_crash_co -> fires human crash alert if shock >= threshold
+mnt_stock_crash_notify_human = {
+	set_local_variable = {
+		name = mnt_sw_alert_thresh
+		value = { value = monthly_income_total multiply = 2 }
+	}
+	set_local_variable = {
+		name = mnt_sw_alert_thresh
+		value = { value = local_var:mnt_sw_alert_thresh min = 50 }
+	}
+	if = {
+		limit = {
+			is_ai = no
+			NOT = { has_variable = mnt_ev_crash_cd }
+			NOT = { has_variable = mnt_ev_crash_kind }
+			NOT = { has_variable = mnt_stock_mute_minor_alerts }
+			local_var:$LOSS_LOCAL$ >= local_var:mnt_sw_alert_thresh
+		}
+		scope:mnt_sw_crash_co = { save_scope_as = mnt_ev_co }
+		set_variable = { name = mnt_ev_crash_cd value = 1 days = 365 }
+		set_variable = { name = mnt_ev_crash_kind value = $KIND$ }
+		set_variable = { name = mnt_ev_crash_loss value = local_var:$LOSS_LOCAL$ }
+		trigger_event_non_silently = { id = mnt_stock_ev.10 }
+	}
+}
+
+# Scope: location. Subtracts positive local_var:$SHOCK_LOCAL$ from local burgher wealth pool.
+mnt_stock_crash_drain_burgher_loc = {
+	set_local_variable = {
+		name = mnt_sw_loc_delta
+		value = { value = local_var:$SHOCK_LOCAL$ multiply = -1 }
+	}
+	mnt_wealth_change_estate_wealth = { ESTATE = estate_type:burghers_estate AMOUNT = local_var:mnt_sw_loc_delta }
+}
+
+# Scope: location. Applies proportional burgher wealth shock to one target city.
+mnt_stock_crash_burgher_hit_city = {
+	set_local_variable = { name = mnt_wealth_estate_key value = estate_type:burghers_estate }
+	set_local_variable = { name = mnt_sw_w_before value = mnt_wealth_get_estate_wealth }
+	set_local_variable = { name = mnt_sw_inv_before value = mnt_wealth_get_invested_wealth }
+	# Divide city_wt / wt_sum (bounded in [0, 1]) FIRST before multiplying by holder_shock to prevent fixed-point overflow.
+	set_local_variable = {
+		name = mnt_sw_city_shock
+		value = {
+			value = local_var:mnt_sw_w_before add = 50 min = 1
+			divide = { value = local_var:mnt_sw_wt_sum min = 1 }
+			multiply = local_var:mnt_sw_holder_shock min = 0 max = local_var:mnt_sw_holder_shock
+		}
+	}
+	mnt_stock_crash_drain_burgher_loc = { SHOCK_LOCAL = mnt_sw_city_shock }
+	set_local_variable = { name = mnt_wealth_estate_key value = estate_type:burghers_estate }
+	set_local_variable = { name = mnt_sw_inv_after value = mnt_wealth_get_invested_wealth }
+	if = {
+		limit = { local_var:mnt_sw_inv_after < 0 local_var:mnt_sw_inv_after < local_var:mnt_sw_inv_before }
+		change_local_variable = { name = mnt_sw_neglect_hits add = 1 }
+	}
+	if = {
+		limit = { mnt_stock_market_debug_logging = yes }
+		set_local_variable = { name = mnt_sw_w_after value = mnt_wealth_get_estate_wealth }
+		scope:mnt_sw_crash_co = {
+			debug_log = "MNT-StockWealth [GetCurrentYear] CRASH-CITY-HIT loc=[PREV.GetLocation.GetNameWithNoTooltip] holder=[PREV.GetLocation.GetOwner.GetTag] company=[THIS.GetCountry.GetTag] shock=[SCOPE.GetLocalVariable('mnt_sw_city_shock').GetValue|2] w_before=[SCOPE.GetLocalVariable('mnt_sw_w_before').GetValue|1] w_after=[SCOPE.GetLocalVariable('mnt_sw_w_after').GetValue|1] inv_before=[SCOPE.GetLocalVariable('mnt_sw_inv_before').GetValue|1] inv_after=[SCOPE.GetLocalVariable('mnt_sw_inv_after').GetValue|1]"
+		}
+	}
+}
+
+# Scope: country (holder). Picks up to 3 richest burgher wealth-pool locations via $ITER$.
+mnt_stock_crash_burgher_pick_pass = {
+	$ITER$ = {
+		limit = {
+			has_variable = mnt_wealth_pool
+			mnt_stock_has_map_key = { MAP = mnt_estate_raw_power KEY = estate_type:burghers_estate }
+		}
+		order_by = {
+			value = mnt_wealth_get_estate_wealth
+			if = { limit = { is_capital = yes } add = 100 }
+			if = { limit = { location_rank ?= location_rank:megalopolis } add = 60 }
+			else_if = { limit = { location_rank ?= location_rank:city } add = 30 }
+			else_if = { limit = { location_rank ?= location_rank:town } add = 10 }
+		}
+		max = 3
+		check_range_bounds = no
+		add_to_local_variable_list = { name = mnt_sw_target_cities target = this }
+		change_local_variable = { name = mnt_sw_cities_cnt add = 1 }
+		mnt_wealth_update_location = yes
+		set_local_variable = { name = mnt_wealth_estate_key value = estate_type:burghers_estate }
+		set_local_variable = { name = mnt_sw_c_w value = mnt_wealth_get_estate_wealth }
+		change_local_variable = { name = mnt_sw_top3_wealth add = local_var:mnt_sw_c_w }
+		change_local_variable = {
+			name = mnt_sw_wt_sum
+			add = { value = local_var:mnt_sw_c_w add = 50 min = 1 }
+		}
+	}
+}
+
+# Scope: country (holder). Picks up to 3 richest commercial locations (urban-first) and applies burgher shock.
+mnt_stock_crash_burgher_pick_cities = {
+	clear_local_variable_list = mnt_sw_target_cities
+	set_local_variable = { name = mnt_sw_cities_cnt value = 0 }
+	set_local_variable = { name = mnt_sw_top3_wealth value = 0 }
+	set_local_variable = { name = mnt_sw_wt_sum value = 0 }
+	set_local_variable = { name = mnt_wealth_estate_key value = estate_type:burghers_estate }
+	mnt_stock_crash_burgher_pick_pass = { ITER = ordered_owned_non_rural_location }
+	if = {
+		limit = { local_var:mnt_sw_cities_cnt <= 0 }
+		mnt_stock_crash_burgher_pick_pass = { ITER = ordered_owned_location }
+	}
+	if = {
+		limit = { local_var:mnt_sw_cities_cnt <= 0 }
+		if = {
+			limit = { mnt_stock_market_debug_logging = yes }
+			scope:mnt_sw_crash_co = {
+				debug_log = "MNT-StockWealth [GetCurrentYear] CRASH-GUARD-WARN company=[THIS.GetCountry.GetTag] holder=[PREV.GetCountry.GetTag] reason=no_wealth_pool_cities"
+			}
+		}
+	}
+	else = {
+		# Cap shock so an extreme outlier never permanently breaks a tiny tag, while pushing over-exposed cities into Local Neglect.
+		set_local_variable = {
+			name = mnt_sw_holder_shock
+			value = {
+				value = local_var:mnt_sw_raw_shock
+				max = { value = local_var:mnt_sw_top3_wealth multiply = 0.55 add = 400 }
+			}
+		}
+		set_local_variable = { name = mnt_sw_neglect_hits value = 0 }
+		every_in_local_list = {
+			variable = mnt_sw_target_cities
+			mnt_stock_crash_burgher_hit_city = yes
+		}
+		mnt_stock_set_var_floor = { VAR = mnt_stock_liquidity_stress_months FLOOR = 6 }
+		mnt_stock_add_unique_glist = { LIST = mnt_stock_stress_countries }
+		change_local_variable = { name = mnt_sw_burgher_holders_hit add = 1 }
+		change_local_variable = { name = mnt_sw_burgher_grand_total add = local_var:mnt_sw_holder_shock }
+		mnt_stock_crash_notify_human = { KIND = 1 LOSS_LOCAL = mnt_sw_holder_shock }
+		if = {
+			limit = { mnt_stock_market_debug_logging = yes }
+			set_local_variable = { name = mnt_sw_new_stress value = var:mnt_stock_liquidity_stress_months }
+			scope:mnt_sw_crash_co = {
+				debug_log = "MNT-StockWealth [GetCurrentYear] CRASH-BURGHER-HIT company=[THIS.GetCountry.GetTag] holder=[PREV.GetCountry.GetTag] shares=[SCOPE.GetLocalVariable('mnt_sw_h_shares').GetValue|0] raw=[SCOPE.GetLocalVariable('mnt_sw_raw_shock').GetValue|1] applied=[SCOPE.GetLocalVariable('mnt_sw_holder_shock').GetValue|1] cities=[SCOPE.GetLocalVariable('mnt_sw_cities_cnt').GetValue|0] neglect_hits=[SCOPE.GetLocalVariable('mnt_sw_neglect_hits').GetValue|0] stress_mo=[SCOPE.GetLocalVariable('mnt_sw_new_stress').GetValue|0]"
+			}
+		}
+	}
+	clear_local_variable_list = mnt_sw_target_cities
+}
+
+# Scope: country (estate holder). Applies Noble/Commoner estate liquidity stress drain from local_var:mnt_sw_raw_shock.
+mnt_stock_crash_estate_drain_one = {
+	mnt_stock_set_var_floor = { VAR = mnt_stock_liquidity_stress_months FLOOR = 6 }
+	mnt_stock_add_unique_glist = { LIST = mnt_stock_stress_countries }
+	"estate(local_var:mnt_sw_est_key)" = {
+		set_local_variable = { name = mnt_sw_ecap value = estate_gold }
+	}
+	set_local_variable = {
+		name = mnt_sw_edrain
+		value = { value = local_var:mnt_sw_ecap multiply = 0.25 }
+	}
+	set_local_variable = {
+		name = mnt_sw_edrain
+		value = { value = local_var:mnt_sw_edrain max = local_var:mnt_sw_raw_shock min = 0 }
+	}
+	if = {
+		limit = { local_var:mnt_sw_edrain >= 1 }
+		add_gold_to_estate = {
+			estate_type = $ESTATE$
+			value = { value = local_var:mnt_sw_edrain multiply = -1 }
+		}
+	}
+}
+
+# Scope: country (company). Unified Burgher/Noble/Commoner estate liquidity stress pass.
+mnt_stock_crash_estate_stress_pass = {
+	if = {
+		limit = { has_variable_map = mnt_stock_$PREFIX$_shares_map has_variable_list = mnt_stock_$PREFIX$_holders }
+		set_local_variable = { name = mnt_sw_est_key value = $ESTATE$ }
+		every_in_list = {
+			variable = mnt_stock_$PREFIX$_holders
+			limit = {
+				country_exists = this
+				NOT = { country_type = building }
+				country_has_estate = $ESTATE$
+			}
+			save_temporary_scope_as = mnt_ob_key
+			scope:mnt_sw_crash_co = { set_local_variable = { name = mnt_sw_h_shares value = mnt_stock_val_$PREFIX$_shares } }
+			set_local_variable = {
+				name = mnt_sw_raw_shock
+				value = { value = local_var:mnt_sw_loss_per_share multiply = local_var:mnt_sw_lev_mult }
+			}
+			change_local_variable = { name = mnt_sw_raw_shock multiply = local_var:mnt_sw_h_shares }
+			change_local_variable = { name = mnt_sw_raw_shock multiply = $MULT$ }
+			set_local_variable = {
+				name = mnt_sw_raw_shock
+				value = { value = local_var:mnt_sw_raw_shock max = $CAP$ min = 0 }
+			}
+			if = {
+				limit = { local_var:mnt_sw_raw_shock >= 1 always = $IS_BURGHER$ }
+				mnt_stock_crash_burgher_pick_cities = yes
+			}
+			else_if = {
+				limit = { local_var:mnt_sw_raw_shock >= 1 }
+				mnt_stock_crash_estate_drain_one = { ESTATE = $ESTATE$ }
+			}
+		}
+	}
+	else_if = {
+		limit = { always = $IS_BURGHER$ mnt_stock_market_debug_logging = yes }
+		debug_log = "MNT-StockWealth [GetCurrentYear] CRASH-GUARD-WARN company=[THIS.GetCountry.GetTag] reason=no_burgher_map"
+	}
+}
+
+# Scope: country (company). Computes and applies Exchange Clearing Hub Counterparty Shock.
+mnt_stock_crash_hub_shock = {
+	save_temporary_scope_as = mnt_sw_hub_self_co
+	mnt_stock_read_shares = { TARGET = scope:mnt_sw_hub_self_co OUT = mnt_sw_self_shares }
+	# Hub counterparty shock scales with 4% of external shares * loss_per_share (capped at 300d) on the exchange city.
+	set_local_variable = {
+		name = mnt_sw_hub_shock
+		value = { value = local_var:mnt_sw_total_shares_safe subtract = local_var:mnt_sw_self_shares min = 0 }
+	}
+	change_local_variable = { name = mnt_sw_hub_shock multiply = 0.04 }
+	set_local_variable = {
+		name = mnt_sw_hub_shock
+		value = { value = local_var:mnt_sw_hub_shock multiply = local_var:mnt_sw_loss_per_share min = 0 }
+	}
+	set_local_variable = {
+		name = mnt_sw_hub_shock
+		value = { value = local_var:mnt_sw_hub_shock max = 300 min = 0 }
+	}
+	if = {
+		limit = { country_exists = this exists = capital.market.location }
+		capital.market.location = { save_temporary_scope_as = mnt_sw_hub_loc }
+	}
+	else_if = {
+		limit = { has_variable = mnt_stock_hub_location exists = var:mnt_stock_hub_location }
+		var:mnt_stock_hub_location = { save_temporary_scope_as = mnt_sw_hub_loc }
+	}
+	if = {
+		limit = {
+			local_var:mnt_sw_hub_shock >= 1
+			exists = scope:mnt_sw_hub_loc
+			scope:mnt_sw_hub_loc = {
+				has_owner = yes
+				has_variable = mnt_wealth_pool
+				mnt_stock_has_map_key = { MAP = mnt_estate_raw_power KEY = estate_type:burghers_estate }
+				owner = { country_has_estate = estate_type:burghers_estate }
+			}
+		}
+		scope:mnt_sw_hub_loc = {
+			mnt_wealth_update_location = yes
+			if = {
+				limit = { mnt_stock_market_debug_logging = yes }
+				set_local_variable = { name = mnt_wealth_estate_key value = estate_type:burghers_estate }
+				set_local_variable = { name = mnt_sw_hw_before value = mnt_wealth_get_estate_wealth }
+				set_local_variable = { name = mnt_sw_hinv_before value = mnt_wealth_get_invested_wealth }
+			}
+			mnt_stock_crash_drain_burgher_loc = { SHOCK_LOCAL = mnt_sw_hub_shock }
+			owner = { mnt_stock_crash_notify_human = { KIND = 2 LOSS_LOCAL = mnt_sw_hub_shock } }
+			if = {
+				limit = { mnt_stock_market_debug_logging = yes }
+				set_local_variable = { name = mnt_wealth_estate_key value = estate_type:burghers_estate }
+				set_local_variable = { name = mnt_sw_hw_after value = mnt_wealth_get_estate_wealth }
+				set_local_variable = { name = mnt_sw_hinv_after value = mnt_wealth_get_invested_wealth }
+				scope:mnt_sw_crash_co = {
+					debug_log = "MNT-StockWealth [GetCurrentYear] CRASH-HUB-HIT company=[THIS.GetCountry.GetTag] hub=[PREV.GetLocation.GetNameWithNoTooltip] shock=[SCOPE.GetLocalVariable('mnt_sw_hub_shock').GetValue|2] w_before=[SCOPE.GetLocalVariable('mnt_sw_hw_before').GetValue|1] w_after=[SCOPE.GetLocalVariable('mnt_sw_hw_after').GetValue|1] inv_before=[SCOPE.GetLocalVariable('mnt_sw_hinv_before').GetValue|1] inv_after=[SCOPE.GetLocalVariable('mnt_sw_hinv_after').GetValue|1]"
+				}
+			}
+		}
+	}
+	else_if = {
+		limit = { mnt_stock_market_debug_logging = yes }
+		debug_log = "MNT-StockWealth [GetCurrentYear] CRASH-GUARD-WARN company=[THIS.GetCountry.GetTag] reason=no_hub_or_small hub_shock=[SCOPE.GetLocalVariable('mnt_sw_hub_shock').GetValue|2]"
+	}
+}
+
+# Scope: country (listed shareholder bank). Computes domino exposure ratio and triggers hit if above threshold.
+mnt_stock_crash_bank_domino_eval = {
+	scope:mnt_sw_crash_co = { mnt_stock_read_shares = { TARGET = scope:mnt_sw_domino_bank OUT = mnt_sw_b_shares } }
+	if = {
+		limit = { local_var:mnt_sw_b_shares > 0 }
+		set_local_variable = {
+			name = mnt_sw_b_pct
+			value = { value = local_var:mnt_sw_b_shares divide = local_var:mnt_sw_total_shares_safe }
+		}
+		mnt_bank_read_pos = { LOCAL = mnt_sw_b_nav VAR = mnt_stock_nav_cached }
+		set_local_variable = {
+			name = mnt_sw_b_nav
+			value = { value = local_var:mnt_sw_b_nav min = 50 }
+		}
+		# Divide loss_per_share / b_nav BEFORE multiplying by b_shares to prevent fixed-point overflow.
+		set_local_variable = {
+			name = mnt_sw_b_loss_ratio
+			value = { value = local_var:mnt_sw_loss_per_share divide = local_var:mnt_sw_b_nav }
+		}
+		set_local_variable = {
+			name = mnt_sw_b_loss_ratio
+			value = { value = local_var:mnt_sw_b_loss_ratio multiply = local_var:mnt_sw_b_shares min = 0 }
+		}
+		# Trigger domino hit on listed shareholder banks holding >=5% of shares or losing >=10% of their own NAV.
+		if = {
+			limit = { OR = { local_var:mnt_sw_b_pct >= 0.05 local_var:mnt_sw_b_loss_ratio >= 0.10 } }
+			set_local_variable = {
+				name = mnt_sw_b_sent_drop
+				value = { value = local_var:mnt_sw_b_loss_ratio multiply = 0.60 }
+			}
+			set_local_variable = {
+				name = mnt_sw_b_sent_drop
+				value = { value = local_var:mnt_sw_b_sent_drop min = 0.08 max = 0.25 }
+			}
+			mnt_stock_crash_apply_sent_drop = {
+				DROP_LOCAL = mnt_sw_b_sent_drop FLOOR = 0.50
+				PREV_LOCAL = mnt_sw_b_prev_sent NEW_LOCAL = mnt_sw_b_new_sent
+			}
+			change_local_variable = { name = mnt_sw_domino_cnt add = 1 }
+			if = {
+				limit = { mnt_stock_market_debug_logging = yes }
+				scope:mnt_sw_crash_co = {
+					debug_log = "MNT-StockWealth [GetCurrentYear] CRASH-BANK-DOMINO src_co=[THIS.GetCountry.GetTag] bank=[PREV.GetCountry.GetTag] shares=[SCOPE.GetLocalVariable('mnt_sw_b_shares').GetValue|0] pct=[SCOPE.GetLocalVariable('mnt_sw_b_pct').GetValue|2] loss_ratio=[SCOPE.GetLocalVariable('mnt_sw_b_loss_ratio').GetValue|2] prev_sent=[SCOPE.GetLocalVariable('mnt_sw_b_prev_sent').GetValue|2] new_sent=[SCOPE.GetLocalVariable('mnt_sw_b_new_sent').GetValue|2]"
+				}
+			}
+		}
+	}
+}
+
+# Company scope.
+# Expects:
+#   local_var:mnt_sw_loss_per_share (positive gold drop per share)
+#   local_var:mnt_sw_is_collapse    (1 = permanent collapse/delist wipeout, 0 = burst/default/loot)
+#   local_var:mnt_sw_source_code    (1=bubble_sent, 2=bubble_val, 3=sov_default, 4=collapse, 5=hq_loot)
+#   local_var:mnt_sw_pre_price      (share price before shock)
+#   local_var:mnt_sw_post_price     (share price after shock)
+#   local_var:mnt_sw_credit_price   (local Credit price; pass 10 for dead companies)
+mnt_stock_apply_crash_contagion = {
+	save_temporary_scope_as = mnt_sw_crash_co
+	set_local_variable = { name = mnt_sw_run_crash value = 0 }
+	if = {
+		limit = { has_local_variable = mnt_sw_loss_per_share local_var:mnt_sw_loss_per_share > 0 }
+		set_local_variable = { name = mnt_sw_run_crash value = 1 }
+	}
+	else_if = {
+		limit = { mnt_stock_market_debug_logging = yes }
+		debug_log = "MNT-StockWealth [GetCurrentYear] CRASH-GUARD-WARN company=[THIS.GetCountry.GetTag] src=[SCOPE.GetLocalVariable('mnt_sw_source_code').GetValue|0] reason=zero_loss"
+	}
+	# Leverage multiplier: 0.65 on total collapse; otherwise cheaper local credit vs EMA implies higher leverage [0.25..0.50].
+	if = {
+		limit = { local_var:mnt_sw_run_crash = 1 local_var:mnt_sw_is_collapse = 1 }
+		set_local_variable = { name = mnt_sw_lev_mult value = 0.65 }
+	}
+	else_if = {
+		limit = { local_var:mnt_sw_run_crash = 1 }
+		set_local_variable = { name = mnt_sw_credit_ref value = 14 }
+		if = {
+			limit = { has_variable = mnt_stock_credit_price_ema var:mnt_stock_credit_price_ema > 1 }
+			set_local_variable = { name = mnt_sw_credit_ref value = var:mnt_stock_credit_price_ema }
+		}
+		set_local_variable = {
+			name = mnt_sw_lev_mult
+			value = { value = local_var:mnt_sw_credit_price divide = local_var:mnt_sw_credit_ref }
+		}
+		change_local_variable = { name = mnt_sw_lev_mult multiply = -1.2 }
+		change_local_variable = { name = mnt_sw_lev_mult add = 1.50 }
+		set_local_variable = {
+			name = mnt_sw_lev_mult
+			value = { value = local_var:mnt_sw_lev_mult min = 0.25 max = 0.50 }
+		}
+	}
+	if = {
+		limit = { local_var:mnt_sw_run_crash = 1 }
+		mnt_stock_fs_read_pos_or = { LOCAL = mnt_sw_total_shares_safe VAR = mnt_stock_total_shares DEFAULT = 100 }
+		mnt_bank_read_pos = { LOCAL = mnt_sw_pub_float_safe VAR = mnt_stock_public_float }
+		if = {
+			limit = { mnt_stock_market_debug_logging = yes }
+			debug_log = "MNT-StockWealth [GetCurrentYear] CRASH-TRIGGER company=[THIS.GetCountry.GetTag] src=[SCOPE.GetLocalVariable('mnt_sw_source_code').GetValue|0] collapse=[SCOPE.GetLocalVariable('mnt_sw_is_collapse').GetValue|0] pre=[SCOPE.GetLocalVariable('mnt_sw_pre_price').GetValue|2] post=[SCOPE.GetLocalVariable('mnt_sw_post_price').GetValue|2] loss_ps=[SCOPE.GetLocalVariable('mnt_sw_loss_per_share').GetValue|2] credit=[SCOPE.GetLocalVariable('mnt_sw_credit_price').GetValue|2] lev=[SCOPE.GetLocalVariable('mnt_sw_lev_mult').GetValue|2] float=[SCOPE.GetLocalVariable('mnt_sw_pub_float_safe').GetValue|0]"
+		}
+		set_local_variable = { name = mnt_sw_burgher_holders_hit value = 0 }
+		set_local_variable = { name = mnt_sw_burgher_grand_total value = 0 }
+		set_local_variable = { name = mnt_sw_domino_cnt value = 0 }
+		mnt_stock_crash_estate_stress_pass = {
+			PREFIX = burgher ESTATE = estate_type:burghers_estate
+			MULT = 1 CAP = 100000000 IS_BURGHER = yes
+		}
+		mnt_stock_crash_estate_stress_pass = {
+			PREFIX = noble ESTATE = estate_type:nobles_estate
+			MULT = 0.25 CAP = 5000 IS_BURGHER = no
+		}
+		mnt_stock_crash_estate_stress_pass = {
+			PREFIX = commoner ESTATE = estate_type:peasants_estate
+			MULT = 0.25 CAP = 5000 IS_BURGHER = no
+		}
+		mnt_stock_crash_hub_shock = yes
+	}
+	if = {
+		limit = {
+			local_var:mnt_sw_run_crash = 1
+			has_variable_map = mnt_stock_shares_map
+			has_variable_list = mnt_stock_shareholders
+		}
+		every_in_list = {
+			variable = mnt_stock_shareholders
+			limit = { mnt_stock_gui_is_listed_company = yes NOT = { this = scope:mnt_sw_crash_co } }
+			save_temporary_scope_as = mnt_sw_domino_bank
+			mnt_stock_crash_bank_domino_eval = yes
+		}
+	}
+	if = {
+		limit = { local_var:mnt_sw_run_crash = 1 mnt_stock_market_debug_logging = yes }
+		debug_log = "MNT-StockWealth [GetCurrentYear] CRASH-SUMMARY company=[THIS.GetCountry.GetTag] src=[SCOPE.GetLocalVariable('mnt_sw_source_code').GetValue|0] holders_hit=[SCOPE.GetLocalVariable('mnt_sw_burgher_holders_hit').GetValue|0] burgher_total=[SCOPE.GetLocalVariable('mnt_sw_burgher_grand_total').GetValue|1] hub_shock=[SCOPE.GetLocalVariable('mnt_sw_hub_shock').GetValue|1] bank_dominoes=[SCOPE.GetLocalVariable('mnt_sw_domino_cnt').GetValue|0]"
+	}
+}
+
+# ==============================================================================
+# Sovereign Default Crashes & Pending Loot Crash Flush
+# ==============================================================================
+
+# Scope: country (company). Shared post-shock contagion + share-price/cap repricing + stale bid clear.
+# In: local_var:mnt_sw_pre_price, local_var:mnt_sw_loss_per_share, local_var:mnt_sw_post_price.
+# Params: SOURCE_CODE (numeric/local), FORCE_LAST_TRADE (yes|no - burst crash forces last_trade_price).
+mnt_stock_crash_reprice_after_shock = {
+	set_local_variable = { name = mnt_sw_is_collapse value = 0 }
+	set_local_variable = { name = mnt_sw_source_code value = $SOURCE_CODE$ }
+	set_local_variable = { name = mnt_sw_credit_price value = mnt_stock_company_credit_price }
+	mnt_stock_apply_crash_contagion = yes
+	set_variable = { name = mnt_stock_share_price value = local_var:mnt_sw_post_price }
+	mnt_stock_ob_update_market_cap = yes
+	if = {
+		limit = {
+			OR = {
+				always = $FORCE_LAST_TRADE$
+				AND = { has_variable = mnt_stock_last_trade_price var:mnt_stock_last_trade_price > 0 }
+			}
+		}
+		set_variable = { name = mnt_stock_last_trade_price value = local_var:mnt_sw_post_price }
+	}
+	mnt_stock_clear_stale_crash_bids = yes
+}
+
+# Scope: country (company). Applies 50%-capped loss per share shock, contagion, and repricing.
+# In: RAW_LOSS_LOCAL, SOURCE_CODE.
+mnt_stock_crash_apply_capped_reprice = {
+	set_local_variable = { name = mnt_sw_pre_price value = mnt_stock_current_share_price }
+	set_local_variable = {
+		name = mnt_sw_half_px
+		value = { value = local_var:mnt_sw_pre_price multiply = 0.50 }
+	}
+	# Cap single-shock share-price loss at 50% (raw_loss max = half_px) and floor post-price at 0.5d.
+	set_local_variable = {
+		name = mnt_sw_loss_per_share
+		value = { value = local_var:$RAW_LOSS_LOCAL$ max = local_var:mnt_sw_half_px min = 0 }
+	}
+	set_local_variable = {
+		name = mnt_sw_post_price
+		value = { value = local_var:mnt_sw_pre_price subtract = local_var:mnt_sw_loss_per_share }
+	}
+	set_local_variable = {
+		name = mnt_sw_post_price
+		value = { value = local_var:mnt_sw_post_price min = 0.5 }
+	}
+	mnt_stock_crash_reprice_after_shock = { SOURCE_CODE = $SOURCE_CODE$ FORCE_LAST_TRADE = no }
+}
+
+# Bank scope. Called from mnt_bank_apply_default_consequences on sovereign bankruptcy.
+# Expects local_var:mnt_exposed_debt and local_var:mnt_sw_default_severe (1=bank_run_crisis, 0=liquidity_crunch).
+mnt_stock_on_sovereign_default_crash = {
+	if = {
+		limit = { mnt_stock_gui_is_listed_company = yes }
+		if = {
+			limit = { local_var:mnt_sw_default_severe = 1 }
+			set_local_variable = { name = mnt_sw_sd_drop value = 0.32 }
+			# Multi-year post-default skepticism hangover so sentiment doesn't snap back in a few months.
+			mnt_stock_set_var_floor = { VAR = mnt_stock_crash_hangover FLOOR = 48 }
+			# Track worst default severity across all exposed creditor banks so regional exchange bear-market
+			# contagion runs ONCE after the exposed-bank loop (independent of arbitrary creditor list order).
+			set_local_variable = { name = mnt_sw_max_severe value = 1 }
+		}
+		else = {
+			set_local_variable = { name = mnt_sw_sd_drop value = 0.14 }
+			mnt_stock_set_var_floor = { VAR = mnt_stock_crash_hangover FLOOR = 24 }
+		}
+		mnt_stock_crash_apply_sent_drop = {
+			DROP_LOCAL = mnt_sw_sd_drop FLOOR = 0.50
+			PREV_LOCAL = mnt_sw_sd_prev_sent NEW_LOCAL = mnt_sw_sd_new_sent
+		}
+		if = {
+			limit = { mnt_stock_market_debug_logging = yes }
+			scope:mnt_defaulter = {
+				debug_log = "MNT-StockWealth [GetCurrentYear] SOV-DEFAULT-HIT bank=[PREV.GetCountry.GetTag] defaulter=[THIS.GetCountry.GetTag] severe=[SCOPE.GetLocalVariable('mnt_sw_default_severe').GetValue|0] exposed_debt=[SCOPE.GetLocalVariable('mnt_exposed_debt').GetValue|1] prev_sent=[SCOPE.GetLocalVariable('mnt_sw_sd_prev_sent').GetValue|2] new_sent=[SCOPE.GetLocalVariable('mnt_sw_sd_new_sent').GetValue|2]"
+			}
+		}
+		if = {
+			limit = { local_var:mnt_sw_default_severe = 1 }
+			mnt_stock_fs_read_pos_or = { LOCAL = mnt_sw_sd_shares VAR = mnt_stock_total_shares DEFAULT = 100 }
+			set_local_variable = {
+				name = mnt_sw_sd_raw_loss
+				value = { value = local_var:mnt_exposed_debt divide = local_var:mnt_sw_sd_shares }
+			}
+			mnt_stock_crash_apply_capped_reprice = { RAW_LOSS_LOCAL = mnt_sw_sd_raw_loss SOURCE_CODE = 3 }
+		}
+	}
+}
+
+# Scope: country (listed company in defaulter's market). Applies regional bear-market hit if not already directly exposed.
+mnt_stock_sd_hub_hit_one = {
+	save_temporary_scope_as = mnt_sw_sd_cand
+	set_local_variable = { name = mnt_sw_sd_exp value = 0 }
+	scope:mnt_defaulter = {
+		if = {
+			limit = { is_target_in_variable_list = { name = mnt_tmp_exposed_banks target = scope:mnt_sw_sd_cand } }
+			set_local_variable = { name = mnt_sw_sd_exp value = 1 }
+		}
+	}
+	if = {
+		limit = { local_var:mnt_sw_sd_exp = 0 }
+		change_local_variable = { name = mnt_sw_sd_hub_hits add = 1 }
+		if = {
+			limit = { has_variable = mnt_stock_sentiment var:mnt_stock_sentiment > 0.55 }
+			mnt_stock_crash_apply_sent_drop = {
+				DROP_LOCAL = mnt_sw_sd_hub_drop FLOOR = 0.55
+				PREV_LOCAL = mnt_sw_sd_p NEW_LOCAL = mnt_sw_sd_n
+			}
+		}
+		mnt_stock_set_var_floor = { VAR = mnt_stock_crash_hangover FLOOR = 18 }
+	}
+}
+
+# Defaulter scope (scope:mnt_defaulter). Called ONCE after evaluating all exposed creditor banks in mnt_bank_handle_bankruptcy.
+# Applies regional exchange bear-market sentiment contagion using the worst severity (local_var:mnt_sw_max_severe),
+# and only consumes the 365-day market cooldown when at least 1 listed company in that market was actually affected.
+mnt_stock_apply_sovereign_default_hub_contagion = {
+	set_local_variable = { name = mnt_sw_sd_hub_hits value = 0 }
+	# Only major sovereigns (>=10 trade+tax income) trigger regional exchange bear contagion, on a 365-day per-market cooldown.
+	if = {
+		limit = {
+			has_global_variable_list = mnt_stock_listed_companies
+			exists = scope:mnt_defaulter
+			scope:mnt_defaulter = {
+				country_exists = this
+				NOT = { country_type = building }
+				monthly_income_trade_and_tax >= 10
+				exists = capital.market.location
+			}
+			scope:mnt_defaulter.capital.market.location = { NOT = { has_variable = mnt_sw_sd_hub_cd } }
+		}
+		scope:mnt_defaulter.capital.market = { save_temporary_scope_as = mnt_sw_sd_mkt }
+		set_local_variable = { name = mnt_sw_sd_hub_drop value = 0.08 }
+		if = {
+			limit = { has_local_variable = mnt_sw_max_severe local_var:mnt_sw_max_severe = 1 }
+			set_local_variable = { name = mnt_sw_sd_hub_drop value = 0.14 }
+		}
+		every_in_global_list = {
+			variable = mnt_stock_listed_companies
+			limit = {
+				country_exists = this
+				exists = capital
+				capital.market ?= scope:mnt_sw_sd_mkt
+			}
+			mnt_stock_sd_hub_hit_one = yes
+		}
+	}
+	if = {
+		limit = { local_var:mnt_sw_sd_hub_hits > 0 }
+		scope:mnt_defaulter.capital.market.location = {
+			set_variable = { name = mnt_sw_sd_hub_cd value = 1 days = 365 }
+		}
+	}
+	if = {
+		limit = {
+			local_var:mnt_sw_sd_hub_hits > 0
+			exists = scope:mnt_defaulter.capital.market.owner
+			scope:mnt_defaulter.capital.market.owner = {
+				country_exists = this
+				is_ai = no
+				NOR = { has_variable = mnt_ev_default_cd has_variable = mnt_ev_crash_kind }
+			}
+		}
+		scope:mnt_defaulter = { save_scope_as = mnt_ev_co }
+		scope:mnt_defaulter.capital.market.owner = {
+			set_variable = { name = mnt_ev_default_cd value = 1 days = 365 }
+			set_variable = { name = mnt_ev_crash_kind value = 3 }
+			set_variable = { name = mnt_ev_crash_loss value = 0 }
+			trigger_event_non_silently = { id = mnt_stock_ev.10 }
+		}
+	}
+}

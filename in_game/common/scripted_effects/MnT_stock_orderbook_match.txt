@@ -1,0 +1,666 @@
+﻿# MnT Stock Market Orderbook - Matching Engine
+
+# ==============================================================================
+# Top-of-Book Selection Helpers (Unified Bid / Ask Loaders)
+# ==============================================================================
+
+# Scope: any. Removes $TARGET$ from local variable map $MAP$ if present.
+mnt_stock_ob_rm_sort_key = {
+	if = {
+		limit = { mnt_ops_has_lmap_key = { MAP = $MAP$ KEY = $TARGET$ } }
+		remove_from_local_variable_map = { name = $MAP$ key = $TARGET$ }
+	}
+}
+
+# Scope: country (company). Reduces $ACTOR$'s resting order by $FILL_QTY$ and removes sort key when exhausted.
+mnt_stock_match_reduce_order = {
+	$ACTOR$ = { save_temporary_scope_as = mnt_stock_order_actor }
+	set_local_variable = {
+		name = mnt_stock_order_qty
+		value = { value = local_var:$ORD_QTY$ subtract = local_var:$FILL_QTY$ }
+	}
+	set_local_variable = { name = mnt_stock_order_price value = local_var:$ORD_PX$ }
+	set_local_variable = { name = mnt_stock_order_is_burgher value = local_var:$WALLET$ }
+	$SETTER$ = yes
+	if = {
+		limit = { local_var:$REM_CHK$ < 1 }
+		mnt_stock_ob_rm_sort_key = { MAP = $SORT_MAP$ TARGET = $ACTOR$ }
+	}
+}
+
+# Scope: country (company). Unified top-bid picker using cached mnt_ob_sort_bid (EXCLUDE_SELF = yes for Case B).
+mnt_stock_ob_pick_top_bid = {
+	set_local_variable = { name = mnt_ob_top_picked value = 0 }
+	ordered_in_list = {
+		variable = mnt_stock_bidders
+		limit = {
+			country_exists = this
+			mnt_ops_has_lmap_key = { MAP = mnt_ob_sort_bid KEY = this }
+			trigger_if = {
+				limit = { always = $EXCLUDE_SELF$ }
+				NOT = { this = scope:mnt_stock_match_co }
+			}
+		}
+		# Highest bid first; +0.0001 tiebreaker gives human players priority at equal prices.
+		order_by = {
+			value = "local_variable_map(mnt_ob_sort_bid|this)"
+			if = { limit = { is_ai = no } add = 0.0001 }
+		}
+		max = 1
+		check_range_bounds = no
+		save_temporary_scope_as = $TARGET_SCOPE$
+		save_temporary_scope_as = mnt_ob_key
+		set_local_variable = { name = mnt_ob_top_picked value = 1 }
+	}
+	if = {
+		limit = {
+			local_var:mnt_ob_top_picked = 1
+			mnt_stock_has_map_key = { MAP = mnt_stock_bid_qty_map KEY = scope:mnt_ob_key }
+		}
+		set_local_variable = { name = $PREFIX$_has value = 1 }
+		set_local_variable = { name = $PREFIX$_price value = "local_variable_map(mnt_ob_sort_bid|scope:mnt_ob_key)" }
+		set_local_variable = { name = $PREFIX$_qty value = "variable_map(mnt_stock_bid_qty_map|scope:mnt_ob_key)" }
+		set_local_variable = { name = $PREFIX$_is_b value = mnt_stock_val_bid_wallet }
+	}
+}
+
+# Scope: country (company). Unified top-ask picker using cached mnt_ob_sort_ask (CASE_C = yes excludes self & frozen).
+mnt_stock_ob_pick_top_ask = {
+	# Allow the same country to match its own ask only when bid and ask come from different wallets (e.g. Crown vs Burghers).
+	if = {
+		limit = { NOT = { always = $CASE_C$ } }
+		set_local_variable = { name = mnt_match_allow_self_ask value = 0 }
+		if = {
+			limit = {
+				local_var:mnt_match_bid_has = 1
+				mnt_ops_has_lmap_key = { MAP = mnt_ob_sort_ask KEY = scope:mnt_match_bidder }
+			}
+			mnt_stock_ob_read_map = { ACTOR = scope:mnt_match_bidder GETTER = mnt_stock_val_ask_wallet OUT = mnt_match_bidder_ask_w }
+			if = {
+				limit = { local_var:mnt_match_bidder_ask_w != local_var:mnt_match_bid_is_b }
+				set_local_variable = { name = mnt_match_allow_self_ask value = 1 }
+			}
+		}
+	}
+	set_local_variable = { name = mnt_ob_top_picked value = 0 }
+	ordered_in_list = {
+		variable = mnt_stock_askers
+		limit = {
+			country_exists = this
+			mnt_ops_has_lmap_key = { MAP = mnt_ob_sort_ask KEY = this }
+			trigger_if = { limit = { always = $CASE_C$ } mnt_stock_ob_case_c_ask_ok = yes }
+			trigger_else = { mnt_stock_ob_ask_eligible_for_top = yes }
+		}
+		# Negate ask price so ordered_in_list picks lowest ask; +0.0001 gives human players tiebreak priority.
+		order_by = {
+			value = "local_variable_map(mnt_ob_sort_ask|this)"
+			multiply = -1
+			if = { limit = { is_ai = no } add = 0.0001 }
+		}
+		max = 1
+		check_range_bounds = no
+		save_temporary_scope_as = $TARGET_SCOPE$
+		save_temporary_scope_as = mnt_ob_key
+		set_local_variable = { name = mnt_ob_top_picked value = 1 }
+	}
+	if = {
+		limit = {
+			local_var:mnt_ob_top_picked = 1
+			mnt_stock_has_map_key = { MAP = mnt_stock_ask_qty_map KEY = scope:mnt_ob_key }
+		}
+		set_local_variable = { name = $PREFIX$_is_b value = mnt_stock_val_ask_wallet }
+		mnt_stock_ob_get_wallet_shares = { ACTOR = scope:mnt_ob_key WALLET = local_var:$PREFIX$_is_b }
+		set_local_variable = { name = $PREFIX$_held value = local_var:mnt_ob_share_held }
+		if = {
+			limit = { local_var:$PREFIX$_held >= 1 }
+			set_local_variable = { name = $PREFIX$_has value = 1 }
+			set_local_variable = { name = $PREFIX$_price value = "local_variable_map(mnt_ob_sort_ask|scope:mnt_ob_key)" }
+			set_local_variable = { name = $PREFIX$_qty value = "variable_map(mnt_stock_ask_qty_map|scope:mnt_ob_key)" }
+		}
+	}
+}
+
+# ==============================================================================
+# Case A: Order Book Cross (Highest Bid >= Lowest Ask)
+# ==============================================================================
+
+# Scope: country (company). Cancels a blocked/unaffordable resting bid and notifies human if applicable.
+mnt_stock_match_cancel_blocked_bid = {
+	$ACTOR$ = { save_temporary_scope_as = mnt_ob_notif_actor }
+	set_local_variable = { name = mnt_ob_notif_wallet value = local_var:$WALLET$ }
+	set_local_variable = { name = mnt_ob_notif_reason value = 1 }
+	if = {
+		limit = { $BLOCKED$ = 1 NOT = { scope:mnt_ob_notif_actor = scope:mnt_stock_match_co } }
+		scope:mnt_ob_notif_actor = { save_temporary_scope_as = mnt_stock_check_buyer }
+		if = {
+			limit = { mnt_stock_is_embargoed_pair_fast = yes }
+			set_local_variable = { name = mnt_ob_notif_reason value = 4 }
+		}
+	}
+	mnt_stock_ob_notify_human_cancel = yes
+	mnt_stock_ob_prep_clear_order = { ACTOR = scope:mnt_ob_notif_actor WALLET = local_var:mnt_ob_notif_wallet }
+	mnt_stock_set_bid = yes
+	mnt_stock_ob_rm_sort_key = { MAP = mnt_ob_sort_bid TARGET = scope:mnt_ob_notif_actor }
+	set_local_variable = { name = mnt_stock_match_dirty value = 1 }
+	set_local_variable = { name = mnt_stock_match_active value = 1 }
+}
+
+# Scope: country (company). Stages common book-trade locals for mnt_stock_ob_settle_book_trade & price update.
+mnt_stock_ob_stage_trade_locals = {
+	$BUYER$ = { save_temporary_scope_as = mnt_ob_trade_buyer }
+	$SELLER$ = { save_temporary_scope_as = mnt_ob_trade_seller }
+	set_local_variable = { name = mnt_ob_trade_qty value = local_var:$QTY$ }
+	set_local_variable = { name = mnt_ob_trade_px value = local_var:$PX$ }
+	set_local_variable = { name = mnt_ob_buyer_wallet value = $BUY_W$ }
+	set_local_variable = { name = mnt_ob_seller_wallet value = $SELL_W$ }
+	set_local_variable = { name = mnt_ob_seller_held value = local_var:$HELD$ }
+	set_local_variable = { name = mnt_ob_trade_cur_px value = local_var:$CUR_PX$ }
+}
+
+# Scope: country (company). Settles validated Case A trade, reduces both orders, notifies, and updates trade price.
+mnt_stock_match_case_a_settle = {
+	mnt_stock_ob_stage_trade_locals = {
+		BUYER = scope:mnt_match_bidder SELLER = scope:mnt_match_asker
+		QTY = mnt_match_qty PX = mnt_match_exec_price
+		BUY_W = local_var:mnt_match_bid_is_b SELL_W = local_var:mnt_match_ask_is_b
+		HELD = mnt_match_ask_held CUR_PX = mnt_ob_cur_px
+	}
+	mnt_stock_ob_settle_book_trade = { RETURN_ESCROW = yes LOG_BUYBACK = yes SORT_PIE = no }
+	mnt_stock_match_reduce_order = {
+		ACTOR = scope:mnt_match_bidder ORD_QTY = mnt_match_bid_qty FILL_QTY = mnt_match_qty
+		ORD_PX = mnt_match_bid_price WALLET = mnt_match_bid_is_b
+		SETTER = mnt_stock_set_bid REM_CHK = mnt_stock_order_qty SORT_MAP = mnt_ob_sort_bid
+	}
+	mnt_stock_match_reduce_order = {
+		ACTOR = scope:mnt_match_asker ORD_QTY = mnt_match_ask_qty FILL_QTY = mnt_match_qty
+		ORD_PX = mnt_match_ask_price WALLET = mnt_match_ask_is_b
+		SETTER = mnt_stock_set_ask REM_CHK = mnt_stock_ask_clamped_qty SORT_MAP = mnt_ob_sort_ask
+	}
+	mnt_stock_ob_emit_fill_notify = {
+		ACTOR = scope:mnt_match_bidder WALLET = mnt_match_bid_is_b
+		ORD_QTY = mnt_match_bid_qty FILL_QTY = mnt_match_qty
+		SIDE = 1 PX = mnt_match_exec_price
+	}
+	mnt_stock_ob_emit_fill_notify = {
+		ACTOR = scope:mnt_match_asker WALLET = mnt_match_ask_is_b
+		ORD_QTY = mnt_match_ask_qty FILL_QTY = mnt_match_qty
+		SIDE = 2 PX = mnt_match_exec_price
+	}
+	mnt_stock_ob_update_trade_price = yes
+	if = {
+		limit = { mnt_stock_market_debug_logging = yes }
+		scope:mnt_match_bidder = {
+			debug_log = "MNT-Stock [GetCurrentYear] BOOK-MATCH buyer=[THIS.GetCountry.GetTag] buyer_burgher=[SCOPE.GetLocalVariable('mnt_match_bid_is_b').GetValue] seller_burgher=[SCOPE.GetLocalVariable('mnt_match_ask_is_b').GetValue] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_match_qty').GetValue] exec_price=[SCOPE.GetLocalVariable('mnt_match_exec_price').GetValue] gross=[SCOPE.GetLocalVariable('mnt_ob_gross').GetValue]"
+		}
+	}
+	if = {
+		limit = { NOT = { has_local_variable = mnt_stock_defer_inv_refresh } }
+		scope:mnt_match_bidder = { mnt_stock_refresh_investor_summary = yes }
+		scope:mnt_match_asker = { mnt_stock_refresh_investor_summary = yes }
+	}
+	set_local_variable = { name = mnt_stock_match_dirty value = 1 }
+	set_local_variable = { name = mnt_stock_match_active value = 1 }
+}
+
+# Scope: country (company). Evaluates and executes Case A if top bid >= top ask.
+mnt_stock_match_case_a = {
+	set_local_variable = { name = mnt_match_handled value = 1 }
+	# Execution price clamps last share price into [ask, bid] (EU5: min=floor, max=ceiling).
+	set_local_variable = {
+		name = mnt_match_exec_price
+		value = {
+			value = local_var:mnt_ob_cur_px
+			min = local_var:mnt_match_ask_price
+			max = local_var:mnt_match_bid_price
+			min = 0.5
+		}
+	}
+	# Fill quantity is min(bid_qty, ask_qty, ask_held); in EU5 script values, max acts as ceiling.
+	set_local_variable = {
+		name = mnt_match_qty
+		value = {
+			value = local_var:mnt_match_bid_qty
+			max = local_var:mnt_match_ask_qty
+			max = local_var:mnt_match_ask_held
+			min = 0
+		}
+	}
+	if = {
+		limit = { local_var:mnt_match_qty >= 1 }
+		set_local_variable = {
+			name = mnt_match_full_cost
+			value = { value = local_var:mnt_match_qty multiply = local_var:mnt_match_exec_price multiply = 1.01 }
+		}
+		mnt_stock_ob_read_map = { ACTOR = scope:mnt_match_bidder GETTER = mnt_stock_val_bid_escrow OUT = mnt_match_escrow }
+		scope:mnt_match_bidder = { save_temporary_scope_as = mnt_stock_check_buyer }
+		set_local_variable = { name = mnt_stock_chk_bid_flag value = local_var:mnt_match_bid_is_b }
+		set_local_variable = { name = mnt_match_blocked value = 0 }
+		if = {
+			limit = { mnt_stock_bidder_is_blocked = yes }
+			set_local_variable = { name = mnt_match_blocked value = 1 }
+		}
+		if = {
+			limit = { local_var:mnt_match_blocked = 0 local_var:mnt_match_escrow >= local_var:mnt_match_full_cost }
+			mnt_stock_match_case_a_settle = yes
+		}
+		else = {
+			mnt_stock_match_cancel_blocked_bid = {
+				ACTOR = scope:mnt_match_bidder WALLET = mnt_match_bid_is_b BLOCKED = local_var:mnt_match_blocked
+			}
+		}
+	}
+}
+
+# ==============================================================================
+# Case B: Public Float Fills Top Non-Self Standing Bid >= Share Price
+# ==============================================================================
+
+# Scope: country (company). Picks top non-self bidder and attempts Case B float fill.
+mnt_stock_match_case_b = {
+	set_local_variable = { name = mnt_match_b_has value = 0 }
+	set_local_variable = { name = mnt_match_b_price value = 0 }
+	set_local_variable = { name = mnt_match_b_qty value = 0 }
+	set_local_variable = { name = mnt_match_b_is_b value = 0 }
+	if = {
+		limit = { NOT = { scope:mnt_match_bidder = scope:mnt_stock_match_co } }
+		scope:mnt_match_bidder = { save_temporary_scope_as = mnt_match_b_bidder }
+		set_local_variable = { name = mnt_match_b_has value = 1 }
+		set_local_variable = { name = mnt_match_b_price value = local_var:mnt_match_bid_price }
+		set_local_variable = { name = mnt_match_b_qty value = local_var:mnt_match_bid_qty }
+		set_local_variable = { name = mnt_match_b_is_b value = local_var:mnt_match_bid_is_b }
+	}
+	else_if = {
+		limit = { has_variable_map = mnt_stock_bid_price_map }
+		mnt_stock_ob_pick_top_bid = { EXCLUDE_SELF = yes TARGET_SCOPE = mnt_match_b_bidder PREFIX = mnt_match_b }
+	}
+	if = {
+		limit = { local_var:mnt_match_b_has = 1 local_var:mnt_match_b_price >= local_var:mnt_ob_cur_px }
+		set_local_variable = { name = mnt_match_handled value = 1 }
+		set_local_variable = {
+			name = mnt_float_fill_qty
+			value = { value = local_var:mnt_match_b_qty max = var:mnt_stock_public_float min = 0 }
+		}
+		# Float buys charge 2% brokerage (vs 1% on book escrow), so combine escrow + live wallet to size fill.
+		set_local_variable = {
+			name = mnt_float_one_cost
+			value = { value = local_var:mnt_ob_cur_px multiply = 1.02 }
+		}
+		mnt_stock_ob_read_map = { ACTOR = scope:mnt_match_b_bidder GETTER = mnt_stock_val_bid_escrow OUT = mnt_float_escrow }
+		scope:mnt_match_b_bidder = { save_temporary_scope_as = mnt_stock_check_buyer }
+		set_local_variable = { name = mnt_stock_chk_bid_flag value = local_var:mnt_match_b_is_b }
+		set_local_variable = { name = mnt_float_blocked value = 0 }
+		if = {
+			limit = { mnt_stock_bidder_is_blocked = yes }
+			set_local_variable = { name = mnt_float_blocked value = 1 }
+		}
+		scope:mnt_match_b_bidder = { save_temporary_scope_as = mnt_stock_order_actor }
+		set_local_variable = { name = mnt_stock_bid_flag value = local_var:mnt_match_b_is_b }
+		mnt_stock_escrow_get_wallet = yes
+		set_local_variable = {
+			name = mnt_float_total_cash
+			value = { value = local_var:mnt_float_escrow add = local_var:mnt_stock_escrow_wallet }
+		}
+		set_local_variable = {
+			name = mnt_float_afford_qty
+			value = {
+				value = local_var:mnt_float_total_cash divide = local_var:mnt_float_one_cost floor = yes
+				min = 0
+			}
+		}
+		if = {
+			limit = { local_var:mnt_float_blocked = 0 local_var:mnt_float_afford_qty >= 1 }
+			if = {
+				limit = { local_var:mnt_float_afford_qty < local_var:mnt_float_fill_qty }
+				set_local_variable = { name = mnt_float_fill_qty value = local_var:mnt_float_afford_qty }
+			}
+			mnt_stock_ob_clamp_float_qty = { QTY = mnt_float_fill_qty PX = mnt_ob_cur_px CASH = mnt_float_total_cash }
+		}
+		else = { set_local_variable = { name = mnt_float_fill_qty value = 0 } }
+		if = {
+			limit = { local_var:mnt_float_fill_qty >= 1 }
+			scope:mnt_match_b_bidder = { save_temporary_scope_as = mnt_stock_order_actor }
+			mnt_stock_escrow_return_bid = yes
+			save_temporary_scope_as = mnt_stock_company
+			scope:mnt_match_b_bidder = { save_temporary_scope_as = mnt_stock_buyer }
+			set_local_variable = { name = mnt_stock_trade_qty value = local_var:mnt_float_fill_qty }
+			set_local_variable = { name = mnt_stock_buy_ok value = 0 }
+			set_local_variable = { name = mnt_ob_gold_wallet value = local_var:mnt_match_b_is_b }
+			mnt_stock_float_exec_buy_wallet = yes
+			if = {
+				limit = { local_var:mnt_stock_buy_ok = 1 }
+				set_variable = { name = mnt_stock_last_trade_price value = mnt_stock_current_share_price }
+				set_variable = { name = mnt_stock_traded_this_month value = 1 }
+				mnt_stock_match_reduce_order = {
+					ACTOR = scope:mnt_match_b_bidder ORD_QTY = mnt_match_b_qty FILL_QTY = mnt_float_fill_qty
+					ORD_PX = mnt_match_b_price WALLET = mnt_match_b_is_b
+					SETTER = mnt_stock_set_bid REM_CHK = mnt_stock_order_qty SORT_MAP = mnt_ob_sort_bid
+				}
+				mnt_stock_ob_emit_fill_notify = {
+					ACTOR = scope:mnt_match_b_bidder WALLET = mnt_match_b_is_b
+					ORD_QTY = mnt_match_b_qty FILL_QTY = mnt_float_fill_qty
+					SIDE = 1 PX = mnt_ob_cur_px
+				}
+				set_local_variable = { name = mnt_stock_match_dirty value = 1 }
+				set_local_variable = { name = mnt_stock_match_active value = 1 }
+			}
+			else = {
+				mnt_stock_match_cancel_blocked_bid = {
+					ACTOR = scope:mnt_match_b_bidder WALLET = mnt_match_b_is_b BLOCKED = 0
+				}
+			}
+		}
+		else = {
+			mnt_stock_match_cancel_blocked_bid = {
+				ACTOR = scope:mnt_match_b_bidder WALLET = mnt_match_b_is_b BLOCKED = local_var:mnt_float_blocked
+			}
+		}
+	}
+}
+
+# ==============================================================================
+# Case C: Public Float Absorbs Deep Fire-Sale Ask (<= 96% Share Price, Once/Month)
+# ==============================================================================
+
+# Scope: country (company). Executes Case C fire-sale absorption or rolls back on failure.
+mnt_stock_match_case_c_execute = {
+	mnt_bank_read_pos = { LOCAL = mnt_case_c_prev_last_px VAR = mnt_stock_last_trade_price }
+	mnt_lflag_if = { OUT = mnt_case_c_had_traded COND = has_variable VAL = mnt_stock_traded_this_month }
+	set_variable = { name = mnt_stock_share_price value = local_var:mnt_case_c_after }
+	save_temporary_scope_as = mnt_stock_company
+	scope:mnt_match_c_asker = { save_temporary_scope_as = mnt_stock_seller }
+	set_local_variable = { name = mnt_stock_trade_qty value = local_var:mnt_float_abs_qty }
+	set_local_variable = { name = mnt_stock_skip_sell_slippage value = 1 }
+	set_local_variable = { name = mnt_ob_gold_wallet value = local_var:mnt_match_c_is_b }
+	mnt_stock_float_exec_sell_wallet = yes
+	remove_local_variable = mnt_stock_skip_sell_slippage
+	if = {
+		limit = { local_var:mnt_stock_sell_ok = 1 }
+		set_variable = { name = mnt_stock_case_c_used_month value = 1 }
+		set_variable = { name = mnt_stock_last_trade_price value = var:mnt_stock_share_price }
+		set_variable = { name = mnt_stock_traded_this_month value = 1 }
+		mnt_stock_ob_update_market_cap = yes
+		if = {
+			limit = { mnt_stock_market_debug_logging = yes }
+			debug_log = "MNT-Stock [GetCurrentYear] CASE-C-ABSORB company=[THIS.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_float_abs_qty').GetValue|0] pre=[SCOPE.GetLocalVariable('mnt_case_c_pre_price').GetValue|2] ask=[SCOPE.GetLocalVariable('mnt_match_c_price').GetValue|2] floor=[SCOPE.GetLocalVariable('mnt_case_c_floor').GetValue|2] after=[SCOPE.GetLocalVariable('mnt_case_c_after').GetValue|2]"
+		}
+		mnt_stock_match_reduce_order = {
+			ACTOR = scope:mnt_match_c_asker ORD_QTY = mnt_match_c_qty FILL_QTY = mnt_float_abs_qty
+			ORD_PX = mnt_match_c_price WALLET = mnt_match_c_is_b
+			SETTER = mnt_stock_set_ask REM_CHK = mnt_stock_ask_clamped_qty SORT_MAP = mnt_ob_sort_ask
+		}
+		mnt_stock_ob_emit_fill_notify = {
+			ACTOR = scope:mnt_match_c_asker WALLET = mnt_match_c_is_b
+			ORD_QTY = mnt_match_c_qty FILL_QTY = mnt_float_abs_qty
+			SIDE = 2 PX = mnt_case_c_after
+		}
+		set_local_variable = { name = mnt_stock_match_dirty value = 1 }
+		set_local_variable = { name = mnt_stock_match_active value = 1 }
+	}
+	else = {
+		set_variable = { name = mnt_stock_share_price value = local_var:mnt_case_c_pre_price }
+		if = {
+			limit = { local_var:mnt_case_c_prev_last_px > 0 }
+			set_variable = { name = mnt_stock_last_trade_price value = local_var:mnt_case_c_prev_last_px }
+		}
+		if = {
+			limit = { local_var:mnt_case_c_had_traded = 0 has_variable = mnt_stock_traded_this_month }
+			remove_variable = mnt_stock_traded_this_month
+		}
+		mnt_stock_ob_update_market_cap = yes
+	}
+}
+
+# Scope: country (company). Picks lowest non-self non-frozen asker and runs Case C.
+mnt_stock_match_case_c = {
+	set_local_variable = { name = mnt_match_c_has value = 0 }
+	set_local_variable = { name = mnt_match_c_price value = 0 }
+	set_local_variable = { name = mnt_match_c_qty value = 0 }
+	set_local_variable = { name = mnt_match_c_is_b value = 0 }
+	set_local_variable = { name = mnt_match_c_held value = 0 }
+	if = {
+		limit = {
+			NOT = { scope:mnt_match_asker = scope:mnt_stock_match_co }
+			mnt_stock_gui_actor_not_frozen = { ACTOR = scope:mnt_match_asker }
+		}
+		scope:mnt_match_asker = { save_temporary_scope_as = mnt_match_c_asker }
+		set_local_variable = { name = mnt_match_c_has value = 1 }
+		set_local_variable = { name = mnt_match_c_price value = local_var:mnt_match_ask_price }
+		set_local_variable = { name = mnt_match_c_qty value = local_var:mnt_match_ask_qty }
+		set_local_variable = { name = mnt_match_c_is_b value = local_var:mnt_match_ask_is_b }
+		set_local_variable = { name = mnt_match_c_held value = local_var:mnt_match_ask_held }
+	}
+	else = {
+		mnt_stock_ob_pick_top_ask = { CASE_C = yes TARGET_SCOPE = mnt_match_c_asker PREFIX = mnt_match_c }
+	}
+	if = {
+		limit = {
+			local_var:mnt_match_c_has = 1
+			local_var:mnt_match_c_price <= { value = local_var:mnt_ob_cur_px multiply = 0.96 }
+		}
+		# Cap single-month fire-sale price drop at -8% from last month and -4% from current price.
+		set_local_variable = { name = mnt_case_c_pre_price value = local_var:mnt_ob_cur_px }
+		set_local_variable = { name = mnt_case_c_floor value = 0.5 }
+		if = {
+			limit = { has_variable = mnt_stock_prev_month_price var:mnt_stock_prev_month_price > 0 }
+			set_local_variable = {
+				name = mnt_case_c_floor_cap
+				value = { value = local_var:mnt_case_c_pre_price multiply = 0.96 min = 0.5 }
+			}
+			set_local_variable = {
+				name = mnt_case_c_floor
+				value = {
+					value = var:mnt_stock_prev_month_price
+					multiply = 0.92
+					max = local_var:mnt_case_c_floor_cap
+					min = 0.5
+				}
+			}
+		}
+		# Absorb up to 5 shares while preserving a 150d company treasury reserve.
+		set_local_variable = {
+			name = mnt_case_c_after
+			value = {
+				value = local_var:mnt_match_c_price
+				min = local_var:mnt_case_c_floor
+				max = local_var:mnt_case_c_pre_price
+			}
+		}
+		set_local_variable = {
+			name = mnt_float_abs_qty
+			value = {
+				value = gold subtract = 150 min = 0
+				divide = { value = local_var:mnt_case_c_after min = 0.5 }
+				floor = yes
+				max = local_var:mnt_match_c_qty
+				max = local_var:mnt_match_c_held
+				max = 5 min = 0
+			}
+		}
+		mnt_stock_ob_clamp_buyback_qty = { QTY = mnt_float_abs_qty UNIT_PX = mnt_case_c_after }
+		if = { limit = { local_var:mnt_float_abs_qty >= 1 } mnt_stock_match_case_c_execute = yes }
+	}
+}
+
+# ==============================================================================
+# Matching Loop Step, Post-Match Refresh & Public Entry Point
+# ==============================================================================
+
+# Scope: country (company). Executes one crossing iteration (pick bid/ask -> Case A -> Case B -> Case C).
+mnt_stock_match_step = {
+	set_local_variable = { name = mnt_stock_match_active value = 0 }
+	set_local_variable = { name = mnt_match_bid_has value = 0 }
+	set_local_variable = { name = mnt_match_ask_has value = 0 }
+	set_local_variable = { name = mnt_match_bid_price value = 0 }
+	set_local_variable = { name = mnt_match_ask_price value = 0 }
+	set_local_variable = { name = mnt_match_bid_is_b value = 0 }
+	set_local_variable = { name = mnt_match_ask_is_b value = 0 }
+	set_local_variable = { name = mnt_ob_cur_px value = mnt_stock_current_share_price }
+	if = {
+		limit = { has_variable_list = mnt_stock_bidders has_variable_map = mnt_stock_bid_price_map }
+		mnt_stock_ob_pick_top_bid = { EXCLUDE_SELF = no TARGET_SCOPE = mnt_match_bidder PREFIX = mnt_match_bid }
+	}
+	if = {
+		limit = { has_variable_list = mnt_stock_askers }
+		mnt_stock_ob_pick_top_ask = { CASE_C = no TARGET_SCOPE = mnt_match_asker PREFIX = mnt_match_ask }
+	}
+	# Priority order per step: Case A (book cross) -> Case B (float fills bid) -> Case C (company absorbs deep ask).
+	set_local_variable = { name = mnt_match_handled value = 0 }
+	if = {
+		limit = {
+			local_var:mnt_match_bid_has = 1
+			local_var:mnt_match_ask_has = 1
+			local_var:mnt_match_bid_price >= local_var:mnt_match_ask_price
+		}
+		mnt_stock_match_case_a = yes
+	}
+	if = {
+		limit = {
+			local_var:mnt_match_handled = 0
+			local_var:mnt_match_bid_has = 1
+			local_var:mnt_match_bid_price >= local_var:mnt_ob_cur_px
+			has_variable = mnt_stock_public_float
+			var:mnt_stock_public_float >= 1
+		}
+		mnt_stock_match_case_b = yes
+	}
+	if = {
+		limit = {
+			local_var:mnt_match_handled = 0
+			local_var:mnt_match_ask_has = 1
+			gold > 150
+			NOT = { has_local_variable = mnt_stock_skip_case_c }
+			NOT = { has_variable = mnt_stock_case_c_used_month }
+			local_var:mnt_match_ask_price <= { value = local_var:mnt_ob_cur_px multiply = 0.96 }
+		}
+		mnt_stock_match_case_c = yes
+	}
+}
+
+# Scope: country (company). Fast O(K) best_$SIDE$ refresh for uninspected AI companies if 32-step cap hit.
+mnt_stock_match_refresh_ai_best_side = {
+	set_variable = { name = mnt_stock_best_$SIDE$ value = 0 }
+	ordered_in_list = {
+		variable = $LIST$
+		limit = {
+			country_exists = this
+			mnt_ops_has_lmap_key = { MAP = $SORT_MAP$ KEY = this }
+		}
+		order_by = {
+			if = {
+				limit = { always = $IS_ASK$ }
+				value = "local_variable_map(mnt_ob_sort_ask|this)"
+				multiply = -1
+			}
+			else = { value = "local_variable_map(mnt_ob_sort_bid|this)" }
+		}
+		max = 1
+		check_range_bounds = no
+		save_temporary_scope_as = mnt_ob_key
+		if = {
+			limit = { always = $IS_ASK$ }
+			scope:mnt_stock_match_co = {
+				set_variable = { name = mnt_stock_best_ask value = "local_variable_map(mnt_ob_sort_ask|scope:mnt_ob_key)" }
+			}
+		}
+		else = {
+			scope:mnt_stock_match_co = {
+				set_variable = { name = mnt_stock_best_bid value = "local_variable_map(mnt_ob_sort_bid|scope:mnt_ob_key)" }
+			}
+		}
+	}
+}
+
+# Scope: country (company). Runs active orderbook sort, 32-step crossing loop, and post-match cleanup.
+mnt_stock_match_order_book_active = {
+	save_temporary_scope_as = mnt_stock_ob_co
+	# Keep temporary sort maps alive across the 32-step crossing loop to avoid re-reading variable maps.
+	set_local_variable = { name = mnt_ob_keep_sort_maps value = 1 }
+	mnt_stock_sort_order_book = yes
+	set_local_variable = { name = mnt_stock_match_dirty value = 0 }
+	set_local_variable = { name = mnt_stock_match_active value = 0 }
+	# Pre-check whether any of Case A / B / C can fire before entering the crossing loop.
+	if = {
+		limit = {
+			var:mnt_stock_best_bid > 0
+			var:mnt_stock_best_ask > 0
+			var:mnt_stock_best_bid >= var:mnt_stock_best_ask
+		}
+		set_local_variable = { name = mnt_stock_match_active value = 1 }
+	}
+	else_if = {
+		limit = {
+			var:mnt_stock_best_bid > 0
+			has_variable = mnt_stock_public_float
+			var:mnt_stock_public_float >= 1
+			var:mnt_stock_best_bid >= local_var:mnt_ob_cur_px
+		}
+		set_local_variable = { name = mnt_stock_match_active value = 1 }
+	}
+	else_if = {
+		limit = {
+			var:mnt_stock_best_ask > 0
+			gold > 150
+			NOT = { has_local_variable = mnt_stock_skip_case_c }
+			NOT = { has_variable = mnt_stock_case_c_used_month }
+			var:mnt_stock_best_ask <= { value = local_var:mnt_ob_cur_px multiply = 0.96 }
+		}
+		set_local_variable = { name = mnt_stock_match_active value = 1 }
+	}
+	if = {
+		limit = { local_var:mnt_stock_match_active = 1 }
+		set_local_variable = { name = mnt_ob_in_sort value = 1 }
+		while = {
+			count = 32
+			limit = { local_var:mnt_stock_match_active = 1 }
+			mnt_stock_match_step = yes
+		}
+		remove_local_variable = mnt_ob_in_sort
+	}
+	remove_local_variable = mnt_ob_keep_sort_maps
+	# Full GUI depth/sort only for viewed or human-watched companies; AI companies only refresh best bid/ask.
+	if = {
+		limit = { OR = { mnt_stock_company_is_viewed = yes mnt_stock_is_human_watched = yes } }
+		mnt_ops_clear_lmap = { MAP = mnt_ob_sort_bid }
+		mnt_ops_clear_lmap = { MAP = mnt_ob_sort_ask }
+		if = { limit = { local_var:mnt_stock_match_dirty = 1 } mnt_stock_sort_order_book = yes }
+		else = { mnt_stock_compute_depth_book = yes }
+	}
+	else = {
+		if = {
+			limit = { local_var:mnt_stock_match_dirty = 1 local_var:mnt_stock_match_active = 0 }
+			set_variable = { name = mnt_stock_best_bid value = local_var:mnt_match_bid_price }
+			set_variable = { name = mnt_stock_best_ask value = local_var:mnt_match_ask_price }
+		}
+		else_if = {
+			limit = { local_var:mnt_stock_match_dirty = 1 }
+			mnt_stock_match_refresh_ai_best_side = {
+				SIDE = bid LIST = mnt_stock_bidders
+				SORT_MAP = mnt_ob_sort_bid IS_ASK = no
+			}
+			mnt_stock_match_refresh_ai_best_side = {
+				SIDE = ask LIST = mnt_stock_askers
+				SORT_MAP = mnt_ob_sort_ask IS_ASK = yes
+			}
+		}
+		mnt_ops_clear_lmap = { MAP = mnt_ob_sort_bid }
+		mnt_ops_clear_lmap = { MAP = mnt_ob_sort_ask }
+	}
+}
+
+# Scope: country (company). Matches crossing Bids vs Asks and eligible Public Float orders.
+mnt_stock_match_order_book = {
+	save_temporary_scope_as = mnt_stock_match_co
+	if = {
+		limit = {
+			mnt_stock_gui_is_listed_company = yes
+			NOR = { has_variable_list = mnt_stock_bidders has_variable_list = mnt_stock_askers }
+		}
+		set_variable = { name = mnt_stock_best_bid value = 0 }
+		set_variable = { name = mnt_stock_best_ask value = 0 }
+		if = {
+			limit = { OR = { mnt_stock_company_is_viewed = yes mnt_stock_is_human_watched = yes } }
+			mnt_stock_compute_depth_book = yes
+		}
+	}
+	else_if = { limit = { mnt_stock_gui_is_listed_company = yes } mnt_stock_match_order_book_active = yes }
+}

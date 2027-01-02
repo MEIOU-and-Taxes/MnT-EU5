@@ -1,0 +1,535 @@
+﻿# MnT Stock Market Scripted Effects - Scripted GUI Action Helpers
+
+# ==============================================================================
+# Order Composer Steppers (Unified Bid / Ask Helpers)
+# ==============================================================================
+
+# Scope: country (player). Adjusts mnt_stock_ui_$SIDE$_pct by signed $DELTA$, clamped to [-50, 200].
+mnt_stock_gui_step_pct = {
+	set_variable = { name = mnt_stock_ui_$SIDE$_pct value = mnt_stock_ui_$SIDE$_pct_val }
+	change_variable = { name = mnt_stock_ui_$SIDE$_pct add = $DELTA$ }
+	set_variable = {
+		name = mnt_stock_ui_$SIDE$_pct
+		value = { value = var:mnt_stock_ui_$SIDE$_pct min = -50 max = 200 }
+	}
+}
+
+# Scope: country (player). Expects scope:company. Adjusts mnt_stock_ui_$SIDE$_qty via $OP$ = $AMT$, clamped to [1, $CAP$].
+mnt_stock_gui_step_qty = {
+	save_temporary_scope_as = actor
+	set_variable = { name = mnt_stock_ui_$SIDE$_qty value = scope:company.mnt_stock_custom_$SIDE$_eff_qty }
+	change_variable = { name = mnt_stock_ui_$SIDE$_qty $OP$ = $AMT$ }
+	set_variable = {
+		name = mnt_stock_ui_$SIDE$_qty
+		value = { value = var:mnt_stock_ui_$SIDE$_qty min = 1 max = $CAP$ }
+	}
+}
+
+# Scope: country (player). Expects scope:company. Decreases mnt_stock_ui_$SIDE$_qty by $AMT$, clamped to [1, 10000].
+mnt_stock_gui_qty_dec = {
+	mnt_stock_gui_step_qty = {
+		SIDE = $SIDE$ OP = subtract
+		AMT = $AMT$ CAP = 10000
+	}
+}
+
+# Scope: country (player). Expects scope:company. Increases mnt_stock_ui_bid_qty by $AMT$, clamped to [1, min(total_shares, 10000)].
+mnt_stock_gui_bid_qty_inc = {
+	set_local_variable = { name = mnt_bid_cap value = 10000 }
+	scope:company = {
+		if = {
+			limit = { has_variable = mnt_stock_total_shares var:mnt_stock_total_shares >= 1 }
+			set_local_variable = { name = mnt_bid_cap value = var:mnt_stock_total_shares }
+			set_local_variable = {
+				name = mnt_bid_cap
+				value = { value = local_var:mnt_bid_cap min = 1 max = 10000 }
+			}
+		}
+	}
+	mnt_stock_gui_step_qty = {
+		SIDE = bid OP = add
+		AMT = $AMT$ CAP = local_var:mnt_bid_cap
+	}
+}
+
+# Scope: country (player). Expects scope:company. Sets mnt_stock_ui_ask_qty to min($AMT$, held crown shares), clamped to [1, 10000].
+mnt_stock_gui_ask_qty_set = {
+	save_temporary_scope_as = actor
+	set_local_variable = { name = mnt_held_cap value = scope:company.mnt_stock_actor_crown_shares }
+	set_local_variable = {
+		name = mnt_held_cap
+		value = { value = local_var:mnt_held_cap min = 1 max = 10000 }
+	}
+	set_variable = {
+		name = mnt_stock_ui_ask_qty
+		value = { value = $AMT$ max = local_var:mnt_held_cap min = 1 }
+	}
+}
+
+# Scope: country (player). Expects scope:company. Increases mnt_stock_ui_ask_qty by $AMT$, clamped to [1, held crown shares].
+mnt_stock_gui_ask_qty_inc = {
+	save_temporary_scope_as = actor
+	set_local_variable = { name = mnt_held_cap value = scope:company.mnt_stock_actor_crown_shares }
+	set_local_variable = {
+		name = mnt_held_cap
+		value = { value = local_var:mnt_held_cap min = 1 max = 10000 }
+	}
+	mnt_stock_gui_step_qty = {
+		SIDE = ask OP = add
+		AMT = $AMT$ CAP = local_var:mnt_held_cap
+	}
+}
+
+# ==============================================================================
+# Order Actions (Copy, Outbid, Custom Bid/Ask, Cancel)
+# ==============================================================================
+
+# Scope: country (company). Expects local_var:mnt_gui_target_px, root.
+# Converts target price to integer % offset for root's mnt_stock_ui_$TARGET_SIDE$_pct, verifying rounded price direction.
+mnt_stock_gui_set_pct_from_px = {
+	set_local_variable = { name = mnt_cur_px value = mnt_stock_current_share_price }
+	set_local_variable = {
+		name = mnt_gui_pct
+		value = {
+			value = local_var:mnt_gui_target_px subtract = local_var:mnt_cur_px multiply = 100
+			divide = local_var:mnt_cur_px
+			$ROUND_OP$ = yes
+			add = $OFFSET$ min = -50 max = 200
+		}
+	}
+	set_local_variable = {
+		name = mnt_chk_px
+		value = {
+			value = local_var:mnt_cur_px
+			multiply = { value = 100 add = local_var:mnt_gui_pct divide = 100 }
+			min = 0.5
+		}
+	}
+	if = {
+		limit = { local_var:mnt_chk_px $CHK_CMP$ local_var:mnt_gui_target_px local_var:mnt_gui_pct $LIM_CMP$ $LIM_VAL$ }
+		change_local_variable = { name = mnt_gui_pct $NUDGE_OP$ = 1 }
+	}
+	root = { set_variable = { name = mnt_stock_ui_$TARGET_SIDE$_pct value = local_var:mnt_gui_pct } }
+}
+
+# Scope: country (company). Expects local_var:mnt_gui_target_px, root. Sets bid % to outbid target by +1%.
+mnt_stock_gui_set_beat_bid_pct = {
+	mnt_stock_gui_set_pct_from_px = {
+		ROUND_OP = floor OFFSET = 1 CHK_CMP = <=
+		LIM_CMP = <
+		LIM_VAL = 200 NUDGE_OP = add TARGET_SIDE = bid
+	}
+}
+
+# Scope: country (player). Expects scope:company, scope:order_actor, root.
+# MODE: 1=copy ask->bid, 2=copy bid->ask, 3=beat bid by +1%.
+mnt_stock_gui_copy_order_px_effect = {
+	set_local_variable = { name = mnt_gui_copy_mode value = $MODE$ }
+	scope:company = {
+		if = {
+			limit = {
+				local_var:mnt_gui_copy_mode = 1
+				mnt_stock_gui_order_copyable = { SIDE = ask WALLET_GETTER = mnt_stock_val_ask_wallet }
+			}
+			mnt_stock_ob_read_map = { ACTOR = scope:order_actor GETTER = mnt_stock_val_ask_price OUT = mnt_gui_target_px }
+			mnt_stock_gui_set_pct_from_px = {
+				ROUND_OP = ceiling OFFSET = 0 CHK_CMP = <
+				LIM_CMP = <
+				LIM_VAL = 200 NUDGE_OP = add TARGET_SIDE = bid
+			}
+		}
+		else_if = {
+			limit = {
+				local_var:mnt_gui_copy_mode >= 2
+				mnt_stock_gui_order_copyable = { SIDE = bid WALLET_GETTER = mnt_stock_val_bid_wallet }
+			}
+			mnt_stock_ob_read_map = { ACTOR = scope:order_actor GETTER = mnt_stock_val_bid_price OUT = mnt_gui_target_px }
+			if = {
+				limit = { local_var:mnt_gui_copy_mode = 2 }
+				mnt_stock_gui_set_pct_from_px = {
+					ROUND_OP = floor OFFSET = 0 CHK_CMP = >
+					LIM_CMP = >
+					LIM_VAL = -50 NUDGE_OP = subtract TARGET_SIDE = ask
+				}
+			}
+			else = { mnt_stock_gui_set_beat_bid_pct = yes }
+		}
+	}
+}
+
+# Scope: country (player). Expects scope:company. Unified custom bid/ask placement ($IS_BID$ = yes|no, $SIDE$ = bid|ask).
+mnt_stock_gui_place_custom_order_effect = {
+	set_local_variable = { name = mnt_suppress_debug_log value = 1 }
+	save_temporary_scope_as = actor
+	save_temporary_scope_as = mnt_stock_check_buyer
+	save_temporary_scope_as = mnt_stock_order_actor
+	if = {
+		limit = {
+			scope:company = { mnt_stock_gui_actor_not_frozen = { ACTOR = scope:actor } }
+			trigger_if = {
+				limit = { always = $IS_BID$ }
+				is_during_bankruptcy = no
+				mnt_stock_has_investing_institution = yes
+				scope:company = { mnt_stock_is_embargoed_pair = no }
+			}
+		}
+		scope:company = {
+			set_local_variable = { name = mnt_stock_order_qty value = mnt_stock_custom_$SIDE$_eff_qty }
+			set_local_variable = { name = mnt_stock_order_price value = mnt_stock_custom_$SIDE$_price }
+			set_local_variable = { name = mnt_stock_skip_case_c value = 1 }
+			mnt_stock_place_$SIDE$_and_match = yes
+			remove_local_variable = mnt_stock_skip_case_c
+		}
+	}
+}
+
+# Scope: country (player). Expects scope:company. MODE: 1=cancel bid, 2=cancel ask, 3=cancel any + prune active_orders.
+mnt_stock_gui_cancel_order_effect = {
+	set_local_variable = { name = mnt_suppress_debug_log value = 1 }
+	set_local_variable = { name = mnt_gui_cancel_mode value = $MODE$ }
+	save_temporary_scope_as = mnt_stock_chk_actor
+	scope:company = {
+		if = {
+			limit = { local_var:mnt_gui_cancel_mode != 2 mnt_stock_gui_has_crown_bid_for_actor = yes }
+			mnt_stock_ob_prep_clear_order = { ACTOR = scope:mnt_stock_chk_actor WALLET = 0 }
+			mnt_stock_set_bid = yes
+		}
+		if = {
+			limit = { local_var:mnt_gui_cancel_mode >= 2 mnt_stock_gui_has_cancellable_ask = yes }
+			mnt_stock_ob_prep_clear_order = { ACTOR = scope:mnt_stock_chk_actor WALLET = 0 }
+			mnt_stock_set_ask = yes
+		}
+		mnt_stock_sort_order_book = yes
+	}
+	if = {
+		limit = {
+			local_var:mnt_gui_cancel_mode = 3
+			is_target_in_variable_list = { name = mnt_stock_active_orders target = scope:company }
+			NOT = { scope:company = { mnt_stock_gui_has_crown_ask_for_actor = yes } }
+		}
+		remove_list_variable = { name = mnt_stock_active_orders target = scope:company }
+	}
+}
+
+# ==============================================================================
+# View Selection, Sync, Bookmarks & Column Sorting
+# ==============================================================================
+
+# Scope: country (investor). Forces full investor summary refresh and clears temporary flag.
+mnt_stock_gui_force_refresh_summary = {
+	set_local_variable = { name = mnt_stock_force_summary value = 1 }
+	mnt_stock_refresh_investor_summary = yes
+	remove_local_variable = mnt_stock_force_summary
+}
+
+# Scope: country (company). Full on-demand refresh for UI inspection.
+mnt_stock_gui_refresh_company_full = {
+	mnt_company_fprod_refresh_cogs_wages = yes
+	mnt_stock_refresh_financial_sheets = yes
+	mnt_company_compute_revenue_breakdown = yes
+	mnt_stock_sort_order_book = yes
+	mnt_stock_sort_shareholders_and_pie = yes
+	if = { limit = { has_reform = government_reform:banking_country } mnt_bank_staking_sort_single_bank_markets = yes }
+	mnt_stock_gui_force_refresh_summary = yes
+}
+
+# Scope: country (player). Registers human country in mnt_stock_human_countries if missing.
+mnt_stock_gui_register_human = {
+	if = {
+		limit = { is_human = yes }
+		mnt_stock_add_unique_glist = { LIST = mnt_stock_human_countries }
+	}
+}
+
+# Scope: country (player). Full sync button handler.
+mnt_stock_gui_sync_now_effect = {
+	set_local_variable = { name = mnt_suppress_debug_log value = 1 }
+	mnt_stock_gui_register_human = yes
+	if = { limit = { mnt_stock_market_is_commercial_company = yes } mnt_company_fprod_refresh_cogs_wages = yes }
+	if = {
+		limit = { has_variable = mnt_stock_selected_company var:mnt_stock_selected_company ?= { country_exists = this } }
+		var:mnt_stock_selected_company = { mnt_stock_gui_refresh_company_full = yes }
+	}
+	mnt_stock_world_init = yes
+	every_in_global_list = {
+		variable = mnt_stock_listed_companies
+		limit = { country_exists = this }
+		mnt_stock_sort_shareholders_and_pie = yes
+		mnt_stock_refresh_financial_sheets = yes
+	}
+	every_in_global_list = {
+		variable = mnt_stock_all_companies
+		limit = {
+			country_exists = this
+			OR = {
+				NOT = { has_variable = mnt_stock_co_type }
+				NOT = { has_variable = mnt_stock_pnl_inc_nz_cnt }
+				NOT = { has_variable = mnt_stock_pnl_exp_nz_cnt }
+				NOT = { has_variable = mnt_stock_pnl_live_exp_nz_cnt }
+				NOT = { has_variable = mnt_stock_top1_pct }
+			}
+		}
+		if = {
+			limit = { NOT = { has_variable = mnt_stock_top1_pct } }
+			mnt_stock_sort_shareholders_and_pie = yes
+		}
+		mnt_stock_sort_pnl_lists = yes
+	}
+	mnt_bank_staking_sort_all_lists = yes
+	set_local_variable = { name = mnt_bw_run_ai_match value = 0 }
+	mnt_bank_patronage_sync_core = yes
+	if = {
+		limit = { country_exists = this }
+		mnt_stock_gui_force_refresh_summary = yes
+		mnt_stock_rebuild_player_market_lists = yes
+	}
+}
+
+# Scope: country (player). Binds $CO$ as selected company and refreshes viewed-companies list.
+mnt_stock_gui_bind_selected_co = {
+	set_variable = { name = mnt_stock_selected_company value = $CO$ }
+	mnt_stock_rebuild_viewed_companies = yes
+	clear_variable_list = mnt_stock_selected_company_list
+	add_to_variable_list = { name = mnt_stock_selected_company_list target = $CO$ }
+}
+
+# Scope: country (player). Expects scope:company.
+mnt_stock_gui_select_company_effect = {
+	set_local_variable = { name = mnt_suppress_debug_log value = 1 }
+	mnt_stock_gui_register_human = yes
+	set_variable = { name = mnt_stock_ui_bid_pct value = 0 }
+	set_variable = { name = mnt_stock_ui_ask_pct value = 0 }
+	save_temporary_scope_as = mnt_sel_player
+	set_local_variable = { name = mnt_sel_total value = 0 }
+	scope:company = {
+		mnt_stock_ob_read_map = { ACTOR = scope:mnt_sel_player GETTER = mnt_stock_val_crown_shares OUT = mnt_sel_held }
+		if = {
+			limit = { has_variable = mnt_stock_total_shares var:mnt_stock_total_shares >= 1 }
+			set_local_variable = { name = mnt_sel_total value = var:mnt_stock_total_shares }
+		}
+	}
+	if = {
+		limit = { local_var:mnt_sel_held >= 1 mnt_stock_ui_ask_qty_val > local_var:mnt_sel_held }
+		set_variable = { name = mnt_stock_ui_ask_qty value = local_var:mnt_sel_held }
+	}
+	if = {
+		limit = { local_var:mnt_sel_total >= 1 mnt_stock_ui_bid_qty_val > local_var:mnt_sel_total }
+		set_variable = { name = mnt_stock_ui_bid_qty value = local_var:mnt_sel_total }
+	}
+	mnt_stock_gui_bind_selected_co = { CO = scope:company }
+	set_local_variable = {
+		name = mnt_cur_ym
+		value = { value = current_year multiply = 12 add = current_month }
+	}
+	scope:company = {
+		mnt_company_fprod_refresh_cogs_wages = yes
+		mnt_stock_refresh_financial_sheets = yes
+		if = {
+			limit = { NAND = { has_variable = mnt_rev_computed_month var:mnt_rev_computed_month >= local_var:mnt_cur_ym } }
+			mnt_company_compute_revenue_breakdown = yes
+		}
+		save_temporary_scope_as = mnt_sel_cross_co
+		if = {
+			limit = { mnt_stock_gui_book_is_crossed = yes }
+			set_local_variable = { name = mnt_stock_skip_case_c value = 1 }
+			mnt_stock_match_order_book = yes
+			remove_local_variable = mnt_stock_skip_case_c
+		}
+		else = { mnt_stock_sort_order_book = yes }
+		mnt_stock_build_shareholder_view = yes
+		if = { limit = { has_reform = government_reform:banking_country } mnt_bank_staking_sort_single_bank_markets = yes }
+		mnt_stock_gui_force_refresh_summary = yes
+	}
+}
+
+# Scope: country (player). Toggles mnt_stock_sort_asc when already on $KEY$ (or unset for key 0), else switches to $KEY$ desc.
+mnt_stock_gui_sort_by_key = {
+	set_local_variable = { name = mnt_suppress_debug_log value = 1 }
+	set_local_variable = { name = mnt_st_sort_next value = 0 }
+	if = {
+		limit = { always = $IS_DEFAULT$ NOT = { has_variable = mnt_stock_sort_key } }
+		set_variable = { name = mnt_stock_sort_key value = $KEY$ }
+	}
+	if = {
+		limit = {
+			has_variable = mnt_stock_sort_key
+			var:mnt_stock_sort_key = $KEY$
+			NAND = { has_variable = mnt_stock_sort_asc var:mnt_stock_sort_asc = 1 }
+		}
+		set_local_variable = { name = mnt_st_sort_next value = 1 }
+	}
+	set_variable = { name = mnt_stock_sort_key value = $KEY$ }
+	set_variable = { name = mnt_stock_sort_asc value = local_var:mnt_st_sort_next }
+	mnt_stock_rebuild_player_market_lists = yes
+}
+
+# ==============================================================================
+# Instant Trade, Sponsor, Merger, Issuance & Bank Staking
+# ==============================================================================
+
+# Scope: country (player).
+mnt_stock_gui_sponsor_intl_effect = {
+	set_local_variable = { name = mnt_suppress_debug_log value = 1 }
+	save_scope_as = mnt_co_host
+	save_scope_as = mnt_co_sponsor
+	set_local_variable = { name = mnt_sponsor_seed_amt value = mnt_stock_sponsor_intl_seed }
+	set_local_variable = {
+		name = mnt_sponsor_cost_neg
+		value = { value = mnt_stock_sponsor_intl_cost multiply = -1 }
+	}
+	capital = {
+		set_local_variable = { name = mnt_co_seed_gold value = local_var:mnt_sponsor_seed_amt }
+		mnt_company_spawn_international_at_location = yes
+	}
+	if = {
+		limit = { exists = scope:mnt_new_intl_company }
+		add_gold = local_var:mnt_sponsor_cost_neg
+		set_variable = { name = mnt_sponsor_intl_co_cd value = 1 days = 5475 }
+		set_variable = {
+			name = mnt_sponsor_intl_co_cd_year
+			value = { value = current_year add = 15 }
+			days = 5475
+		}
+		mnt_stock_rebuild_global_lists = yes
+		mnt_stock_refresh_investor_summary = yes
+		mnt_stock_rebuild_player_market_lists = yes
+	}
+}
+
+# Scope: country (player). Expects scope:company. Params: $ROLE$ (buyer|seller), $EFFECT$, $QTY$ (1|5).
+mnt_stock_gui_instant_trade_effect = {
+	set_local_variable = { name = mnt_suppress_debug_log value = 1 }
+	save_temporary_scope_as = mnt_stock_$ROLE$
+	save_temporary_scope_as = mnt_stock_check_$ROLE$
+	scope:company = {
+		save_temporary_scope_as = mnt_stock_company
+		set_local_variable = { name = mnt_stock_trade_qty value = $QTY$ }
+		$EFFECT$ = yes
+	}
+}
+
+# Scope: country (player). Expects scope:company, scope:mnt_merge_payer. Picks largest managed mergeable acquirer.
+mnt_stock_gui_merge_pick_managed_acq = {
+	ordered_in_list = {
+		variable = mnt_stock_managed_companies
+		limit = {
+			mnt_company_is_mergeable_company = yes
+			mnt_stock_who_controls_burgher_monopoly = { WHO = scope:mnt_merge_payer }
+			NOT = { this = scope:company }
+			OR = { is_subject = no is_subject_of = scope:mnt_merge_payer }
+		}
+		order_by = {
+			value = 0
+			if = { limit = { has_variable = mnt_stock_market_cap } value = var:mnt_stock_market_cap }
+		}
+		max = 1
+		check_range_bounds = no
+		save_temporary_scope_as = mnt_merge_acquirer
+		set_local_variable = { name = mnt_merge_has_acq value = 1 }
+	}
+}
+
+# Scope: country (player). Expects scope:company.
+mnt_stock_gui_merge_company_effect = {
+	set_local_variable = { name = mnt_suppress_debug_log value = 1 }
+	save_temporary_scope_as = mnt_merge_payer
+	scope:company = { save_temporary_scope_as = mnt_merge_target }
+	set_local_variable = { name = mnt_merge_has_acq value = 0 }
+	if = {
+		limit = { mnt_company_is_mergeable_company = yes }
+		save_temporary_scope_as = mnt_merge_acquirer
+		set_local_variable = { name = mnt_merge_has_acq value = 1 }
+	}
+	else_if = { limit = { has_variable_list = mnt_stock_managed_companies } mnt_stock_gui_merge_pick_managed_acq = yes }
+	if = {
+		limit = { mnt_stock_can_hostile_takeover = yes local_var:mnt_merge_has_acq = 1 }
+		set_local_variable = { name = mnt_merge_mode value = 2 }
+		mnt_company_execute_merger_absorption = yes
+		if = {
+			limit = { local_var:mnt_merge_proceed = 1 }
+			mnt_stock_gui_bind_selected_co = { CO = scope:mnt_merge_acquirer }
+			scope:mnt_merge_acquirer = { mnt_stock_gui_refresh_company_full = yes }
+			mnt_stock_rebuild_player_market_lists = yes
+		}
+	}
+}
+
+# Scope: country (player). Expects scope:company. Param: $QTY$ (10|25).
+mnt_stock_gui_issue_shares_effect = {
+	set_local_variable = { name = mnt_suppress_debug_log value = 1 }
+	scope:company = { save_temporary_scope_as = mnt_stock_company }
+	set_local_variable = { name = mnt_stock_issue_qty value = $QTY$ }
+	mnt_stock_execute_issue_shares = yes
+	mnt_stock_rebuild_global_lists = yes
+	mnt_stock_refresh_investor_summary = yes
+}
+
+# Scope: country (player). Expects scope:company. Param: $RATIO$ (0.0..1.0).
+mnt_stock_gui_bank_stake_set_effect = {
+	set_local_variable = { name = mnt_suppress_debug_log value = 1 }
+	scope:company = {
+		set_local_variable = { name = mnt_stk_new_ratio value = $RATIO$ }
+		mnt_bank_staking_set_ratio = yes
+	}
+}
+
+# ==============================================================================
+# Shared Event Portrait & Incorporation Helpers
+# ==============================================================================
+
+# Scope: country (event recipient). Mutes minor stock market notification events for this player.
+mnt_stock_ev_mute_minor_alerts_effect = {
+	set_variable = { name = mnt_stock_mute_minor_alerts value = 1 }
+}
+
+# Scope: country (event recipient)
+# In/Out: ESTATE, VALUE -> applies estate satisfaction delta if country has $ESTATE$
+mnt_stock_ev_add_estate_sat = {
+	if = {
+		limit = { country_has_estate = estate_type:$ESTATE$ }
+		add_estate_satisfaction = { type = estate_type:$ESTATE$ value = $VALUE$ }
+	}
+}
+
+# Scope: country (event recipient)
+# In/Out: FG, BG -> sets estate event illustration (skipping BBCs) and saves ruler_or_regent as target_ruler
+mnt_ev_setup_estate_portraits = {
+	if = {
+		limit = { NOT = { country_type = building } }
+		event_illustration_estate_effect = { foreground = estate_type:$FG$ background = estate_type:$BG$ }
+	}
+	ruler_or_regent ?= { save_scope_as = target_ruler }
+}
+
+# Scope: country (event recipient of mnt_stock_ev.1)
+# In/Out: CROWN_STAKE (0|1), scope:mnt_ev_inc_prov/hq/charter_cost -> incorporates provincial guild company
+mnt_stock_ev1_exec_incorporate = {
+	set_local_variable = { name = mnt_suppress_debug_log value = 1 }
+	set_local_variable = { name = mnt_inc_crown_charter_stake value = $CROWN_STAKE$ }
+	if = {
+		limit = {
+			mnt_stock_ev1_prov_can_incorporate = yes
+			trigger_if = { limit = { local_var:mnt_inc_crown_charter_stake = 1 } gold >= scope:mnt_ev_charter_cost }
+		}
+		save_scope_as = mnt_inc_host
+		scope:mnt_ev_inc_hq = { save_scope_as = mnt_inc_hq_loc }
+		scope:mnt_ev_inc_prov = { mnt_company_incorporate_from_province = yes }
+		if = {
+			limit = { exists = scope:mnt_new_intl_company }
+			if = {
+				limit = { local_var:mnt_inc_crown_charter_stake = 1 }
+				add_gold = { value = scope:mnt_ev_charter_cost multiply = -1 }
+				scope:mnt_new_intl_company = {
+					add_gold = scope:mnt_ev_charter_cost
+					mnt_stock_recalculate_company_valuation = yes
+				}
+				mnt_stock_refresh_investor_summary = yes
+				mnt_stock_ev_add_estate_sat = { ESTATE = burghers_estate VALUE = estate_satisfaction_weak_penalty }
+			}
+			else = { mnt_stock_ev_add_estate_sat = { ESTATE = burghers_estate VALUE = estate_satisfaction_mild_bonus } }
+			mnt_bank_ensure_var_zero = { VAR = mnt_co_host_inc_count }
+			change_variable = { name = mnt_co_host_inc_count add = 1 }
+			set_variable = { name = mnt_co_host_inc_recent value = 1 days = 3650 }
+		}
+	}
+}

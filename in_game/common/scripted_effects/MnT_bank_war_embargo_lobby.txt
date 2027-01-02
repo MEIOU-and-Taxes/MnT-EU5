@@ -1,0 +1,471 @@
+﻿# ==============================================================================
+# MnT Bank Warfare - Rival/Wartime Stock Embargo Unwind & Lobby War Execution
+# ==============================================================================
+
+# Scope: country (company) | sets non-burgher treasury order for $ACTOR$ via $SET_FN$
+mnt_bw_set_treasury_order = {
+	$ACTOR$ = { save_temporary_scope_as = mnt_stock_order_actor }
+	set_local_variable = { name = mnt_stock_order_qty value = $QTY$ }
+	set_local_variable = { name = mnt_stock_order_price value = $PX$ }
+	set_local_variable = { name = mnt_stock_order_is_burgher value = 0 }
+	$SET_FN$ = yes
+}
+
+# Scope: any | notifies human $HOLDER$ via mnt_bank_war.12 with 30d $CD_VAR$ cooldown
+mnt_bw_fire_ev12_embargo = {
+	scope:mnt_bw_uw_co = { save_scope_as = mnt_bw_ev_issuer }
+	save_scope_value_as = { name = mnt_bw_ev_embargo_kind value = $KIND$ }
+	save_scope_value_as = { name = mnt_bw_ev_embargo_bb_qty value = $BB_QTY$ }
+	save_scope_value_as = { name = mnt_bw_ev_embargo_bb_gold value = $BB_GOLD$ }
+	save_scope_value_as = { name = mnt_bw_ev_embargo_frozen_qty value = $FROZEN$ }
+	$HOLDER$ = {
+		set_variable = { name = $CD_VAR$ value = 1 days = 30 }
+		trigger_event_non_silently = { id = mnt_bank_war.12 }
+	}
+}
+
+# Scope: country (company) | removes frozen share markers on company (mnt_bw_uw_co) and holder (mnt_bw_uw_holder)
+mnt_bw_unwind_clear_frozen_pair = {
+	if = {
+		limit = { mnt_bw_co_has_frozen_holder = yes }
+		remove_from_variable_map = { name = mnt_stock_frozen_shares_map key = scope:mnt_bw_uw_holder }
+		set_local_variable = { name = mnt_bw_co_frozen_changed value = 1 }
+	}
+	if = {
+		limit = { scope:mnt_bw_uw_holder = { country_exists = this } }
+		scope:mnt_bw_uw_holder = { mnt_stock_rm_map_key = { MAP = mnt_stock_inv_frozen_map KEY = scope:mnt_bw_uw_co } }
+	}
+}
+
+# Scope: country (company) | Step 1: purges open Crown/Bank buy bids from embargoed buyers
+mnt_bw_unwind_purge_bids = {
+	# Snapshot bidders to a local list before mutating mnt_stock_bidders via mnt_stock_set_bid.
+	clear_local_variable_list = mnt_bw_tmp_drop_bids
+	every_in_list = {
+		variable = mnt_stock_bidders
+		limit = { mnt_bw_bidder_needs_unwind = yes mnt_bw_actor_matches_unwind_filter = yes }
+		add_to_local_variable_list = { name = mnt_bw_tmp_drop_bids target = this }
+	}
+	every_in_local_list = {
+		variable = mnt_bw_tmp_drop_bids
+		scope:mnt_bw_uw_co = {
+			mnt_bw_set_treasury_order = {
+				ACTOR = prev QTY = 0
+				PX = 0 SET_FN = mnt_stock_set_bid
+			}
+		}
+		set_local_variable = { name = mnt_bw_co_did_sort value = 1 }
+		if = {
+			limit = {
+				country_exists = this
+				is_ai = no
+				NOT = { has_variable = mnt_bw_embargo_bid_cd }
+				scope:mnt_bw_uw_co = { mnt_bw_order_actor_holds_no_shares = yes }
+			}
+			mnt_bw_fire_ev12_embargo = {
+				HOLDER = this KIND = 1
+				BB_QTY = 0 BB_GOLD = 0
+				FROZEN = 0 CD_VAR = mnt_bw_embargo_bid_cd
+			}
+		}
+		if = {
+			limit = { mnt_bank_war_debug_enabled = yes }
+			debug_log = "MNT-BankWar [GetCurrentYear] STOCK-EMBARGO-BID-PURGE company=[SCOPE.sCountry('mnt_bw_uw_co').GetTag] actor=[SCOPE.sCountry('mnt_stock_order_actor').GetTag]"
+		}
+	}
+	clear_local_variable_list = mnt_bw_tmp_drop_bids
+}
+
+# Scope: country (company) | one-time buyback, freezes remaining shares, posts -5% unwind Ask & notifies human
+mnt_bw_unwind_embargo_holder = {
+	set_local_variable = { name = mnt_bw_uw_already value = 0 }
+	set_local_variable = { name = mnt_bw_uw_bb_qty value = 0 }
+	set_local_variable = { name = mnt_bw_uw_bb_paid value = 0 }
+	if = {
+		limit = { mnt_bw_co_has_frozen_holder = yes }
+		set_local_variable = { name = mnt_bw_uw_already value = 1 }
+	}
+	# Discount unwind price = max(share_price * 0.95, 0.5); min = floor in value blocks.
+	set_local_variable = {
+		name = mnt_bw_uw_px
+		value = { value = var:mnt_stock_share_price multiply = 0.95 }
+	}
+	set_local_variable = {
+		name = mnt_bw_uw_px
+		value = { value = local_var:mnt_bw_uw_px min = 0.5 }
+	}
+	# One-time treasury buyback (up to 25% of liquid gold) on first freeze only.
+	if = {
+		limit = {
+			local_var:mnt_bw_uw_already = 0
+			NOT = { is_subject_type = colonial_nation }
+			gold > 200
+		}
+		set_local_variable = {
+			name = mnt_bw_uw_bb_qty
+			value = { value = gold divide = local_var:mnt_bw_uw_px }
+		}
+		set_local_variable = {
+			name = mnt_bw_uw_bb_qty
+			value = {
+				value = local_var:mnt_bw_uw_bb_qty multiply = 0.25 floor = yes
+				min = 0 max = local_var:mnt_bw_uw_held
+			}
+		}
+	}
+	if = {
+		limit = { local_var:mnt_bw_uw_bb_qty >= 1 }
+		set_local_variable = {
+			name = mnt_bw_uw_bb_paid
+			value = { value = local_var:mnt_bw_uw_bb_qty multiply = local_var:mnt_bw_uw_px }
+		}
+		set_local_variable = {
+			name = mnt_bw_uw_bb_paid
+			value = { value = local_var:mnt_bw_uw_bb_paid max = gold min = 0 }
+		}
+		add_gold = { value = local_var:mnt_bw_uw_bb_paid multiply = -1 }
+		scope:mnt_bw_uw_holder = { add_gold = local_var:mnt_bw_uw_bb_paid }
+		change_local_variable = { name = mnt_bw_uw_held subtract = local_var:mnt_bw_uw_bb_qty }
+		mnt_bank_set_stock_holding = { INV = scope:mnt_bw_uw_holder SHARES = local_var:mnt_bw_uw_held }
+		mnt_stock_add_shares = { TARGET = scope:mnt_bw_uw_co DELTA = local_var:mnt_bw_uw_bb_qty }
+		scope:mnt_bw_uw_holder = { mnt_stock_refresh_investor_summary = yes }
+	}
+	if = {
+		limit = { local_var:mnt_bw_uw_held >= 1 }
+		if = {
+			limit = {
+				NAND = {
+					local_var:mnt_bw_uw_already = 1
+					"variable_map(mnt_stock_frozen_shares_map|scope:mnt_bw_uw_holder)" = local_var:mnt_bw_uw_held
+				}
+			}
+			add_to_variable_map = {
+				name = mnt_stock_frozen_shares_map
+				key = scope:mnt_bw_uw_holder
+				value = local_var:mnt_bw_uw_held
+			}
+			scope:mnt_bw_uw_holder = {
+				add_to_variable_map = { name = mnt_stock_inv_frozen_map key = scope:mnt_bw_uw_co value = local_var:mnt_bw_uw_held }
+			}
+			set_local_variable = { name = mnt_bw_co_frozen_changed value = 1 }
+		}
+		change_local_variable = { name = mnt_bw_co_frozen_cnt add = 1 }
+		# Post a -5% forced Ask unless holder already has a covering Ask at or below unwind cap.
+		if = {
+			limit = {
+				NAND = {
+					mnt_bw_holder_has_treasury_ask = yes
+					"variable_map(mnt_stock_ask_qty_map|scope:mnt_bw_uw_holder)" >= local_var:mnt_bw_uw_held
+					"variable_map(mnt_stock_ask_price_map|scope:mnt_bw_uw_holder)" <= mnt_bw_unwind_ask_cap
+				}
+			}
+			mnt_bw_set_treasury_order = {
+				ACTOR = scope:mnt_bw_uw_holder QTY = local_var:mnt_bw_uw_held
+				PX = local_var:mnt_bw_uw_px SET_FN = mnt_stock_set_ask
+			}
+			set_local_variable = { name = mnt_bw_co_did_ask value = 1 }
+		}
+	}
+	else = { mnt_bw_unwind_clear_frozen_pair = yes }
+	# Event 12 kind: 2=full buyback, 3=partial buyback + freeze, 4=freeze only.
+	if = {
+		limit = {
+			local_var:mnt_bw_uw_already = 0
+			scope:mnt_bw_uw_holder = { is_ai = no NOT = { has_variable = mnt_bw_embargo_notif_cd } }
+			OR = { local_var:mnt_bw_uw_bb_qty >= 1 local_var:mnt_bw_uw_held >= 1 }
+		}
+		set_local_variable = { name = mnt_bw_ev12_k value = 4 }
+		if = {
+			limit = { local_var:mnt_bw_uw_bb_qty >= 1 local_var:mnt_bw_uw_held >= 1 }
+			set_local_variable = { name = mnt_bw_ev12_k value = 3 }
+		}
+		else_if = {
+			limit = { local_var:mnt_bw_uw_bb_qty >= 1 }
+			set_local_variable = { name = mnt_bw_ev12_k value = 2 }
+		}
+		mnt_bw_fire_ev12_embargo = {
+			HOLDER = scope:mnt_bw_uw_holder KIND = local_var:mnt_bw_ev12_k
+			BB_QTY = local_var:mnt_bw_uw_bb_qty BB_GOLD = local_var:mnt_bw_uw_bb_paid
+			FROZEN = local_var:mnt_bw_uw_held CD_VAR = mnt_bw_embargo_notif_cd
+		}
+	}
+	if = {
+		limit = {
+			mnt_bank_war_debug_enabled = yes
+			OR = { local_var:mnt_bw_uw_already = 0 local_var:mnt_bw_uw_bb_qty >= 1 }
+		}
+		debug_log = "MNT-BankWar [GetCurrentYear] STOCK-UNWIND company=[THIS.GetCountry.GetTag] holder=[SCOPE.sCountry('mnt_bw_uw_holder').GetTag] bought_back=[SCOPE.GetLocalVariable('mnt_bw_uw_bb_qty').GetValue|0] paid=[SCOPE.GetLocalVariable('mnt_bw_uw_bb_paid').GetValue|1] frozen_rem=[SCOPE.GetLocalVariable('mnt_bw_uw_held').GetValue|0] ask_px=[SCOPE.GetLocalVariable('mnt_bw_uw_px').GetValue|2]"
+	}
+}
+
+# Scope: country (company) | unfreezes scope:mnt_bw_uw_holder, cancels discount unwind ask & notifies human
+mnt_bw_unwind_unfreeze_holder = {
+	mnt_bw_unwind_clear_frozen_pair = yes
+	# Cancel any forced discount Ask (<= 96% share price) so normal trading resumes.
+	if = {
+		limit = {
+			mnt_bw_holder_has_treasury_ask = yes
+			"variable_map(mnt_stock_ask_price_map|scope:mnt_bw_uw_holder)" <= {
+				value = var:mnt_stock_share_price
+				multiply = 0.96
+				min = 0.5
+			}
+		}
+		mnt_bw_set_treasury_order = {
+			ACTOR = scope:mnt_bw_uw_holder QTY = 0
+			PX = 0 SET_FN = mnt_stock_set_ask
+		}
+		set_local_variable = { name = mnt_bw_co_did_sort value = 1 }
+	}
+	if = {
+		limit = {
+			local_var:mnt_bw_uw_held >= 1
+			scope:mnt_bw_uw_holder = { is_ai = no NOT = { has_variable = mnt_bw_unfreeze_notif_cd } }
+		}
+		save_scope_as = mnt_bw_ev_issuer
+		save_scope_value_as = { name = mnt_bw_ev_unfrozen_qty value = local_var:mnt_bw_uw_held }
+		scope:mnt_bw_uw_holder = {
+			mnt_bw_fire_human_ev_cd = { CD = mnt_bw_unfreeze_notif_cd DAYS = 30 EV = mnt_bank_war.13 }
+		}
+	}
+	if = {
+		limit = { mnt_bank_war_debug_enabled = yes }
+		debug_log = "MNT-BankWar [GetCurrentYear] STOCK-UNFREEZE company=[THIS.GetCountry.GetTag] holder=[SCOPE.sCountry('mnt_bw_uw_holder').GetTag]"
+	}
+}
+
+# Scope: country (company) | Step 2: snapshots matching non-self holders, cleans dead keys & unwinds each
+mnt_bw_unwind_scan_shareholders = {
+	# Snapshot shareholders into a local list because buybacks/asks can mutate mnt_stock_shareholders.
+	clear_local_variable_list = mnt_bw_tmp_sh_check
+	every_in_list = {
+		variable = mnt_stock_shareholders
+		limit = { NOT = { this = scope:mnt_bw_uw_co } }
+		save_temporary_scope_as = mnt_bw_uw_holder
+		if = {
+			limit = { country_exists = this mnt_bw_actor_matches_unwind_filter = yes }
+			add_to_local_variable_list = { name = mnt_bw_tmp_sh_check target = scope:mnt_bw_uw_holder }
+		}
+		else_if = {
+			limit = { NOT = { country_exists = this } }
+			scope:mnt_bw_uw_co = { mnt_bw_unwind_clear_frozen_pair = yes }
+		}
+	}
+	every_in_local_list = {
+		variable = mnt_bw_tmp_sh_check
+		save_temporary_scope_as = mnt_bw_uw_holder
+		save_temporary_scope_as = mnt_stock_check_buyer
+		scope:mnt_bw_uw_co = { mnt_stock_read_shares = { TARGET = scope:mnt_bw_uw_holder OUT = mnt_bw_uw_held } }
+		if = {
+			limit = { local_var:mnt_bw_uw_held >= 1 scope:mnt_bw_uw_co = { mnt_stock_is_embargoed_pair_fast = yes } }
+			scope:mnt_bw_uw_co = { mnt_bw_unwind_embargo_holder = yes }
+		}
+		else_if = {
+			limit = { scope:mnt_bw_uw_co = { mnt_bw_co_has_frozen_holder = yes } }
+			scope:mnt_bw_uw_co = { mnt_bw_unwind_unfreeze_holder = yes }
+		}
+	}
+	clear_local_variable_list = mnt_bw_tmp_sh_check
+}
+
+# Scope: country (company) | P1: purges bids, unwinds/unfreezes holders via local list & refreshes frozen count
+mnt_bank_war_unwind_company = {
+	save_temporary_scope_as = mnt_bw_uw_co
+	set_local_variable = { name = mnt_bw_co_frozen_cnt value = 0 }
+	set_local_variable = { name = mnt_bw_co_frozen_changed value = 0 }
+	set_local_variable = { name = mnt_bw_co_did_ask value = 0 }
+	set_local_variable = { name = mnt_bw_co_did_sort value = 0 }
+	if = { limit = { has_variable_list = mnt_stock_bidders } mnt_bw_unwind_purge_bids = yes }
+	if = { limit = { has_variable_list = mnt_stock_shareholders } mnt_bw_unwind_scan_shareholders = yes }
+	if = { limit = { local_var:mnt_bw_co_did_ask = 1 } mnt_stock_match_order_book = yes }
+	else_if = { limit = { local_var:mnt_bw_co_did_sort = 1 } mnt_stock_sort_order_book = yes }
+	# Recount frozen holders only if order matching or a war-filtered partial scan changed state.
+	if = {
+		limit = {
+			OR = {
+				local_var:mnt_bw_co_did_ask = 1
+				AND = { exists = scope:mnt_bw_unwind_war_filter local_var:mnt_bw_co_frozen_changed = 1 }
+			}
+		}
+		set_local_variable = { name = mnt_bw_co_frozen_cnt value = 0 }
+		if = {
+			limit = { has_variable_map = mnt_stock_frozen_shares_map has_variable_list = mnt_stock_shareholders }
+			every_in_list = {
+				variable = mnt_stock_shareholders
+				limit = { mnt_bw_sh_is_frozen_on_co = yes }
+				change_local_variable = { name = mnt_bw_co_frozen_cnt add = 1 }
+			}
+		}
+	}
+	if = {
+		limit = {
+			OR = {
+				NOT = { exists = scope:mnt_bw_unwind_war_filter }
+				local_var:mnt_bw_co_did_ask = 1
+				local_var:mnt_bw_co_frozen_changed = 1
+			}
+		}
+		set_variable = { name = mnt_stock_has_frozen_shares value = local_var:mnt_bw_co_frozen_cnt }
+	}
+}
+
+# Scope: any (world) | OPT-13: clears frozen-share maps on unlisted companies (hoists map gate before 3-way OR)
+mnt_bank_war_clear_unlisted_frozen_shares = {
+	every_in_global_list = {
+		variable = mnt_stock_all_companies
+		limit = {
+			has_variable_map = mnt_stock_frozen_shares_map
+			OR = {
+				NOT = { country_exists = this }
+				NOT = { has_variable = mnt_stock_is_listed }
+				var:mnt_stock_is_listed != 1
+			}
+		}
+		save_temporary_scope_as = mnt_bw_dead_co
+		if = {
+			limit = { has_variable_list = mnt_stock_shareholders }
+			every_in_list = {
+				variable = mnt_stock_shareholders
+				limit = { country_exists = this }
+				mnt_stock_rm_map_key = { MAP = mnt_stock_inv_frozen_map KEY = scope:mnt_bw_dead_co }
+			}
+		}
+		clear_variable_map = mnt_stock_frozen_shares_map
+		set_variable = { name = mnt_stock_has_frozen_shares value = 0 }
+	}
+}
+
+# Scope: country (bank) | populates AI Lobby War candidate source list (last seizer + top rival's patron)
+mnt_bw_lobby_populate_ai_source = {
+	if = {
+		limit = { has_variable = mnt_bank_last_seizer var:mnt_bank_last_seizer ?= { country_exists = this } }
+		var:mnt_bank_last_seizer = { add_to_list = source }
+	}
+	if = {
+		limit = { mnt_bw_has_patroned_rival = yes }
+		var:mnt_bank_top_rival.var:mnt_bank_patron ?= {
+			if = { limit = { country_exists = this } add_to_list = source }
+		}
+	}
+}
+
+# Scope: country_interaction (mnt_lobby_patron_bank_war) | executes Lobby War contribution, CB & events
+mnt_bank_war_execute_lobby_war = {
+	set_local_variable = { name = mnt_bw_lby_ok value = 0 }
+	if = {
+		limit = {
+			exists = scope:actor
+			exists = scope:recipient
+			scope:actor = { mnt_bank_is_private_bank = yes mnt_bw_has_live_patron = yes }
+		}
+		set_local_variable = { name = mnt_bw_lby_ok value = 1 }
+		scope:actor.var:mnt_bank_patron = { save_temporary_scope_as = mnt_bw_lby_patron }
+		scope:recipient = { save_temporary_scope_as = mnt_bw_seizer }
+		# Lobby fee: 15% of capital, clamped [500, 5000] (floor drops to 150 for revenge vs a seizer).
+		set_local_variable = { name = mnt_bw_lby_floor value = 500 }
+		if = {
+			limit = { scope:actor = { mnt_bw_seized_by = yes } }
+			set_local_variable = { name = mnt_bw_lby_floor value = 150 }
+		}
+		set_local_variable = {
+			name = mnt_bw_lby_fee
+			value = {
+				value = scope:actor.mnt_bank_total_capital multiply = 0.15
+				min = local_var:mnt_bw_lby_floor max = 5000
+			}
+		}
+	}
+	# AI patron collects full fee and CB immediately; human patron decides in event 6 (25%/75% escrow).
+	if = {
+		limit = { local_var:mnt_bw_lby_ok = 1 scope:mnt_bw_lby_patron = { is_human = no } }
+		scope:actor = {
+			mnt_bw_pay_gold_keep_floor = { TARGET = scope:mnt_bw_lby_patron AMOUNT = local_var:mnt_bw_lby_fee FLOOR = 100 }
+			set_local_variable = { name = mnt_bw_lby_fee value = local_var:mnt_bw_pf_amt }
+			set_variable = { name = mnt_bank_lobby_war_target value = scope:recipient days = 1825 }
+		}
+		scope:mnt_bw_lby_patron = {
+			add_casus_belli = { type = casus_belli:mnt_cb_bank_war target = scope:recipient years = 5 }
+		}
+	}
+	else_if = {
+		limit = { local_var:mnt_bw_lby_ok = 1 }
+		scope:actor = {
+			set_variable = { name = mnt_bank_lobby_war_fee value = local_var:mnt_bw_lby_fee days = 1825 }
+		}
+	}
+	if = {
+		limit = {
+			local_var:mnt_bw_lby_ok = 1
+			OR = {
+				scope:mnt_bw_lby_patron = { is_human = yes }
+				scope:recipient = { country_exists = this is_ai = no }
+			}
+		}
+		scope:actor = { save_scope_as = mnt_bw_ev_bank }
+		scope:mnt_bw_lby_patron = { save_scope_as = mnt_bw_ev_patron }
+		scope:recipient = { save_scope_as = mnt_bw_ev_opp }
+		if = {
+			limit = { scope:mnt_bw_lby_patron = { is_human = yes } }
+			scope:mnt_bw_lby_patron = { trigger_event_non_silently = { id = mnt_bank_war.6 } }
+		}
+		else = { scope:recipient = { trigger_event_non_silently = { id = mnt_bank_war.17 } } }
+	}
+	if = {
+		limit = { local_var:mnt_bw_lby_ok = 1 mnt_bank_war_debug_enabled = yes }
+		debug_log = "MNT-BankWar [GetCurrentYear] LOBBY-WAR bank=[SCOPE.sCountry('actor').GetTag] target=[SCOPE.sCountry('recipient').GetTag] fee=[SCOPE.GetLocalVariable('mnt_bw_lby_fee').GetValue|1]"
+	}
+}
+
+# Scope: any | clears pending mnt_bank_lobby_war_fee on scope:mnt_bw_ev_bank if still live
+mnt_bw_ev6_clear_lobby_fee = {
+	if = {
+		limit = { scope:mnt_bw_ev_bank ?= { country_exists = this } }
+		scope:mnt_bw_ev_bank = { mnt_stock_rm_var_if_set = { VAR = mnt_bank_lobby_war_fee } }
+	}
+}
+
+# Scope: country (human patron, ev6 option a) | accepts bank war-lobby retainer (25% upfront, 75% escrow) & grants 5y CB
+mnt_bw_ev6_accept_lobby = {
+	set_local_variable = { name = mnt_suppress_debug_log value = 1 }
+	if = {
+		limit = {
+			is_subject = no
+			is_during_bankruptcy = no
+			scope:mnt_bw_ev_bank ?= {
+				mnt_bank_is_private_bank = yes
+				is_during_bankruptcy = no
+				NOT = { is_at_war_with = root }
+				has_variable = mnt_bank_lobby_war_fee
+			}
+			mnt_bw_giving_rel = { REL = mnt_bank_patronage TARGET = scope:mnt_bw_ev_bank }
+			scope:mnt_bw_ev_opp ?= { country_exists = this NOT = { this = root } }
+		}
+		# Pay 25% upfront and hold 75% in 5-year escrow (1860d buffer over 60 monthly ticks).
+		set_local_variable = {
+			name = mnt_bw_acc_fee
+			value = { value = scope:mnt_bw_ev_bank.var:mnt_bank_lobby_war_fee multiply = 0.25 min = 0 }
+		}
+		set_local_variable = {
+			name = mnt_bw_acc_escrow
+			value = { value = scope:mnt_bw_ev_bank.var:mnt_bank_lobby_war_fee subtract = local_var:mnt_bw_acc_fee min = 0 }
+		}
+		scope:mnt_bw_ev_bank = {
+			if = {
+				limit = { local_var:mnt_bw_acc_fee > 0 }
+				mnt_bw_pay_gold_keep_floor = { TARGET = root AMOUNT = local_var:mnt_bw_acc_fee FLOOR = 100 }
+			}
+			remove_variable = mnt_bank_lobby_war_fee
+			set_variable = { name = mnt_bank_lobby_war_target value = scope:mnt_bw_ev_opp days = 1860 }
+			set_variable = { name = mnt_bank_lobby_war_escrow value = local_var:mnt_bw_acc_escrow days = 1860 }
+			set_variable = { name = mnt_bank_lobby_war_patron value = root days = 1860 }
+			set_variable = { name = mnt_bank_lobby_war_months_left value = 60 }
+		}
+		add_casus_belli = { type = casus_belli:mnt_cb_bank_war target = scope:mnt_bw_ev_opp years = 5 }
+		if = {
+			limit = { scope:mnt_bw_ev_opp = { is_ai = no } }
+			save_scope_as = mnt_bw_ev_patron
+			scope:mnt_bw_ev_opp = { trigger_event_non_silently = { id = mnt_bank_war.17 } }
+		}
+	}
+	else = { mnt_bw_ev6_clear_lobby_fee = yes }
+}

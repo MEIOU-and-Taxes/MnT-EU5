@@ -1,0 +1,290 @@
+﻿# Domain 3 (Companies & Foreign Production) - Organic Province Company Incorporation
+
+# Scope: building (expects scope:mnt_fp_good)
+# In/Out: accumulates building_level into local_variable_map:mnt_inc_good_tally and mnt_inc_total_dom_lvls
+mnt_inc_add_good_tally = {
+	set_local_variable = { name = mnt_inc_prev_lvl value = 0 }
+	if = {
+		limit = { mnt_ops_has_lmap_key = { MAP = mnt_inc_good_tally KEY = scope:mnt_fp_good } }
+		set_local_variable = { name = mnt_inc_prev_lvl value = "local_variable_map(mnt_inc_good_tally|scope:mnt_fp_good)" }
+	}
+	else = { add_to_local_variable_list = { name = mnt_inc_seen_goods target = scope:mnt_fp_good } }
+	change_local_variable = { name = mnt_inc_prev_lvl add = building_level }
+	add_to_local_variable_map = { name = mnt_inc_good_tally key = scope:mnt_fp_good value = local_var:mnt_inc_prev_lvl }
+	change_local_variable = { name = mnt_inc_total_dom_lvls add = building_level }
+}
+
+# Scope: building
+# In/Out: tallies registry-eligible incorporable domestic buildings (kinds 1..5) into mnt_inc_good_tally
+mnt_inc_tally_building = {
+	building_type = { save_temporary_scope_as = mnt_fp_bt }
+	if = {
+		limit = {
+			# Kinds 1..5 are incorporable (1=prod, 2=plant, 3=mine, 4=rgo, 5=deposit); 6..7 are buyout-only.
+			is_key_in_global_variable_map = { name = mnt_fp_dom_to_kind target = scope:mnt_fp_bt }
+			"global_variable_map(mnt_fp_dom_to_kind|scope:mnt_fp_bt)" <= 5
+		}
+		set_local_variable = { name = mnt_fp_kind value = "global_variable_map(mnt_fp_dom_to_kind|scope:mnt_fp_bt)" }
+		"global_variable_map(mnt_fp_dom_to_good|scope:mnt_fp_bt)" = { save_temporary_scope_as = mnt_fp_good }
+		# Urban/plantations (kinds 1..2) tally at level 1+; mines/RGOs (3..5) need level 2+ so 1 stays domestic.
+		if = { limit = { local_var:mnt_fp_kind < 3 } mnt_inc_add_good_tally = yes }
+		else_if = {
+			limit = { building_level >= 2 location = { mnt_fp_loc_valid_for_kind = yes } }
+			mnt_inc_add_good_tally = yes
+		}
+	}
+}
+
+# Scope: location (expects local_var:mnt_inc_pull_ratio, local_var:mnt_inc_actual_seed)
+# In/Out: pulls proportional zero-sum burgher wealth seed from this location
+mnt_inc_pull_seed_from_location = {
+	mnt_wealth_update_location = yes
+	set_local_variable = { name = mnt_wealth_estate_key value = estate_type:burghers_estate }
+	set_local_variable = { name = mnt_inc_loc_bw value = mnt_wealth_get_estate_wealth }
+	if = {
+		limit = { local_var:mnt_inc_loc_bw > 1 }
+		# Clamp pull to [0, location burgher wealth] (min is floor, max is ceiling).
+		set_local_variable = {
+			name = mnt_inc_loc_pull
+			value = {
+				value = local_var:mnt_inc_loc_bw multiply = local_var:mnt_inc_pull_ratio
+				min = 0 max = local_var:mnt_inc_loc_bw
+			}
+		}
+		if = {
+			limit = { local_var:mnt_inc_loc_pull > 0.01 }
+			set_local_variable = {
+				name = mnt_inc_neg_pull
+				value = { value = local_var:mnt_inc_loc_pull multiply = -1 }
+			}
+			# Zero-sum seed: debit local Burghers before minting the company treasury.
+			mnt_wealth_change_estate_wealth = { ESTATE = estate_type:burghers_estate AMOUNT = local_var:mnt_inc_neg_pull }
+			change_local_variable = { name = mnt_inc_actual_seed add = local_var:mnt_inc_loc_pull }
+		}
+	}
+}
+
+# Scope: province (expects scope:mnt_inc_host)
+# In/Out: sums Burgher wealth and tallies registry-eligible incorporable domestic buildings across the province
+mnt_inc_scan_province = {
+	mnt_fp_ensure_registry = yes
+	set_local_variable = { name = mnt_inc_prov_burgher_w value = 0 }
+	set_local_variable = { name = mnt_inc_total_dom_lvls value = 0 }
+	if = { limit = { has_local_variable_map = mnt_inc_good_tally } clear_local_variable_map = mnt_inc_good_tally }
+	clear_local_variable_list = mnt_inc_seen_goods
+	every_location_in_province = {
+		limit = { owner ?= scope:mnt_inc_host }
+		set_local_variable = { name = mnt_wealth_estate_key value = estate_type:burghers_estate }
+		set_local_variable = { name = mnt_inc_loc_bw value = mnt_wealth_get_estate_wealth }
+		if = {
+			limit = { local_var:mnt_inc_loc_bw > 0 }
+			change_local_variable = { name = mnt_inc_prov_burgher_w add = local_var:mnt_inc_loc_bw }
+		}
+		if = {
+			limit = { controller ?= owner }
+			every_buildings_in_location = { limit = { building_level >= 1 } mnt_inc_tally_building = yes }
+		}
+	}
+}
+
+# Scope: building (expects scope:mnt_new_intl_company, local_var:mnt_inc_takeover_pct/loc_cap/rgo_loc_cap)
+# In/Out: computes clamped takeover levels and transfers them into scope:mnt_new_intl_company
+mnt_inc_transfer_one_dom_building = {
+	if = {
+		limit = { mnt_fprod_is_incorporable_works_or_rgo = yes }
+		# Mines/RGOs leave at least 1 level domestic; min is floor, max is ceiling.
+		set_local_variable = {
+			name = mnt_inc_take_cap
+			value = {
+				value = building_level subtract = 1
+				max = local_var:mnt_inc_rgo_loc_cap min = 0
+			}
+		}
+	}
+	else = {
+		set_local_variable = {
+			name = mnt_inc_take_cap
+			value = { value = building_level max = local_var:mnt_inc_loc_cap }
+		}
+	}
+	# Clamp taken levels to [1, take_cap] (min is floor, max is ceiling).
+	set_local_variable = {
+		name = mnt_inc_take_lvls
+		value = {
+			value = building_level multiply = local_var:mnt_inc_takeover_pct
+			round = yes
+			min = 1
+			max = local_var:mnt_inc_take_cap
+		}
+	}
+	if = {
+		limit = { local_var:mnt_inc_take_lvls >= 1 }
+		set_local_variable = { name = mnt_fp_xfer_ok value = 0 }
+		set_local_variable = { name = mnt_fp_xfer_lvls value = local_var:mnt_inc_take_lvls }
+		location = { save_temporary_scope_as = mnt_fp_xfer_loc }
+		scope:mnt_new_intl_company = { save_temporary_scope_as = mnt_fp_xfer_owner }
+		mnt_fp_xfer_from_registry = { MAX_KIND = 5 }
+		if = {
+			limit = { local_var:mnt_fp_xfer_ok = 1 }
+			# Increment counter BEFORE change_building_level (removing last level destroys this building scope).
+			change_local_variable = { name = mnt_inc_taken_total add = local_var:mnt_inc_take_lvls }
+			change_building_level = { value = local_var:mnt_inc_take_lvls multiply = -1 }
+		}
+	}
+}
+
+# Scope: province (expects scope:mnt_inc_host, scope:mnt_new_intl_company)
+# In/Out: rolls 60%-90% takeover share and transfers matching domestic factories across the province
+mnt_inc_transfer_province_factories = {
+	set_local_variable = { name = mnt_inc_takeover_pct value = 0.75 }
+	random_list = {
+		25 = { set_local_variable = { name = mnt_inc_takeover_pct value = 0.60 } }
+		25 = { set_local_variable = { name = mnt_inc_takeover_pct value = 0.70 } }
+		25 = { set_local_variable = { name = mnt_inc_takeover_pct value = 0.80 } }
+		25 = { set_local_variable = { name = mnt_inc_takeover_pct value = 0.90 } }
+	}
+	# Both scopes are required by mnt_fprod_domestic_matches_company_spec and max-level cap values.
+	scope:mnt_new_intl_company = {
+		save_scope_as = mnt_buyout_co
+		save_scope_as = owner
+	}
+	set_local_variable = { name = mnt_inc_taken_total value = 0 }
+	every_location_in_province = {
+		limit = { owner ?= scope:mnt_inc_host controller ?= owner }
+		set_local_variable = { name = mnt_inc_loc_cap value = mnt_foreign_prod_max_level }
+		set_local_variable = { name = mnt_inc_rgo_loc_cap value = mnt_foreign_rgo_max_level }
+		every_buildings_in_location = {
+			limit = { mnt_fprod_is_urban_incorporable_domestic = yes mnt_fprod_domestic_matches_company_spec = yes }
+			mnt_inc_transfer_one_dom_building = yes
+		}
+	}
+}
+
+# Scope: country (new company; expects scope:mnt_inc_host, local_var:mnt_inc_taken_total,
+# optional local_var:mnt_inc_crown_charter_stake)
+# In/Out: initializes stock listing, founding shareholder equity, valuation, and first-IPO world event
+mnt_inc_setup_stock_listing = {
+	set_variable = { name = mnt_co_fprod_levels_cached value = local_var:mnt_inc_taken_total }
+	set_variable = { name = mnt_stock_bldg_nav_dirty value = 1 }
+	mnt_stock_init_company = yes
+	set_local_variable = { name = mnt_inc_crown_sh value = 0 }
+	set_local_variable = { name = mnt_inc_l_float value = 25 }
+	# Crown charter grants host 20% equity and trims listed public float from 25% to 20%.
+	if = {
+		limit = { has_local_variable = mnt_inc_crown_charter_stake local_var:mnt_inc_crown_charter_stake = 1 }
+		set_local_variable = { name = mnt_inc_crown_sh value = 20 }
+		set_local_variable = { name = mnt_inc_l_float value = 20 }
+	}
+	mnt_co_setup_founding_listing = { LISTED_FLOAT = local_var:mnt_inc_l_float LISTED_CO = 15 PRIV_CO = 20 }
+	# Remaining shares after float, company treasury, and Crown stake go to host Burghers.
+	set_local_variable = {
+		name = mnt_inc_bg_sh
+		value = { value = local_var:mnt_stock_rem_shares subtract = local_var:mnt_inc_crown_sh }
+	}
+	scope:mnt_inc_host = { save_temporary_scope_as = mnt_stock_investor }
+	if = {
+		limit = { local_var:mnt_inc_crown_sh > 0 }
+		set_local_variable = { name = mnt_stock_new_shares value = local_var:mnt_inc_crown_sh }
+		mnt_stock_set_holding = yes
+	}
+	set_local_variable = { name = mnt_stock_new_shares value = local_var:mnt_inc_bg_sh }
+	mnt_stock_set_burgher_holding = yes
+	mnt_stock_refresh_shareholder_pcts = yes
+	mnt_stock_recalculate_company_valuation = yes
+	scope:mnt_inc_host = { mnt_stock_refresh_investor_summary = yes }
+	mnt_co_try_fire_first_ipo_event = { INITIATOR = scope:mnt_inc_host }
+	if = {
+		limit = { mnt_stock_market_debug_logging = yes }
+		debug_log = "MNT-Company [GetCurrentYear] INCORPORATE-PROVINCE company=[THIS.GetCountry.GetTag] name=[THIS.GetCountry.GetNameWithNoTooltip] host=[THIS.GetCountry.GetCapital.GetOwner.GetTag] hq=[THIS.GetCountry.GetCapital.GetNameWithNoTooltip] prov_bw=[SCOPE.GetLocalVariable('mnt_inc_prov_burgher_w').GetValue|0] seed=[SCOPE.GetLocalVariable('mnt_inc_actual_seed').GetValue|0] takeover_pct=[SCOPE.GetLocalVariable('mnt_inc_takeover_pct').GetValue|2] factories=[SCOPE.GetLocalVariable('mnt_inc_taken_total').GetValue|0]/[SCOPE.GetLocalVariable('mnt_inc_total_dom_lvls').GetValue|0] good1=[THIS.GetCountry.MakeScope.GetVariable('mnt_co_spec_good_1').GetGoods.GetNameWithNoTooltip]"
+	}
+}
+
+# Scope: province (expects scope:mnt_inc_host, scope:mnt_inc_hq_loc, scope:mnt_new_intl_company)
+# In/Out: capitalizes spawned company, grants charter/specs/name, transfers factories, and lists equity
+mnt_inc_finalize_spawned_company = {
+	every_location_in_province = {
+		limit = { owner ?= scope:mnt_inc_host }
+		mnt_inc_pull_seed_from_location = yes
+	}
+	scope:mnt_new_intl_company = { set_gold = local_var:mnt_inc_actual_seed }
+	mnt_co_setup_founded_hq_and_charter = { CO = scope:mnt_new_intl_company HOST = scope:mnt_inc_host
+		LOC = scope:mnt_inc_hq_loc OPINION = opinion_mnt_company_founded }
+	scope:mnt_new_intl_company = {
+		scope:mnt_inc_hq_loc = { save_temporary_scope_as = mnt_name_loc }
+		set_variable = { name = mnt_co_spec_initialized value = 1 }
+		set_variable = { name = mnt_co_spec_count value = 1 }
+		if = {
+			limit = { local_var:mnt_inc_has_top1 = 1 }
+			mnt_co_set_spec_slot = { SLOT = 1 GOOD = scope:mnt_inc_top1_good }
+		}
+		if = {
+			limit = { local_var:mnt_inc_has_top2 = 1 }
+			set_variable = { name = mnt_co_spec_count value = 2 }
+			mnt_co_set_spec_slot = { SLOT = 2 GOOD = scope:mnt_inc_top2_good }
+		}
+		mnt_assign_historical_company_name = yes
+	}
+	mnt_inc_transfer_province_factories = yes
+	scope:mnt_new_intl_company = { mnt_inc_setup_stock_listing = yes }
+	mnt_stock_rebuild_global_lists = yes
+}
+
+# Scope: province (expects scope:mnt_inc_host, scope:mnt_inc_hq_loc)
+# In/Out: incorporates an International Trading Company from a wealthy industrial province
+mnt_company_incorporate_from_province = {
+	mnt_inc_scan_province = yes
+	if = {
+		limit = { local_var:mnt_inc_prov_burgher_w >= 600 local_var:mnt_inc_total_dom_lvls >= 2 }
+		mnt_co_zero3_lvar = { A = mnt_inc_top2_val B = mnt_inc_has_top1 C = mnt_inc_has_top2 }
+		ordered_in_local_list = {
+			variable = mnt_inc_seen_goods
+			order_by = { value = "local_variable_map(mnt_inc_good_tally|this)" }
+			max = 2 check_range_bounds = no
+			if = {
+				limit = { local_var:mnt_inc_has_top1 = 0 }
+				save_temporary_scope_as = mnt_inc_top1_good
+				set_local_variable = { name = mnt_inc_has_top1 value = 1 }
+			}
+			else = {
+				save_temporary_scope_as = mnt_inc_top2_good
+				set_local_variable = { name = mnt_inc_top2_val value = "local_variable_map(mnt_inc_good_tally|this)" }
+				set_local_variable = { name = mnt_inc_has_top2 value = 1 }
+			}
+		}
+		# Randomly drop weaker 2nd good (65% at 1 level, 35% at 2+) so companies mix 1- and 2-good mandates.
+		if = {
+			limit = { local_var:mnt_inc_top2_val = 1 }
+			random = {
+				chance = 65
+				set_local_variable = { name = mnt_inc_has_top2 value = 0 }
+			}
+		}
+		else_if = {
+			limit = { local_var:mnt_inc_top2_val >= 2 }
+			random = {
+				chance = 35
+				set_local_variable = { name = mnt_inc_has_top2 value = 0 }
+			}
+		}
+		# Target seed is 30% of province Burgher wealth clamped to [400, 2500]; pull ratio clamped to [5%, 50%].
+		set_local_variable = {
+			name = mnt_inc_target_seed
+			value = {
+				value = local_var:mnt_inc_prov_burgher_w multiply = 0.30
+				min = 400 max = 2500
+			}
+		}
+		set_local_variable = {
+			name = mnt_inc_pull_ratio
+			value = {
+				value = local_var:mnt_inc_target_seed divide = local_var:mnt_inc_prov_burgher_w
+				min = 0.05 max = 0.50
+			}
+		}
+		set_local_variable = { name = mnt_inc_actual_seed value = 0 }
+		scope:mnt_inc_hq_loc = { mnt_co_create_intl_company = { GOLD = 0 } }
+		if = { limit = { exists = scope:mnt_new_intl_company } mnt_inc_finalize_spawned_company = yes }
+	}
+	if = { limit = { has_local_variable_map = mnt_inc_good_tally } clear_local_variable_map = mnt_inc_good_tally }
+	clear_local_variable_list = mnt_inc_seen_goods
+}

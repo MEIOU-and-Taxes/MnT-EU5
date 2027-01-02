@@ -1,0 +1,445 @@
+﻿# ==============================================================================
+# Credit & Banking Interaction / Action Triggers
+# Single source of truth for country_interactions & generic_actions (depth <= 4).
+# ==============================================================================
+
+# --- Shared Host / Relationship / Exclusion Checks ---
+
+# Scope: country (candidate host / borrower)
+# In/Out: expects scope:actor (bank) -> true if host is solvent, non-hostile, and not hostile to sponsor/HQ
+mnt_int_host_not_hostile_base = {
+	mnt_host_clean_for_bank = { BANK = scope:actor }
+	NOR = { mnt_host_hostile_to_bbc_sponsor = yes mnt_host_hostile_to_bbc_hq = yes }
+}
+
+# Scope: country (actor in take_over_loan)
+# In/Out: true if solvent non-crisis banking country or peacetime landed realm with >= 300g
+mnt_int_take_over_actor_type_ok = {
+	OR = {
+		AND = {
+			country_type = building has_reform = government_reform:banking_country
+			NOT = { has_country_modifier = mnt_bank_run_crisis }
+		}
+		AND = {
+			NOT = { country_type = building }
+			is_real_country = yes
+			at_war = no
+			gold >= 300
+		}
+	}
+}
+
+# Scope: country (candidate borrower)
+# In/Out: expects scope:actor (bank) -> true if borrower is at war with a defaulter on scope:actor
+mnt_int_host_at_war_with_actor_defaulter = {
+	save_temporary_scope_as = mnt_int_cand_host
+	scope:actor = { mnt_bank_defaulter_at_war_with = { TARGET = scope:mnt_int_cand_host } }
+}
+
+# Scope: country (recipient)
+# In/Out: true if capital market has credit deficit > 0.05
+mnt_int_market_credit_shortage = {
+	exists = capital.market capital.market.mnt_bank_market_credit_deficit_fast > 0.05
+}
+
+# Scope: country (recipient)
+# In/Out: true if capital market Credit price > 10.25
+mnt_int_market_credit_price_high = {
+	exists = capital.market "capital.market.market_price(goods:credit)" > 10.25
+}
+
+# --- 1. mnt_request_banking_charter ---
+
+# Scope: any
+# In/Out: $COUNTRY$, $COUNT$ -> true if $COUNTRY$ holds at least $COUNT$ banking charters (O(1) cached when seeded)
+mnt_country_charter_count_ge = {
+	$COUNTRY$ = {
+		trigger_if = {
+			limit = { has_global_variable = mnt_charter_counts_seeded_v1 }
+			has_variable = mnt_banking_charter_count var:mnt_banking_charter_count >= $COUNT$
+		}
+		trigger_else = { any_related_country = { type = mnt_banking_charter count >= $COUNT$ } }
+	}
+}
+
+# Scope: country (candidate host)
+# In/Out: $COUNT$ -> true if host holds fewer than $COUNT$ banking charters (O(1) cached when seeded)
+mnt_host_charters_lt = {
+	trigger_if = {
+		limit = { has_global_variable = mnt_charter_counts_seeded_v1 }
+		OR = { NOT = { has_variable = mnt_banking_charter_count } var:mnt_banking_charter_count < $COUNT$ }
+	}
+	trigger_else = {
+		NOT = { any_related_country = { type = mnt_banking_charter count >= $COUNT$ } }
+	}
+}
+
+# Scope: country (candidate host; expects scope:actor = bank)
+# In/Out: true if host neither charters nor blocks scope:actor
+mnt_host_can_grant_actor_charter = {
+	NOR = {
+		mnt_host_charters_bank = { BANK = scope:actor }
+		mnt_host_blocks_bank_access = { BANK = scope:actor }
+	}
+}
+
+# Scope: country (candidate host)
+# In/Out: expects scope:actor (bank) -> AI source filter for mnt_request_banking_charter
+mnt_int_charter_ai_source_valid = {
+	mnt_is_landed_non_bank = yes has_limited_diplomacy = no
+	mnt_host_charters_lt = { COUNT = 3 }
+	OR = { is_human = yes country_tax_base >= 5 }
+	trigger_if = {
+		limit = { is_human = yes }
+		NOR = { has_variable = mnt_bc_offer_declined_cd has_variable = mnt_bc_player_ask_cd }
+		opinion = { target = scope:actor value >= 0 }
+	}
+	opinion = { target = scope:actor value >= -20 }
+	mnt_host_can_grant_actor_charter = yes
+	OR = {
+		mnt_host_charters_lt = { COUNT = 2 }
+		AND = {
+			is_human = no
+			opinion = { target = scope:actor value >= 80 }
+		}
+	}
+	OR = {
+		NOT = { has_personality = ai_isolationist }
+		opinion = { target = scope:actor value >= 40 }
+	}
+	mnt_int_host_not_hostile_base = yes
+	OR = {
+		NOT = { mnt_host_cold_to_bbc_sponsor = yes }
+		opinion = { target = scope:actor value >= 40 }
+	}
+}
+
+# --- 2. mnt_offer_bank_loan ---
+
+# Scope: country (candidate borrower)
+# In/Out: expects scope:actor (bank) -> wartime borrower needing cash
+mnt_int_offer_loan_war_source = {
+	at_war = yes mnt_is_landed_non_bank = yes
+	OR = { country_tax_base >= 8 is_human = yes }
+	NOT = { has_variable = mnt_bank_offer_declined_cd }
+	estate_loan_interest > 0.02
+	mnt_borrower_low_gold = { BASE_M = 4 DEF_M = 10 }
+	mnt_int_host_not_hostile_base = yes
+	NOT = { scope:actor = { mnt_bank_burned_by_target = { TARGET = prev } } }
+}
+
+# Scope: any (with scope:actor, scope:recipient)
+# In/Out: true if bank offer meaningfully beats borrower's domestic estate rate
+mnt_int_offer_loan_beats_estate_rate = {
+	# Require >= 1.0pp discount for human borrowers to avoid nuisance offers with trivial savings.
+	scope:recipient = {
+		trigger_if = {
+			limit = { is_human = yes }
+			estate_loan_interest >= { value = mnt_bank_offer_loan_interest add = 0.01 }
+		}
+		trigger_else = { estate_loan_interest > mnt_bank_offer_loan_interest }
+	}
+}
+
+# --- 3. mnt_demand_debt_concession ---
+
+# Scope: country (debtor)
+# In/Out: expects scope:actor (bank) -> source filter for mnt_demand_debt_concession
+mnt_int_concession_source_valid = {
+	NOT = { country_type = building }
+	NOR = {
+		has_country_modifier = mnt_bank_customs_farming_debtor is_at_war_with = scope:actor
+		mnt_host_blocks_bank_access = { BANK = scope:actor }
+	}
+	any_loan = { owner ?= scope:actor remaining_debt >= 30 }
+	OR = {
+		gold < 0
+		monthly_balance < 0
+		num_loans >= 3
+		any_loan = { owner ?= scope:actor count >= 2 }
+		total_debt > { value = monthly_income_total multiply = 10 }
+	}
+}
+
+# --- 5. mnt_refinance_estate_loan ---
+
+# Scope: loan
+# In/Out: true if unowned non-bond estate loan has > 18 months remaining
+mnt_loan_is_unowned_term_18m = {
+	is_bond = no months_left > 18 NOT = { exists = owner }
+}
+
+# Scope: loan
+# In/Out: expects scope:actor (bank) -> live eligible estate loan for refinance
+mnt_int_refi_loan_eligible = {
+	mnt_loan_is_unowned_term_18m = yes
+	remaining_debt >= 40
+	loan_interest > mnt_bank_refinance_min_interest
+	scope:actor.mnt_bank_total_capital > { value = bank_loan_takeover_cost add = 200 }
+}
+
+# Scope: country (borrower)
+# In/Out: expects scope:actor (bank) -> AI source filter for mnt_refinance_estate_loan
+mnt_int_refi_ai_source_valid = {
+	num_loans > 0
+	mnt_is_landed_non_bank = yes
+	mnt_int_host_not_hostile_base = yes
+	NOR = {
+		mnt_host_blocks_bank_access = { BANK = scope:actor }
+		scope:actor = { mnt_bank_burned_by_target = { TARGET = prev } }
+	}
+	any_loan = {
+		mnt_loan_is_unowned_term_18m = yes remaining_debt >= 40
+		loan_interest > local_var:mnt_refi_min_r loan_amount < local_var:mnt_refi_max_cost
+	}
+}
+
+# Scope: country (candidate borrower)
+# In/Out: expects scope:actor, local_var:mnt_to_{min_r,gold,is_bank} -> AI source filter for take_over_loan
+mnt_int_take_over_ai_source_valid = {
+	num_loans > 0
+	country_tax_base > 20
+	NOT = { this = scope:actor }
+	mnt_host_clean_for_bank = { BANK = scope:actor }
+	any_loan = {
+		mnt_loan_is_unowned_term_18m = yes
+		loan_interest > local_var:mnt_to_min_r
+		loan_amount < local_var:mnt_to_gold
+		OR = { local_var:mnt_to_is_bank = 1 bank_loan_takeover_cost < local_var:mnt_to_gold }
+	}
+}
+
+# --- 6. mnt_buy_distressed_bank_loan ---
+
+# Scope: loan
+# In/Out: expects scope:actor (buying bank) -> loan eligible for distressed purchase
+mnt_int_distressed_loan_ok = {
+	remaining_debt >= 30 exists = borrower
+	borrower = {
+		mnt_is_creditworthy_state = yes
+		NOR = { this = scope:actor is_at_war_with = scope:actor }
+	}
+	scope:actor.mnt_bank_total_capital > { value = mnt_bank_distressed_loan_price add = 300 }
+}
+
+# Scope: country (distressed bank)
+# In/Out: expects scope:actor (buying bank) -> shared distressed-bank identity & distress state check
+mnt_int_distressed_bank_base_valid = {
+	country_exists = this
+	country_type = building
+	has_reform = government_reform:banking_country
+	NOR = { this = scope:actor is_at_war_with = scope:actor }
+	OR = {
+		has_country_modifier = mnt_bank_liquidity_crunch has_country_modifier = mnt_bank_run_crisis
+		mnt_bank_total_capital < 600 is_during_bankruptcy = yes
+	}
+}
+
+# Scope: country (distressed bank)
+# In/Out: expects scope:actor (buying bank) -> AI source filter
+mnt_int_distressed_bank_ai_source_ok = {
+	mnt_int_distressed_bank_base_valid = yes
+	any_lent_loan = {
+		mnt_int_distressed_loan_ok = yes
+		borrower = { NOT = { is_rival_of = scope:actor } }
+	}
+}
+
+# --- 7. mnt_seize_foreign_bank_assets ---
+
+# Scope: country (bank)
+# In/Out: expects scope:actor (host) -> true if bank's Patron is at war with scope:actor
+mnt_int_bank_patron_at_war_with_actor = {
+	has_variable = mnt_bank_patron exists = var:mnt_bank_patron
+	var:mnt_bank_patron = { country_exists = this is_at_war_with = scope:actor }
+}
+
+# Scope: country (patron or overlord)
+# In/Out: expects scope:actor (host) -> true if living country is allied with scope:actor
+mnt_int_living_allied_with_actor = {
+	country_exists = this is_allied_with = { target = scope:actor }
+}
+
+# Scope: country (bank)
+# In/Out: expects scope:actor (host) -> true if bank, its Patron, or its overlord is allied with scope:actor
+mnt_int_bank_or_patron_allied_with_actor = {
+	OR = {
+		is_allied_with = { target = scope:actor }
+		AND = {
+			has_variable = mnt_bank_patron exists = var:mnt_bank_patron
+			var:mnt_bank_patron = { mnt_int_living_allied_with_actor = yes }
+		}
+		AND = {
+			is_subject = yes exists = overlord
+			overlord = { mnt_int_living_allied_with_actor = yes }
+		}
+	}
+}
+
+# Scope: country (bank)
+# In/Out: expects scope:actor (host) -> AI source filter for mnt_seize_foreign_bank_assets
+mnt_int_seize_ai_source_ok = {
+	mnt_is_living_bank = yes NOT = { is_subject_of = scope:actor }
+	mnt_bank_has_branch_in_host = { TARGET = scope:actor }
+	mnt_bank_has_at_least_2_branch_levels = yes mnt_int_seize_bank_relation_eligible = yes
+}
+
+# Scope: country (bank)
+# In/Out: expects scope:actor (host) -> true if bank is at war with actor, or Patron is at war, or actor is not Patron
+mnt_int_seize_bank_relation_eligible = {
+	OR = {
+		is_at_war_with = scope:actor mnt_int_bank_patron_at_war_with_actor = yes
+		NOT = { mnt_bank_is_patron_or_state_bank = { HOST = scope:actor } }
+	}
+}
+
+# Scope: country (bank)
+# In/Out: expects scope:actor (host), local_var:mnt_seize_reason, local_var:mnt_seize_ransom -> AI ransom decision
+mnt_int_seize_ai_bank_will_pay_ransom = {
+	# Refuse ransom on wartime seizure (reason = 1), ransom > 30% capital, or if a stronger Patron can defend the bank.
+	NOT = { local_var:mnt_seize_reason = 1 }
+	local_var:mnt_seize_ransom <= { value = mnt_bank_total_capital multiply = 0.30 round = yes }
+	NAND = {
+		has_variable = mnt_bank_patron
+		exists = var:mnt_bank_patron
+		var:mnt_bank_patron = {
+			country_exists = this
+			is_during_bankruptcy = no
+			NOT = { this = scope:actor }
+			army_size >= { value = scope:actor.army_size multiply = 1.10 }
+		}
+	}
+}
+
+# --- request_loan & take_over_loan & mnt_take_best_bank_loan ---
+
+# Scope: country (candidate bank)
+# In/Out: expects scope:actor (borrower) -> true if bank has liquid gold or AI total capital for request_loan
+mnt_int_req_loan_has_liquidity = {
+	OR = {
+		gold >= scope:actor.mnt_bank_direct_min_free_gold
+		AND = { is_ai = yes mnt_bank_total_capital >= scope:actor.mnt_bank_direct_min_total_capital }
+	}
+}
+
+# Scope: country (borrower = scope:actor)
+# In/Out: true if cached best bank offer preview is still live and funded
+mnt_int_best_bank_offer_cache_live = {
+	has_variable = mnt_best_bank_available var:mnt_best_bank_available = 1
+	has_variable = mnt_best_bank_lender
+	var:mnt_best_bank_lender = { country_exists = this mnt_bank_direct_has_liquidity = { BORROWER = scope:actor } }
+	has_variable = mnt_best_bank_amount var:mnt_best_bank_amount > 0
+	has_variable = mnt_best_bank_rate_pct var:mnt_best_bank_rate_pct > 0
+}
+
+# Scope: country (host / actor)
+# In/Out: true if country has an aggressive, opportunistic, or expansionist AI personality
+mnt_actor_bold_personality = {
+	OR = { has_personality = ai_aggressive has_personality = ai_opportunistic has_personality = ai_expansionist }
+}
+
+# Scope: country (host / actor)
+# In/Out: true if country has a cautious, friendly, or isolationist AI personality
+mnt_actor_cautious_personality = {
+	OR = { has_personality = ai_cautious has_personality = ai_friendly has_personality = ai_isolationist }
+}
+
+# Scope: any (with scope:actor, scope:recipient)
+# In/Out: $VALUE$ -> true if recipient opinion of actor is strictly below $VALUE$
+mnt_recipient_opinion_below = {
+	scope:recipient = { opinion = { target = scope:actor value < $VALUE$ } }
+}
+
+# Scope: any
+# In/Out: $CAND_R$, $BEST_R$, $CAND_A$, $BEST_A$ -> true if candidate loan beats best rate (or ties with larger amount)
+mnt_loan_bid_beats_best = {
+	OR = {
+		local_var:$CAND_R$ < local_var:$BEST_R$
+		AND = { local_var:$CAND_R$ = local_var:$BEST_R$ local_var:$CAND_A$ > local_var:$BEST_A$ }
+	}
+}
+
+# Scope: any (with scope:actor, scope:recipient)
+# In/Out: true if scope:actor does NOT hold a banking charter from scope:recipient
+mnt_int_actor_lacks_charter_in_recip = {
+	NOT = { mnt_bank_has_charter_from = { BANK = scope:actor HOST = scope:recipient } }
+}
+
+# Scope: any (with scope:recipient)
+# In/Out: true if recipient has loans or is at war
+mnt_int_recip_has_debt_or_war = {
+	scope:recipient = { OR = { num_loans > 0 at_war = yes } }
+}
+
+# Scope: any (with scope:recipient)
+# In/Out: true if recipient has a monthly deficit or is at war
+mnt_int_recip_deficit_or_war = {
+	scope:recipient = { OR = { monthly_balance < 0 at_war = yes } }
+}
+
+# Scope: any (with scope:recipient)
+# In/Out: true if recipient personality is open to foreign charters
+mnt_int_pers_charter_open = {
+	scope:recipient = { OR = { has_personality = ai_opportunistic has_personality = ai_expansionist } }
+}
+
+# Scope: any (with scope:recipient)
+# In/Out: true if recipient personality is wary of foreign charters
+mnt_int_pers_charter_wary = {
+	scope:recipient = {
+		OR = { has_personality = ai_cautious has_personality = ai_defensive has_personality = ai_aggressive }
+	}
+}
+
+# Scope: any (with scope:recipient)
+# In/Out: $MULT$ -> true if recipient is at peace, non-deficit, and gold >= MULT * mnt_bank_offer_loan_amount
+mnt_int_recip_peacetime_cash_flush = {
+	scope:recipient = { at_war = no monthly_balance >= 0 }
+	scope:recipient.gold >= { value = mnt_bank_offer_loan_amount multiply = $MULT$ }
+}
+
+# Scope: any (with scope:actor, scope:recipient)
+# In/Out: true if actor holds >= 3 loans from recipient
+mnt_int_default_actor_has_3_loans_from_recip = {
+	scope:actor = { any_loan = { owner ?= scope:recipient count >= 3 } }
+}
+
+# Scope: any (with scope:actor, scope:recipient)
+# In/Out: true if target bank or its Patron is at war with actor
+mnt_int_seize_target_at_war_with_actor = {
+	scope:recipient = { OR = { is_at_war_with = scope:actor mnt_int_bank_patron_at_war_with_actor = yes } }
+}
+
+# Scope: any (with scope:actor, scope:recipient)
+# In/Out: true if actor holds a banking charter with recipient bank
+mnt_int_actor_charters_recip = {
+	mnt_bank_has_charter_from = { BANK = scope:recipient HOST = scope:actor }
+}
+
+# Scope: any (with scope:actor)
+# In/Out: true if actor is at war with heavy debt and low cash
+mnt_int_seize_actor_wartime_desperate = {
+	scope:actor = {
+		at_war = yes
+		total_debt > { value = monthly_income_trade_and_tax multiply = 18 }
+		gold < { value = monthly_income_trade_and_tax multiply = 1.5 }
+	}
+}
+
+# Scope: any
+# In/Out: true if candidate war-loan bid is first bid or beats current best bid
+mnt_war_bid_beats_best = {
+	OR = {
+		local_var:mnt_war_bid_count = 1
+		mnt_loan_bid_beats_best = {
+			CAND_R = mnt_war_loan_rate BEST_R = mnt_war_best_rate
+			CAND_A = mnt_war_loan_amt BEST_A = mnt_war_best_amt
+		}
+	}
+}
+
+# Scope: country (candidate bank)
+# In/Out: $BORROWER$ -> true if bank is NOT a foreign state bank of another overlord
+mnt_bank_not_foreign_state_bank = {
+	NAND = { is_subject_type = state_bank NOT = { overlord ?= $BORROWER$ } }
+}

@@ -1,0 +1,578 @@
+﻿# Domain 3 (Companies & Foreign Production) - Yearly AI Tick & Bank Restructuring Bailouts
+
+# ==============================================================================
+# 1. Yearly Self-Heal, Archetype Counts & World Summary Helpers
+# ==============================================================================
+
+# Scope: country
+# In/Out: self-heals broken company tags and increments yearly archetype counters
+mnt_co_yearly_self_heal_and_count_country = {
+	if = {
+		limit = { mnt_co_needs_monopoly_self_heal = yes }
+		if = {
+			limit = { NOR = { is_subject_type = mnt_chartered_monopoly is_subject_type = trade_company } }
+			change_subject_type = subject_type:mnt_chartered_monopoly
+		}
+		if = {
+			limit = { NOT = { has_reform = government_reform:mnt_chartered_monopoly_company } }
+			mnt_co_set_major_reform = { REFORM = mnt_chartered_monopoly_company }
+		}
+		if = {
+			limit = { NOT = { has_variable = mnt_custom_named } exists = capital }
+			capital = { save_temporary_scope_as = mnt_name_loc }
+			mnt_assign_historical_company_name = yes
+		}
+		if = {
+			limit = { mnt_stock_market_debug_logging = yes }
+			debug_log = "MNT-Company [GetCurrentYear] SELF-HEAL-MONOPOLY company=[THIS.GetCountry.GetTag] ovl=[THIS.GetCountry.GetDiplomacy.GetOverlord.GetTag]"
+		}
+	}
+	else_if = {
+		limit = { mnt_co_needs_orphan_self_heal = yes }
+		mnt_co_convert_to_independent_intl = yes
+		if = {
+			limit = { NOT = { has_variable = mnt_stock_initialized } }
+			mnt_stock_init_company = yes
+		}
+		if = {
+			limit = { mnt_stock_market_debug_logging = yes }
+			debug_log = "MNT-Company [GetCurrentYear] SELF-HEAL-ORPHAN company=[THIS.GetCountry.GetTag]"
+		}
+	}
+	if = {
+		limit = { has_reform = government_reform:mnt_international_trading_company }
+		change_local_variable = { name = mnt_co_cnt_intl add = 1 }
+	}
+	else_if = {
+		limit = {
+			OR = {
+				has_reform = government_reform:mnt_chartered_monopoly_company
+				is_subject_type = mnt_chartered_monopoly
+			}
+		}
+		change_local_variable = { name = mnt_co_cnt_mono add = 1 }
+	}
+	else_if = {
+		limit = { is_subject_type = trade_company }
+		change_local_variable = { name = mnt_co_cnt_tc add = 1 }
+	}
+}
+
+# Scope: country (commercial company)
+# In/Out: adds owned depot and foreign factory levels to yearly summary counters
+mnt_co_yearly_tally_company_buildings = {
+	every_owned_foreign_building = {
+		limit = { building_level > 0 }
+		if = {
+			limit = { mnt_co_is_depot_bldg_type = yes }
+			change_local_variable = { name = mnt_co_cnt_depots add = building_level }
+		}
+		else_if = {
+			limit = { building_type = { has_tag = mnt_foreign_prod_building } }
+			change_local_variable = { name = mnt_co_cnt_factories add = building_level }
+		}
+	}
+}
+
+# ==============================================================================
+# 2. Organic Incorporation & Chartered Monopoly Spawn Phases
+# ==============================================================================
+
+# Scope: any
+# In/Out: hyperbolic spawn chance: clamp($NUM$ / (1 + local_var:$CNT$ / $SCALE$), 5, $MAX$)
+mnt_co_set_hyperbolic_prob = {
+	# min = 5% floor, max = ceiling; probability tapers smoothly as company count grows.
+	set_local_variable = {
+		name = $OUT$
+		value = {
+			value = $NUM$
+			divide = { value = local_var:$CNT$ divide = $SCALE$ add = 1 }
+			min = 5 max = $MAX$
+		}
+	}
+}
+
+# Scope: province (expects scope:mnt_inc_host)
+# In/Out: selects province HQ location and triggers human event or AI incorporation
+mnt_co_yearly_process_inc_province = {
+	ordered_location_in_province = {
+		limit = {
+			owner ?= scope:mnt_inc_host
+			controller ?= owner
+			mnt_loc_is_urban_rank = yes
+		}
+		# Strongly prefer the province capital (+100k), breaking ties by location wealth pool.
+		order_by = {
+			value = 0
+			if = { limit = { is_province_capital = yes } add = 100000 }
+			if = { limit = { has_variable = mnt_wealth_pool } add = var:mnt_wealth_pool }
+		}
+		max = 1 check_range_bounds = no
+		save_scope_as = mnt_inc_hq_loc
+	}
+	if = {
+		limit = { exists = scope:mnt_inc_hq_loc scope:mnt_inc_host = { is_ai = no } }
+		# Pre-scan to verify thresholds before firing human event mnt_stock_ev.1; discard maps immediately.
+		mnt_inc_scan_province = yes
+		if = { limit = { has_local_variable_map = mnt_inc_good_tally } clear_local_variable_map = mnt_inc_good_tally }
+		clear_local_variable_list = mnt_inc_seen_goods
+		if = {
+			limit = { local_var:mnt_inc_prov_burgher_w >= 600 local_var:mnt_inc_total_dom_lvls >= 2 }
+			save_scope_as = mnt_ev_inc_prov
+			scope:mnt_inc_hq_loc = { save_scope_as = mnt_ev_inc_hq }
+			scope:mnt_inc_host = { trigger_event_non_silently = { id = mnt_stock_ev.1 } }
+		}
+	}
+	else_if = {
+		limit = { exists = scope:mnt_inc_hq_loc }
+		mnt_company_incorporate_from_province = yes
+		if = {
+			limit = { exists = scope:mnt_new_intl_company }
+			change_local_variable = { name = mnt_co_cnt_intl add = 1 }
+			scope:mnt_inc_host = {
+				mnt_bank_ensure_var_zero = { VAR = mnt_co_host_inc_count }
+				change_variable = { name = mnt_co_host_inc_count add = 1 }
+				set_variable = { name = mnt_co_host_inc_recent value = 1 days = 3650 }
+			}
+		}
+	}
+}
+
+# Scope: world
+# In/Out: picks a weighted eligible landed host and processes its wealthiest urban province
+mnt_co_yearly_roll_inc_host = {
+	random_country = {
+		limit = {
+			NOT = { country_type = building }
+			at_war = no
+			is_during_bankruptcy = no
+			has_limited_diplomacy = no
+			NOT = { has_variable = mnt_inc_refused_cd }
+			is_real_country = yes country_has_estate = estate_type:burghers_estate
+			mnt_stock_can_spawn_joint_stock = yes
+			any_owned_non_rural_location = { mnt_co_inc_eligible_location = yes }
+		}
+		weight = {
+			base = 10
+			modifier = {
+				add = {
+					value = "estate(estate_type:burghers_estate).estate_gold" divide = 15
+					min = 0 max = 200
+				}
+			}
+			modifier = { factor = 0.25 has_variable = mnt_co_host_inc_count var:mnt_co_host_inc_count = 1 }
+			modifier = { factor = 0.08 has_variable = mnt_co_host_inc_count var:mnt_co_host_inc_count >= 2 }
+			modifier = { factor = 0.20 has_variable = mnt_co_host_inc_recent }
+		}
+		save_scope_as = mnt_inc_host
+		ordered_owned_non_rural_location = {
+			limit = { mnt_co_inc_eligible_location = yes }
+			order_by = var:mnt_wealth_pool
+			max = 1 check_range_bounds = no
+			province = { mnt_co_yearly_process_inc_province = yes }
+		}
+	}
+}
+
+# Scope: location (expects scope:mnt_co_patron)
+# In/Out: prompts human host or charters AI regional monopoly and deducts 800g from patron on success
+mnt_co_yearly_process_charter_loc = {
+	if = {
+		limit = { owner = { is_ai = no } }
+		scope:mnt_co_patron = { save_scope_as = mnt_ev_mono_patron }
+		save_scope_as = mnt_ev_mono_loc
+		owner = { trigger_event_non_silently = { id = mnt_stock_ev.2 } }
+	}
+	else = {
+		owner = { save_scope_as = mnt_co_host }
+		# Deduct 800g real gold only if spawn succeeds (650g treasury seed + 150g HQ charter overhead).
+		set_local_variable = { name = mnt_co_seed_gold value = 650 }
+		mnt_company_charter_monopoly_at_location = yes
+		if = {
+			limit = { exists = scope:mnt_new_monopoly_company }
+			scope:mnt_co_patron = {
+				add_gold = -800
+				set_variable = { name = mnt_co_mono_patron_recent value = 1 days = 1825 }
+			}
+			change_local_variable = { name = mnt_co_cnt_mono add = 1 }
+		}
+	}
+}
+
+# Scope: world
+# In/Out: picks a weighted eligible AI patron country and attempts monopoly chartering in its best overseas market
+mnt_co_yearly_roll_charter_patron = {
+	random_country = {
+		limit = {
+			is_ai = yes
+			gold >= 1600
+			num_of_ports > 0
+			is_subject = no
+			at_war = no
+			is_during_bankruptcy = no
+			NOT = { country_type = building }
+			is_real_country = yes exists = capital.market
+			OR = { is_great_power = yes country_tax_base >= 50 }
+			mnt_stock_can_spawn_joint_stock = yes
+		}
+		weight = {
+			base = 10
+			modifier = {
+				add = { value = gold divide = 40 max = 120 }
+			}
+			modifier = {
+				country_has_estate = estate_type:burghers_estate
+				add = {
+					value = "estate(estate_type:burghers_estate).estate_gold" divide = 25
+					min = 0 max = 120
+				}
+			}
+			modifier = {
+				factor = 0.25 is_overlord = yes
+				any_subject = { has_reform = government_reform:mnt_chartered_monopoly_company count >= 1 }
+			}
+			modifier = {
+				factor = 0.08 is_overlord = yes
+				any_subject = { has_reform = government_reform:mnt_chartered_monopoly_company count >= 2 }
+			}
+			modifier = { factor = 0.20 has_variable = mnt_co_mono_patron_recent }
+		}
+		save_scope_as = mnt_co_patron
+		ordered_market_in_world = {
+			limit = { mnt_co_charter_market_eligible = yes }
+			order_by = location.mnt_company_depot_location_score
+			max = 1 check_range_bounds = no
+			location = { mnt_co_yearly_process_charter_loc = yes }
+		}
+	}
+}
+
+# Scope: world (called 1x/year on MnT_april_global_pulse)
+# In/Out: self-heals companies, rolls organic incorporation & monopoly charters, runs bailouts, logs summary
+mnt_company_ai_yearly_global_tick = {
+	mnt_fp_ensure_registry = yes
+	mnt_co_zero3_lvar = { A = mnt_co_cnt_intl B = mnt_co_cnt_mono C = mnt_co_cnt_tc }
+
+	if = {
+		limit = { has_global_variable_list = mnt_stock_building_investors }
+		every_in_global_list = {
+			variable = mnt_stock_building_investors
+			limit = { country_exists = this }
+			mnt_co_yearly_self_heal_and_count_country = yes
+		}
+	}
+
+	# Age scaling raises the organic intl-company target curve from Age 3 (10) to Age 5+ (20).
+	set_local_variable = { name = mnt_co_intl_scale value = 6 }
+	# Gate both ~1500-country random_country spawn rolls behind Age 3+ (or debug unrestricted).
+	if = {
+		limit = {
+			OR = { current_age_or_later = { age = age_3_discovery } mnt_stock_market_debug_unrestricted = yes }
+		}
+		switch = {
+			trigger = current_age
+			age_3_discovery = { set_local_variable = { name = mnt_co_intl_scale value = 10 } }
+			age_4_reformation = { set_local_variable = { name = mnt_co_intl_scale value = 15 } }
+			age_5_absolutism = { set_local_variable = { name = mnt_co_intl_scale value = 20 } }
+			age_6_revolutions = { set_local_variable = { name = mnt_co_intl_scale value = 20 } }
+		}
+		if = {
+			limit = { current_year >= 1338 }
+			mnt_co_set_hyperbolic_prob = {
+				OUT = mnt_co_intl_prob NUM = 100
+				CNT = mnt_co_cnt_intl SCALE = local_var:mnt_co_intl_scale MAX = 90
+			}
+			random = { chance = local_var:mnt_co_intl_prob mnt_co_yearly_roll_inc_host = yes }
+		}
+		if = {
+			limit = { current_year >= 1345 }
+			mnt_co_set_hyperbolic_prob = {
+				OUT = mnt_co_mono_prob NUM = 90
+				CNT = mnt_co_cnt_mono SCALE = 6 MAX = 80
+			}
+			random = { chance = local_var:mnt_co_mono_prob mnt_co_yearly_roll_charter_patron = yes }
+		}
+	}
+
+	# Active capital deployment runs quarterly via mnt_company_fprod_quarterly_repatriation.
+	mnt_ensure_all_banks_list = yes
+	every_in_global_list = {
+		variable = mnt_stock_all_companies
+		limit = {
+			country_exists = this monthly_balance < -1.0
+			OR = { gold < 100 is_during_bankruptcy = yes }
+			NOT = { has_variable = mnt_bank_bailout_cd }
+			is_ai = yes
+			is_subject = no
+			is_overlord = no
+			at_war = no
+			mnt_stock_market_is_commercial_company = yes
+			any_owned_foreign_building = {
+				building_level >= 1
+				NOT = { building_type = building_type:mnt_company_factory_remittance }
+			}
+		}
+		save_temporary_scope_as = mnt_bail_target
+		# Annual bank-bailout chance: 38% bankrupt or <-8g/mo, 22% <-4g/mo, 10% base.
+		set_local_variable = { name = mnt_bail_prob value = 10 }
+		if = {
+			limit = { OR = { is_during_bankruptcy = yes monthly_balance < -8.0 } }
+			set_local_variable = { name = mnt_bail_prob value = 38 }
+		}
+		else_if = {
+			limit = { monthly_balance < -4.0 }
+			set_local_variable = { name = mnt_bail_prob value = 22 }
+		}
+		random = { chance = { value = local_var:mnt_bail_prob } mnt_co_bailout_find_and_dispatch = yes }
+	}
+
+	if = {
+		limit = { mnt_stock_market_debug_logging = yes }
+		mnt_co_zero3_lvar = { A = mnt_co_cnt_col B = mnt_co_cnt_col_listed C = mnt_co_cnt_depots }
+		set_local_variable = { name = mnt_co_cnt_factories value = 0 }
+		every_in_global_list = {
+			variable = mnt_stock_all_companies
+			limit = { country_exists = this }
+			if = {
+				limit = { mnt_stock_market_is_commercial_company = yes }
+				mnt_co_yearly_tally_company_buildings = yes
+			}
+			else_if = {
+				limit = { is_subject_type = colonial_nation }
+				change_local_variable = { name = mnt_co_cnt_col add = 1 }
+			}
+			if = {
+				limit = {
+					is_subject_type = colonial_nation
+					has_variable = mnt_stock_is_listed
+					var:mnt_stock_is_listed = 1
+				}
+				change_local_variable = { name = mnt_co_cnt_col_listed add = 1 }
+			}
+		}
+		debug_log = "MNT-Company [GetCurrentYear] WORLD-SUMMARY intl=[SCOPE.GetLocalVariable('mnt_co_cnt_intl').GetValue|0] scale=[SCOPE.GetLocalVariable('mnt_co_intl_scale').GetValue|0] monopolies=[SCOPE.GetLocalVariable('mnt_co_cnt_mono').GetValue|0] trade_cos=[SCOPE.GetLocalVariable('mnt_co_cnt_tc').GetValue|0] colonies=[SCOPE.GetLocalVariable('mnt_co_cnt_col').GetValue|0] listed_col=[SCOPE.GetLocalVariable('mnt_co_cnt_col_listed').GetValue|0] depots=[SCOPE.GetLocalVariable('mnt_co_cnt_depots').GetValue|0] factories=[SCOPE.GetLocalVariable('mnt_co_cnt_factories').GetValue|0]"
+	}
+}
+
+# ==============================================================================
+# 3. Merchant-Bank Restructuring Bailout & Monthly Subsidy
+# ==============================================================================
+
+# Scope: country (target company; expects scope:mnt_bail_target)
+# In/Out: finds best eligible rescuing bank, prices bailout cash, and fires human event or executes bailout
+mnt_co_bailout_find_and_dispatch = {
+	set_local_variable = { name = mnt_bail_found value = 0 }
+	ordered_in_global_list = {
+		variable = mnt_all_banks
+		limit = {
+			mnt_co_solvent_independent_ai_bank = yes
+			NOR = { this = scope:mnt_bail_target is_at_war_with = scope:mnt_bail_target }
+			mnt_bank_total_capital >= 2000 within_diplomatic_range = scope:mnt_bail_target
+			save_temporary_scope_as = mnt_stock_check_buyer
+			scope:mnt_bail_target = { mnt_stock_is_embargoed_pair = no }
+		}
+		order_by = {
+			value = mnt_bank_total_capital
+			# Strongly prefer a bank that already owns equity in the bleeding company.
+			if = { limit = { mnt_co_bailout_bank_holds_target_equity = yes } add = 5000 }
+		}
+		max = 1 check_range_bounds = no
+		save_temporary_scope_as = mnt_bail_bank
+		set_local_variable = { name = mnt_bail_found value = 1 }
+	}
+	if = {
+		limit = { local_var:mnt_bail_found = 1 exists = scope:mnt_bail_bank }
+		# Real bailout cash: 24 months of deficit (250-600g), capped at 20% of rescuing bank's total capital (>= 2000g).
+		set_local_variable = {
+			name = mnt_bail_cash
+			value = {
+				value = monthly_balance multiply = -24
+				min = 250 max = 600
+				max = { value = scope:mnt_bail_bank.mnt_bank_total_capital multiply = 0.20 min = 250 }
+			}
+		}
+		if = {
+			limit = { mnt_co_bailout_has_human_majority = yes }
+			set_variable = { name = mnt_bank_bailout_cd value = 1 days = 3650 }
+			save_scope_as = mnt_ev_bail_co
+			scope:mnt_bail_bank = { save_scope_as = mnt_ev_bail_bank }
+			save_scope_value_as = { name = mnt_ev_bail_cash value = local_var:mnt_bail_cash }
+			var:mnt_stock_top1_holder = { trigger_event_non_silently = { id = mnt_stock_ev.4 } }
+		}
+		else = { mnt_company_execute_bank_bailout = yes }
+	}
+}
+
+# Scope: country (target company; expects scope:mnt_bail_bank,
+# local_var:mnt_bail_cash/bank_cur/req_sh/sh_room)
+# In/Out: mints controlling majority or fair-value bailout shares to scope:mnt_bail_bank and applies dilution reprice
+mnt_co_bailout_mint_and_reprice = {
+	set_local_variable = {
+		name = mnt_bail_fair_sh
+		value = {
+			value = local_var:mnt_bail_cash
+			divide = { value = mnt_stock_current_share_price min = 1 }
+			round = yes min = 1
+			max = {
+				value = var:mnt_stock_total_shares multiply = 0.25
+				round = yes min = 1
+			}
+		}
+	}
+	# Issue at least fair-value shares (min=floor) and at most remaining share room (max=ceiling).
+	set_local_variable = {
+		name = mnt_bail_new_sh
+		value = { value = local_var:mnt_bail_req_sh min = local_var:mnt_bail_fair_sh max = local_var:mnt_bail_sh_room }
+	}
+	if = {
+		limit = { local_var:mnt_bail_new_sh > 0 }
+		set_local_variable = {
+			name = mnt_dil_old_total
+			value = { value = var:mnt_stock_total_shares min = 1 }
+		}
+		change_variable = { name = mnt_stock_total_shares add = local_var:mnt_bail_new_sh }
+		set_local_variable = {
+			name = mnt_dil_ratio
+			value = {
+				value = local_var:mnt_dil_old_total divide = var:mnt_stock_total_shares
+				min = 0.05 max = 1
+			}
+		}
+		set_local_variable = { name = mnt_dil_cash_added value = local_var:mnt_bail_cash }
+		mnt_stock_apply_dilution_reprice = yes
+		remove_local_variable = mnt_dil_cash_added
+		remove_local_variable = mnt_dil_old_total
+		mnt_co_add_holder_shares = { HOLDER = scope:mnt_bail_bank DELTA = local_var:mnt_bail_new_sh }
+		mnt_stock_refresh_shareholder_pcts = yes
+		mnt_stock_sort_shareholders_and_pie = yes
+	}
+}
+
+# Scope: country (bank)
+# In/Out: recalls vault liquidity up to ($NEED$ + $BUF$) gold if bank gold is short (debug log suppressed)
+mnt_co_bank_ensure_gold_silent = {
+	set_local_variable = {
+		name = mnt_bw_need_gold
+		value = { value = $NEED$ add = $BUF$ }
+	}
+	if = {
+		limit = { gold < local_var:mnt_bw_need_gold }
+		set_local_variable = { name = mnt_suppress_debug_log value = 1 }
+		mnt_bank_war_ensure_liquid_gold = yes
+		remove_local_variable = mnt_suppress_debug_log
+	}
+}
+
+# Scope: country (target company; expects scope:mnt_bail_bank, local_var:mnt_bail_cash)
+# In/Out: shared zero-sum bank restructuring bailout helper (used by AI check and mnt_stock_ev.4 Option B)
+mnt_company_execute_bank_bailout = {
+	save_temporary_scope_as = mnt_bail_exec_co
+	if = {
+		limit = {
+			is_subject = no exists = scope:mnt_bail_bank
+			scope:mnt_bail_bank = {
+				country_exists = this
+				is_subject = no
+				is_during_bankruptcy = no
+				NOR = { has_country_modifier = mnt_bank_run_crisis is_at_war_with = scope:mnt_bail_exec_co }
+			}
+		}
+		if = {
+			limit = { NOT = { has_variable = mnt_stock_initialized } }
+			mnt_stock_init_company = yes
+		}
+		mnt_co_read_holder_shares = { HOLDER = scope:mnt_bail_bank OUT = mnt_bail_bank_cur }
+		# Solve (cur + new) / (total + new) >= 0.55 -> new >= (0.55*total - cur) / 0.45, capped <= 10000 total.
+		set_local_variable = {
+			name = mnt_bail_sh_room
+			value = { value = 10000 subtract = var:mnt_stock_total_shares min = 0 }
+		}
+		set_local_variable = {
+			name = mnt_bail_req_sh
+			value = {
+				value = var:mnt_stock_total_shares multiply = 0.55
+				subtract = local_var:mnt_bail_bank_cur divide = 0.45
+				round = yes min = 0
+			}
+		}
+		if = {
+			limit = { local_var:mnt_bail_sh_room >= local_var:mnt_bail_req_sh }
+			scope:mnt_bail_bank = { mnt_co_bank_ensure_gold_silent = { NEED = local_var:mnt_bail_cash BUF = 50 } }
+		}
+		if = {
+			limit = {
+				local_var:mnt_bail_sh_room >= local_var:mnt_bail_req_sh
+				scope:mnt_bail_bank = { gold >= local_var:mnt_bail_cash }
+			}
+			mnt_co_transfer_gold = { FROM = scope:mnt_bail_bank TO = this AMT = local_var:mnt_bail_cash }
+			mnt_co_bailout_mint_and_reprice = yes
+			# Strip intl reform before make_subject_of; restore it if subject creation fails.
+			set_local_variable = { name = mnt_bail_had_intl value = 0 }
+			if = {
+				limit = { has_reform = government_reform:mnt_international_trading_company }
+				set_local_variable = { name = mnt_bail_had_intl value = 1 }
+				remove_reform = government_reform:mnt_international_trading_company
+			}
+			make_subject_of = { target = scope:mnt_bail_bank type = subject_type:mnt_chartered_monopoly }
+			if = {
+				limit = { is_subject_of = scope:mnt_bail_bank }
+				mnt_co_set_major_reform = { REFORM = mnt_chartered_monopoly_company }
+				set_variable = { name = mnt_stock_founding_overlord value = scope:mnt_bail_bank }
+				set_variable = { name = mnt_bank_bailout_subsidy_months value = 36 }
+			}
+			else_if = {
+				limit = { local_var:mnt_bail_had_intl = 1 }
+				add_reform = government_reform:mnt_international_trading_company
+			}
+			set_variable = { name = mnt_bank_bailout_cd value = 1 days = 3650 }
+			scope:mnt_bail_bank = { mnt_stock_refresh_investor_summary = yes }
+			if = {
+				limit = { mnt_stock_market_debug_logging = yes }
+				set_local_variable = { name = mnt_bail_dbg_bal value = monthly_balance }
+				scope:mnt_bail_bank = {
+					debug_log = "MNT-Company [GetCurrentYear] BANK-BAILOUT-ACQUIRE bank=[THIS.GetCountry.GetTag] target=[PREV.GetCountry.GetTag] cash=[SCOPE.GetLocalVariable('mnt_bail_cash').GetValue|0] new_shares=[SCOPE.GetLocalVariable('mnt_bail_new_sh').GetValue|0] bal=[SCOPE.GetLocalVariable('mnt_bail_dbg_bal').GetValue|2]"
+				}
+			}
+		}
+	}
+}
+
+# Scope: country (subsidiary company; monthly)
+# In/Out: transfers real-gold stabilization subsidy from parent acquiring bank while restructuring (<= 36m)
+mnt_company_bank_bailout_monthly_subsidy = {
+	set_local_variable = { name = mnt_bsub_do value = 0 }
+	if = {
+		limit = {
+			has_variable = mnt_bank_bailout_subsidy_months var:mnt_bank_bailout_subsidy_months > 0
+			is_subject = yes
+			overlord ?= {
+				country_exists = this is_ai = yes
+				has_reform = government_reform:banking_country is_during_bankruptcy = no
+			}
+		}
+		change_variable = { name = mnt_bank_bailout_subsidy_months subtract = 1 }
+		if = {
+			limit = { monthly_balance < 0 gold < 250 }
+			set_local_variable = { name = mnt_bsub_do value = 1 }
+		}
+	}
+	if = {
+		limit = { local_var:mnt_bsub_do = 1 }
+		# Cover 120% of monthly deficit, clamped to [2, 15] gold/month (min=floor, max=ceiling).
+		set_local_variable = {
+			name = mnt_bsub_amt
+			value = {
+				value = monthly_balance multiply = -1.2
+				min = 2 max = 15
+			}
+		}
+		if = {
+			limit = { overlord.mnt_bank_total_capital >= { value = local_var:mnt_bsub_amt add = 200 } }
+			overlord = { mnt_co_bank_ensure_gold_silent = { NEED = local_var:mnt_bsub_amt BUF = 100 } }
+		}
+		if = {
+			limit = { overlord.gold >= { value = local_var:mnt_bsub_amt add = 100 } }
+			mnt_co_transfer_gold = { FROM = overlord TO = this AMT = local_var:mnt_bsub_amt }
+		}
+	}
+}

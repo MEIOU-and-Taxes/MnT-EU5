@@ -1,0 +1,256 @@
+﻿# MnT Stock Market - AI Personal Order Pricing Helpers
+
+# Scope: country (company). Computes 65%/35% share/fair anchor clamped to [$MIN_MULT$, $MAX_MULT$] * $CUR_PX$.
+mnt_stock_compute_order_anchor = {
+	set_local_variable = { name = mnt_stock_order_anchor value = $CUR_PX$ }
+	if = {
+		limit = { has_variable = mnt_stock_fair_price var:mnt_stock_fair_price > 0 }
+		set_local_variable = {
+			name = mnt_stock_order_anchor
+			value = {
+				value = $CUR_PX$ multiply = 0.65
+				add = { value = var:mnt_stock_fair_price multiply = 0.35 }
+				min = { value = $CUR_PX$ multiply = $MIN_MULT$ }
+				max = { value = $CUR_PX$ multiply = $MAX_MULT$ }
+			}
+		}
+	}
+}
+
+# Scope: country (company). Rolls Ask price multiplier & actor tilts into local_var:mnt_stock_price_mult.
+mnt_stock_roll_personal_ask_mult = {
+	set_local_variable = { name = mnt_stock_price_mult value = 1.0 }
+	# Ask multipliers by mode: 1 = urgent (-8%..-1%), 3 = bid-wall arb (99.2%..100.4%), 2 = patient (+0.8%..+11.5%).
+	if = {
+		limit = { local_var:mnt_stock_order_mode = 1 }
+		random_list = {
+			10 = { set_local_variable = { name = mnt_stock_price_mult value = 0.92 } }
+			18 = { set_local_variable = { name = mnt_stock_price_mult value = 0.935 } }
+			24 = { set_local_variable = { name = mnt_stock_price_mult value = 0.95 } }
+			22 = { set_local_variable = { name = mnt_stock_price_mult value = 0.965 } }
+			16 = { set_local_variable = { name = mnt_stock_price_mult value = 0.98 } }
+			10 = { set_local_variable = { name = mnt_stock_price_mult value = 0.99 } }
+		}
+	}
+	else_if = {
+		limit = { local_var:mnt_stock_order_mode = 3 }
+		mnt_stock_roll_lvar_3 = {
+			OUT = mnt_stock_price_mult W1 = 35 V1 = 0.992
+			W2 = 40 V2 = 0.998 W3 = 25 V3 = 1.004
+		}
+	}
+	else = {
+		random_list = {
+			14 = { set_local_variable = { name = mnt_stock_price_mult value = 1.008 } }
+			18 = { set_local_variable = { name = mnt_stock_price_mult value = 1.018 } }
+			20 = { set_local_variable = { name = mnt_stock_price_mult value = 1.032 } }
+			18 = { set_local_variable = { name = mnt_stock_price_mult value = 1.05 } }
+			14 = { set_local_variable = { name = mnt_stock_price_mult value = 1.07 } }
+			10 = { set_local_variable = { name = mnt_stock_price_mult value = 1.092 } }
+			6 = { set_local_variable = { name = mnt_stock_price_mult value = 1.115 } }
+		}
+	}
+	random_list = {
+		10 = { change_local_variable = { name = mnt_stock_price_mult add = -0.006 } }
+		12 = { change_local_variable = { name = mnt_stock_price_mult add = -0.004 } }
+		14 = { change_local_variable = { name = mnt_stock_price_mult add = -0.002 } }
+		14 = { change_local_variable = { name = mnt_stock_price_mult add = -0.001 } }
+		14 = { change_local_variable = { name = mnt_stock_price_mult add = 0.001 } }
+		14 = { change_local_variable = { name = mnt_stock_price_mult add = 0.002 } }
+		12 = { change_local_variable = { name = mnt_stock_price_mult add = 0.004 } }
+		10 = { change_local_variable = { name = mnt_stock_price_mult add = 0.006 } }
+	}
+	if = {
+		limit = { scope:mnt_stock_order_actor = { at_war = yes } }
+		change_local_variable = { name = mnt_stock_price_mult add = -0.015 }
+	}
+	if = {
+		limit = { scope:mnt_stock_order_actor = { is_great_power = yes } }
+		change_local_variable = { name = mnt_stock_price_mult add = 0.005 }
+	}
+	if = {
+		limit = {
+			local_var:mnt_stock_order_mode = 2
+			scope:mnt_stock_order_actor = { is_ai = yes mnt_pers_is_risk_averse = yes }
+		}
+		change_local_variable = { name = mnt_stock_price_mult add = 0.008 }
+	}
+	else_if = {
+		limit = {
+			local_var:mnt_stock_order_mode = 2
+			scope:mnt_stock_order_actor = {
+				is_ai = yes
+				OR = { mnt_pers_is_speculator = yes mnt_pers_is_predator = yes }
+			}
+		}
+		change_local_variable = { name = mnt_stock_price_mult add = -0.006 }
+	}
+}
+
+# Company scope. Computes a personalized Ask price (mode: 1=urgent, 2=patient, 3=bid-wall arb).
+# Expects scope:mnt_stock_order_actor, local_var:mnt_stock_order_mode. Out: local_var:mnt_stock_order_price.
+mnt_stock_compute_personal_ask_price = {
+	set_local_variable = { name = mnt_stock_cur_px_ask value = mnt_stock_current_share_price }
+	mnt_bank_read_pos = { LOCAL = mnt_stock_ask_bb VAR = mnt_stock_best_bid }
+	# Detect live bid-wall overpay (best bid > 104% fair and >= share price); downgrade mode 3 to patient mode 2 if absent.
+	set_local_variable = { name = mnt_stock_live_overpay value = 0 }
+	if = {
+		limit = {
+			local_var:mnt_stock_ask_bb > 0
+			has_variable = mnt_stock_fair_price
+			var:mnt_stock_fair_price > 0
+			local_var:mnt_stock_ask_bb > { value = var:mnt_stock_fair_price multiply = 1.04 }
+			local_var:mnt_stock_ask_bb >= local_var:mnt_stock_cur_px_ask
+		}
+		set_local_variable = { name = mnt_stock_live_overpay value = 1 }
+	}
+	else = {
+		mnt_stock_rm_var_if_set = { VAR = mnt_stock_bid_overpay }
+		if = {
+			limit = { local_var:mnt_stock_order_mode = 3 }
+			set_local_variable = { name = mnt_stock_order_mode value = 2 }
+		}
+	}
+	mnt_stock_roll_personal_ask_mult = yes
+	if = {
+		limit = { local_var:mnt_stock_order_mode = 3 local_var:mnt_stock_ask_bb > 0 }
+		set_local_variable = { name = mnt_stock_order_anchor value = local_var:mnt_stock_ask_bb }
+	}
+	else = {
+		mnt_stock_compute_order_anchor = { CUR_PX = local_var:mnt_stock_cur_px_ask MIN_MULT = 0.80 MAX_MULT = 1.25 }
+	}
+	# Patient sellers lift their anchor above a non-overpaying best bid (<= 112% share price) so they rest instead of crossing immediately.
+	set_local_variable = { name = mnt_stock_ask_lift_ok value = 0 }
+	if = {
+		limit = {
+			local_var:mnt_stock_order_mode = 2
+			local_var:mnt_stock_ask_bb > 0
+			local_var:mnt_stock_live_overpay = 0
+			local_var:mnt_stock_ask_bb <= { value = local_var:mnt_stock_cur_px_ask multiply = 1.12 }
+		}
+		set_local_variable = { name = mnt_stock_ask_lift_ok value = 1 }
+		if = {
+			limit = { local_var:mnt_stock_ask_bb > local_var:mnt_stock_order_anchor }
+			set_local_variable = { name = mnt_stock_order_anchor value = local_var:mnt_stock_ask_bb }
+		}
+	}
+	set_local_variable = {
+		name = mnt_stock_order_price
+		value = { value = local_var:mnt_stock_order_anchor multiply = local_var:mnt_stock_price_mult }
+	}
+	set_local_variable = {
+		name = mnt_stock_order_price
+		value = { value = local_var:mnt_stock_order_price min = 0.5 }
+	}
+	if = {
+		limit = { local_var:mnt_stock_order_mode = 2 }
+		if = {
+			limit = {
+				local_var:mnt_stock_ask_lift_ok = 1
+				local_var:mnt_stock_order_price < { value = local_var:mnt_stock_ask_bb multiply = 1.005 }
+			}
+			set_local_variable = {
+				name = mnt_stock_order_price
+				value = { value = local_var:mnt_stock_ask_bb multiply = 1.006 }
+			}
+		}
+		set_local_variable = {
+			name = mnt_stock_ask_cap
+			value = { value = local_var:mnt_stock_cur_px_ask multiply = 1.32 }
+		}
+		set_local_variable = {
+			name = mnt_stock_order_price
+			value = { value = local_var:mnt_stock_order_price min = 0.5 max = local_var:mnt_stock_ask_cap }
+		}
+	}
+	else_if = {
+		limit = { local_var:mnt_stock_order_mode = 3 local_var:mnt_stock_ask_bb > 0 }
+		set_local_variable = {
+			name = mnt_stock_order_price
+			value = { value = local_var:mnt_stock_order_price min = 0.5 max = local_var:mnt_stock_ask_bb }
+		}
+	}
+}
+
+# Company scope. Computes a personalized Bid price (mode: 1=aggressive, 2=near-market, 3=value hunter).
+# OPT-12: caches mnt_stock_current_share_price once into local_var:mnt_stock_cur_px_bid.
+# Expects scope:mnt_stock_order_actor, local_var:mnt_stock_order_mode. Out: local_var:mnt_stock_order_price.
+mnt_stock_compute_personal_bid_price = {
+	set_local_variable = { name = mnt_stock_cur_px_bid value = mnt_stock_current_share_price }
+	set_local_variable = { name = mnt_stock_price_mult value = 1.0 }
+	# Bid multipliers by mode: 1 = aggressive (+1%..+9%), 2 = near-market (-2.5%..+2.5%), 3 = value hunter (-9.5%..-1.2%).
+	if = {
+		limit = { local_var:mnt_stock_order_mode = 1 }
+		random_list = {
+			18 = { set_local_variable = { name = mnt_stock_price_mult value = 1.01 } }
+			22 = { set_local_variable = { name = mnt_stock_price_mult value = 1.025 } }
+			22 = { set_local_variable = { name = mnt_stock_price_mult value = 1.045 } }
+			18 = { set_local_variable = { name = mnt_stock_price_mult value = 1.06 } }
+			12 = { set_local_variable = { name = mnt_stock_price_mult value = 1.075 } }
+			8 = { set_local_variable = { name = mnt_stock_price_mult value = 1.09 } }
+		}
+	}
+	else_if = {
+		limit = { local_var:mnt_stock_order_mode = 2 }
+		random_list = {
+			14 = { set_local_variable = { name = mnt_stock_price_mult value = 0.975 } }
+			20 = { set_local_variable = { name = mnt_stock_price_mult value = 0.99 } }
+			28 = { set_local_variable = { name = mnt_stock_price_mult value = 1.00 } }
+			22 = { set_local_variable = { name = mnt_stock_price_mult value = 1.012 } }
+			16 = { set_local_variable = { name = mnt_stock_price_mult value = 1.025 } }
+		}
+	}
+	else = {
+		random_list = {
+			10 = { set_local_variable = { name = mnt_stock_price_mult value = 0.905 } }
+			16 = { set_local_variable = { name = mnt_stock_price_mult value = 0.925 } }
+			22 = { set_local_variable = { name = mnt_stock_price_mult value = 0.945 } }
+			22 = { set_local_variable = { name = mnt_stock_price_mult value = 0.96 } }
+			18 = { set_local_variable = { name = mnt_stock_price_mult value = 0.975 } }
+			12 = { set_local_variable = { name = mnt_stock_price_mult value = 0.988 } }
+		}
+	}
+	random_list = {
+		10 = { change_local_variable = { name = mnt_stock_price_mult add = -0.009 } }
+		12 = { change_local_variable = { name = mnt_stock_price_mult add = -0.0065 } }
+		14 = { change_local_variable = { name = mnt_stock_price_mult add = -0.004 } }
+		14 = { change_local_variable = { name = mnt_stock_price_mult add = -0.0015 } }
+		14 = { change_local_variable = { name = mnt_stock_price_mult add = 0.0015 } }
+		14 = { change_local_variable = { name = mnt_stock_price_mult add = 0.004 } }
+		12 = { change_local_variable = { name = mnt_stock_price_mult add = 0.0065 } }
+		10 = { change_local_variable = { name = mnt_stock_price_mult add = 0.009 } }
+	}
+	if = {
+		limit = { scope:mnt_stock_order_actor = { is_ai = yes mnt_pers_is_risk_seeking = yes } }
+		change_local_variable = { name = mnt_stock_price_mult add = 0.02 }
+	}
+	else_if = {
+		limit = { scope:mnt_stock_order_actor = { is_ai = yes mnt_pers_is_risk_averse = yes } }
+		change_local_variable = { name = mnt_stock_price_mult add = -0.02 }
+	}
+	# Home-market bias (+1.5%) and overlord defense bias (+4%) tilt bids slightly higher.
+	if = {
+		limit = {
+			exists = capital.market
+			scope:mnt_stock_order_actor = { exists = capital.market capital.market = prev.capital.market }
+		}
+		change_local_variable = { name = mnt_stock_price_mult add = 0.015 }
+	}
+	if = {
+		limit = {
+			is_subject = yes
+			exists = overlord
+			overlord = scope:mnt_stock_order_actor
+		}
+		change_local_variable = { name = mnt_stock_price_mult add = 0.04 }
+	}
+	mnt_stock_compute_order_anchor = { CUR_PX = local_var:mnt_stock_cur_px_bid MIN_MULT = 0.78 MAX_MULT = 1.28 }
+	set_local_variable = {
+		name = mnt_stock_order_price
+		value = { value = local_var:mnt_stock_order_anchor multiply = local_var:mnt_stock_price_mult }
+	}
+	set_local_variable = {
+		name = mnt_stock_order_price
+		value = { value = local_var:mnt_stock_order_price min = 0.5 }
+	}
+}

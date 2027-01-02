@@ -1,0 +1,599 @@
+﻿# MnT Stock Market - Share Holdings, Burgher Ledger, Audit & Shareholder Percentages
+
+# ==============================================================================
+# Shared Arithmetic & Clamping Primitives (EU5: min = floor, max = ceiling)
+# Caller contract: pass bare tokens only (never quoted map expressions or braced blocks).
+# ==============================================================================
+
+# Scope: any. Rolls local_var:$OUT$ from a 3-way weighted table.
+mnt_stock_roll_lvar_3 = {
+	random_list = {
+		$W1$ = { set_local_variable = { name = $OUT$ value = $V1$ } }
+		$W2$ = { set_local_variable = { name = $OUT$ value = $V2$ } }
+		$W3$ = { set_local_variable = { name = $OUT$ value = $V3$ } }
+	}
+}
+
+mnt_clear_vmap3 = {
+	mnt_bank_clear_var_map = { MAP = $A$ }
+	mnt_bank_clear_var_map = { MAP = $B$ }
+	mnt_bank_clear_var_map = { MAP = $C$ }
+}
+
+mnt_clear_glist3 = {
+	clear_global_variable_list = $A$
+	clear_global_variable_list = $B$
+	clear_global_variable_list = $C$
+}
+
+mnt_rm_gvar3 = {
+	remove_global_variable = $A$
+	remove_global_variable = $B$
+	remove_global_variable = $C$
+}
+
+mnt_vcopy3 = {
+	set_variable = { name = $A$ value = local_var:$A$ }
+	set_variable = { name = $B$ value = local_var:$B$ }
+	set_variable = { name = $C$ value = local_var:$C$ }
+}
+
+mnt_lflag_if = {
+	set_local_variable = { name = $OUT$ value = 0 }
+	if = {
+		limit = { $COND$ = $VAL$ }
+		set_local_variable = { name = $OUT$ value = 1 }
+	}
+}
+
+# Scope: country. Assigns round-robin bucket [0..MOD-1] to var:$VAR$ using global counter $GVAR$ if unset.
+mnt_stock_assign_rr_bucket = {
+	if = {
+		limit = { NOT = { has_variable = $VAR$ } }
+		if = {
+			limit = { NOT = { has_global_variable = $GVAR$ } }
+			set_global_variable = { name = $GVAR$ value = 0 }
+		}
+		set_variable = { name = $VAR$ value = global_var:$GVAR$ }
+		set_global_variable = {
+			name = $GVAR$
+			value = { value = global_var:$GVAR$ add = 1 modulo = $MOD$ }
+		}
+	}
+}
+
+# Scope: country (any). Removes KEY from variable map MAP if present.
+mnt_stock_rm_map_key = {
+	if = {
+		limit = { mnt_stock_has_map_key = { MAP = $MAP$ KEY = $KEY$ } }
+		remove_from_variable_map = { name = $MAP$ key = $KEY$ }
+	}
+}
+
+# Scope: country (company). Marks mnt_stock_audit_dirty = 1 only when audit debug mode is enabled.
+mnt_stock_mark_audit_dirty = {
+	if = {
+		limit = { mnt_stock_audit_debug_enabled = yes }
+		set_variable = { name = mnt_stock_audit_dirty value = 1 }
+	}
+}
+
+# Scope: country (company)
+# In/Out: TARGET, OUT -> reads TARGET's Crown/BBC shares from mnt_stock_shares_map into local_var:OUT (0 if unset)
+mnt_stock_read_shares = {
+	$TARGET$ = { save_temporary_scope_as = mnt_sh_key }
+	set_local_variable = { name = $OUT$ value = 0 }
+	if = {
+		limit = { mnt_stock_has_map_key = { MAP = mnt_stock_shares_map KEY = scope:mnt_sh_key } }
+		set_local_variable = { name = $OUT$ value = "variable_map(mnt_stock_shares_map|scope:mnt_sh_key)" }
+	}
+}
+
+# Scope: country (company)
+# In/Out: TARGET, DELTA -> adds DELTA to TARGET's Crown/BBC share holding via mnt_stock_set_holding (clamped >= 0)
+mnt_stock_add_shares = {
+	mnt_stock_read_shares = { TARGET = $TARGET$ OUT = mnt_sh_add_cur }
+	scope:mnt_sh_key = { save_temporary_scope_as = mnt_stock_investor }
+	set_local_variable = {
+		name = mnt_stock_new_shares
+		value = { value = local_var:mnt_sh_add_cur add = $DELTA$ min = 0 }
+	}
+	mnt_stock_set_holding = yes
+}
+
+# Scope: country (company). Removes HOLDER from frozen_shares_map and decrements mnt_stock_has_frozen_shares.
+mnt_stock_clear_frozen_holder = {
+	if = {
+		limit = { mnt_stock_has_map_key = { MAP = mnt_stock_frozen_shares_map KEY = $HOLDER$ } }
+		remove_from_variable_map = { name = mnt_stock_frozen_shares_map key = $HOLDER$ }
+		if = {
+			limit = { has_variable = mnt_stock_has_frozen_shares }
+			set_variable = {
+				name = mnt_stock_has_frozen_shares
+				value = { value = var:mnt_stock_has_frozen_shares subtract = 1 min = 0 }
+			}
+		}
+	}
+}
+
+# Scope: country (company)
+# In/Out: scope:mnt_stock_investor -> marks audit dirty (when debug on) and refreshes or defers pie/investor summary
+mnt_stock_finalize_holding_update = {
+	mnt_stock_mark_audit_dirty = yes
+	if = {
+		limit = { has_local_variable = mnt_stock_defer_inv_refresh }
+		set_variable = { name = mnt_stock_shareholders_dirty value = 1 }
+		scope:mnt_stock_investor = { set_variable = { name = mnt_stock_inv_dirty value = 1 } }
+	}
+	else = {
+		mnt_stock_sort_shareholders_and_pie = yes
+		if = {
+			limit = { scope:mnt_stock_investor = { is_human = yes country_exists = this } }
+			scope:mnt_stock_investor = { mnt_stock_refresh_investor_summary = yes }
+		}
+	}
+}
+
+# Scope: country (company). Writes holder's ownership % into $MAP$ (or removes key if total_shares <= 0).
+mnt_stock_update_pct_map_entry = {
+	if = {
+		limit = { mnt_stock_has_total_shares = yes }
+		set_local_variable = {
+			name = mnt_stock_set_pct
+			value = { value = local_var:$QTY_LOCAL$ divide = var:mnt_stock_total_shares multiply = 100 }
+		}
+		add_to_variable_map = { name = $MAP$ key = $KEY$ value = local_var:mnt_stock_set_pct }
+	}
+	else = { mnt_stock_rm_map_key = { MAP = $MAP$ KEY = $KEY$ } }
+}
+
+# Scope: country (company)
+# In/Out: scope:mnt_stock_investor, local_var:mnt_stock_new_shares -> sets Crown/BBC share holding
+mnt_stock_set_holding = {
+	save_temporary_scope_as = mnt_stock_company
+	if = {
+		limit = { local_var:mnt_stock_new_shares > 0 }
+		add_to_variable_map = { name = mnt_stock_shares_map key = scope:mnt_stock_investor value = local_var:mnt_stock_new_shares }
+		mnt_stock_update_pct_map_entry = { MAP = mnt_stock_shares_pct_map KEY = scope:mnt_stock_investor QTY_LOCAL = mnt_stock_new_shares }
+		# Clamp frozen share count down if a transfer or sale reduced the holder's total position below frozen_shares.
+		if = {
+			limit = {
+				mnt_stock_has_map_key = { MAP = mnt_stock_frozen_shares_map KEY = scope:mnt_stock_investor }
+				"variable_map(mnt_stock_frozen_shares_map|scope:mnt_stock_investor)" > local_var:mnt_stock_new_shares
+			}
+			add_to_variable_map = { name = mnt_stock_frozen_shares_map key = scope:mnt_stock_investor value = local_var:mnt_stock_new_shares }
+			scope:mnt_stock_investor = {
+				add_to_variable_map = { name = mnt_stock_inv_frozen_map key = scope:mnt_stock_company value = local_var:mnt_stock_new_shares }
+			}
+		}
+		add_to_variable_list = { name = mnt_stock_shareholders target = scope:mnt_stock_investor }
+		scope:mnt_stock_investor = { add_to_variable_list = { name = mnt_stock_portfolio target = scope:mnt_stock_company } }
+	}
+	else = {
+		mnt_stock_rm_map_key = { MAP = mnt_stock_shares_map KEY = scope:mnt_stock_investor }
+		mnt_stock_rm_map_key = { MAP = mnt_stock_shares_pct_map KEY = scope:mnt_stock_investor }
+		remove_list_variable = { name = mnt_stock_shareholders target = scope:mnt_stock_investor }
+		mnt_stock_clear_frozen_holder = { HOLDER = scope:mnt_stock_investor }
+		scope:mnt_stock_investor = {
+			remove_list_variable = { name = mnt_stock_portfolio target = scope:mnt_stock_company }
+			mnt_stock_rm_map_key = { MAP = mnt_stock_inv_frozen_map KEY = scope:mnt_stock_company }
+		}
+	}
+	mnt_stock_finalize_holding_update = yes
+}
+
+# Scope: any
+# In/Out: scope:mnt_stock_port_from, scope:mnt_stock_port_to -> transfers entire Crown/BBC equity portfolio between countries
+mnt_stock_transfer_country_portfolio = {
+	if = {
+		limit = {
+			exists = scope:mnt_stock_port_from
+			exists = scope:mnt_stock_port_to
+			NOT = { scope:mnt_stock_port_from = scope:mnt_stock_port_to }
+			scope:mnt_stock_port_to = { country_exists = this }
+			scope:mnt_stock_port_from = { has_variable_list = mnt_stock_portfolio }
+		}
+		clear_local_variable_list = mnt_xfer_port_snap
+		scope:mnt_stock_port_from = {
+			every_in_list = {
+				variable = mnt_stock_portfolio
+				add_to_local_variable_list = { name = mnt_xfer_port_snap target = this }
+			}
+		}
+		every_in_local_list = {
+			variable = mnt_xfer_port_snap
+			limit = {
+				country_exists = this
+				NOT = { this = scope:mnt_stock_port_from }
+				mnt_stock_has_map_key = { MAP = mnt_stock_shares_map KEY = scope:mnt_stock_port_from }
+			}
+			save_temporary_scope_as = mnt_stock_company
+			set_local_variable = { name = mnt_xfer_qty value = "variable_map(mnt_stock_shares_map|scope:mnt_stock_port_from)" }
+			if = {
+				limit = { local_var:mnt_xfer_qty > 0 }
+				scope:mnt_stock_port_from = { save_temporary_scope_as = mnt_stock_investor }
+				set_local_variable = { name = mnt_stock_new_shares value = 0 }
+				mnt_stock_set_holding = yes
+				mnt_stock_add_shares = { TARGET = scope:mnt_stock_port_to DELTA = local_var:mnt_xfer_qty }
+				mnt_stock_refresh_shareholder_pcts = yes
+			}
+		}
+		clear_local_variable_list = mnt_xfer_port_snap
+	}
+}
+
+# Scope: country (company)
+# In/Out: scope:mnt_stock_investor, local_var:mnt_stock_new_shares -> sets Burgher Estate share holding
+mnt_stock_set_burgher_holding = {
+	mnt_stock_set_estate_holding_core = { PREFIX = burgher }
+}
+
+# Scope: country (company)
+# In/Out: scope:mnt_stock_audit_sh, local_var:mnt_stock_audit_sum -> audits one Crown/BBC holder
+mnt_stock_audit_one_crown_holder = {
+	if = {
+		limit = { mnt_stock_has_map_key = { MAP = mnt_stock_shares_map KEY = scope:mnt_stock_audit_sh } }
+		set_local_variable = { name = mnt_stock_audit_sh_qty value = "variable_map(mnt_stock_shares_map|scope:mnt_stock_audit_sh)" }
+		if = {
+			limit = { local_var:mnt_stock_audit_sh_qty <= 0 }
+			debug_log = "MNT-Stock [GetCurrentYear] INVARIANT-ERROR company=[THIS.GetCountry.GetTag] holder=[SCOPE.sCountry('mnt_stock_audit_sh').GetTag] issue=nonpositive_holding qty=[SCOPE.GetLocalVariable('mnt_stock_audit_sh_qty').GetValue]"
+		}
+		change_local_variable = { name = mnt_stock_audit_sum add = local_var:mnt_stock_audit_sh_qty }
+	}
+	else = {
+		debug_log = "MNT-Stock [GetCurrentYear] INVARIANT-ERROR company=[THIS.GetCountry.GetTag] holder=[SCOPE.sCountry('mnt_stock_audit_sh').GetTag] issue=shareholder_missing_from_map"
+	}
+}
+
+# Scope: country (company)
+# In/Out: scope:mnt_stock_audit_bidder -> checks bid escrow conservation and dual-side wallet rule
+mnt_stock_audit_one_bidder = {
+	mnt_stock_ob_read_map = { ACTOR = scope:mnt_stock_audit_bidder GETTER = mnt_stock_val_bid_escrow OUT = mnt_stock_audit_escrow }
+	set_local_variable = { name = mnt_stock_audit_bid_cost value = 0 }
+	if = {
+		limit = {
+			mnt_stock_has_map_key = { MAP = mnt_stock_bid_qty_map KEY = scope:mnt_stock_audit_bidder }
+			mnt_stock_has_map_key = { MAP = mnt_stock_bid_price_map KEY = scope:mnt_stock_audit_bidder }
+		}
+		set_local_variable = { name = mnt_stock_audit_bid_qty value = "variable_map(mnt_stock_bid_qty_map|scope:mnt_stock_audit_bidder)" }
+		set_local_variable = { name = mnt_stock_audit_bid_price value = "variable_map(mnt_stock_bid_price_map|scope:mnt_stock_audit_bidder)" }
+		set_local_variable = {
+			name = mnt_stock_audit_bid_cost
+			value = { value = local_var:mnt_stock_audit_bid_qty multiply = local_var:mnt_stock_audit_bid_price multiply = 1.01 }
+		}
+	}
+	set_local_variable = {
+		name = mnt_stock_audit_escrow_diff
+		value = { value = local_var:mnt_stock_audit_escrow subtract = local_var:mnt_stock_audit_bid_cost }
+	}
+	if = {
+		limit = { OR = { local_var:mnt_stock_audit_escrow_diff > 0.01 local_var:mnt_stock_audit_escrow_diff < -0.01 } }
+		debug_log = "MNT-Stock [GetCurrentYear] INVARIANT-ERROR company=[THIS.GetCountry.GetTag] bidder=[SCOPE.sCountry('mnt_stock_audit_bidder').GetTag] issue=escrow_mismatch escrow=[SCOPE.GetLocalVariable('mnt_stock_audit_escrow').GetValue] bid_cost=[SCOPE.GetLocalVariable('mnt_stock_audit_bid_cost').GetValue]"
+	}
+	if = {
+		limit = { mnt_stock_has_map_key = { MAP = mnt_stock_ask_qty_map KEY = scope:mnt_stock_audit_bidder } }
+		mnt_stock_ob_read_map = { ACTOR = scope:mnt_stock_audit_bidder GETTER = mnt_stock_val_bid_wallet OUT = mnt_aud_bw }
+		mnt_stock_ob_read_map = { ACTOR = scope:mnt_stock_audit_bidder GETTER = mnt_stock_val_ask_wallet OUT = mnt_aud_aw }
+		if = {
+			limit = { local_var:mnt_aud_bw = local_var:mnt_aud_aw }
+			debug_log = "MNT-Stock [GetCurrentYear] INVARIANT-ERROR company=[THIS.GetCountry.GetTag] actor=[SCOPE.sCountry('mnt_stock_audit_bidder').GetTag] issue=same_wallet_dual_side wallet=[SCOPE.GetLocalVariable('mnt_aud_bw').GetValue|0]"
+		}
+	}
+}
+
+# Scope: country (company)
+# In/Out: scope:mnt_aud_xb, scope:mnt_aud_xa, local_var:mnt_aud_xb_px/w -> sets local_var:mnt_aud_real_cross
+mnt_stock_audit_check_cross_asker = {
+	if = {
+		limit = { is_key_in_variable_map = { name = mnt_stock_ask_price_map target = scope:mnt_aud_xa } }
+		set_local_variable = { name = mnt_aud_xa_px value = "variable_map(mnt_stock_ask_price_map|scope:mnt_aud_xa)" }
+		mnt_stock_ob_read_map = { ACTOR = scope:mnt_aud_xa GETTER = mnt_stock_val_ask_wallet OUT = mnt_aud_xa_w }
+		if = {
+			limit = {
+				local_var:mnt_aud_xb_px >= local_var:mnt_aud_xa_px
+				NAND = { scope:mnt_aud_xb = scope:mnt_aud_xa local_var:mnt_aud_xb_w = local_var:mnt_aud_xa_w }
+			}
+			set_local_variable = { name = mnt_aud_real_cross value = 1 }
+		}
+	}
+}
+
+# Scope: country (company)
+# In/Out: scope:mnt_aud_xb, local_var:mnt_aud_t_ba -> scans askers for a valid stale cross
+mnt_stock_audit_check_cross_bidder = {
+	if = {
+		limit = { is_key_in_variable_map = { name = mnt_stock_bid_price_map target = scope:mnt_aud_xb } }
+		set_local_variable = { name = mnt_aud_xb_px value = "variable_map(mnt_stock_bid_price_map|scope:mnt_aud_xb)" }
+		mnt_stock_ob_read_map = { ACTOR = scope:mnt_aud_xb GETTER = mnt_stock_val_bid_wallet OUT = mnt_aud_xb_w }
+		scope:mnt_aud_xb = { save_temporary_scope_as = mnt_stock_check_buyer }
+		set_local_variable = { name = mnt_stock_chk_bid_flag value = local_var:mnt_aud_xb_w }
+		if = {
+			limit = { NOT = { mnt_stock_bidder_is_blocked = yes } local_var:mnt_aud_xb_px >= local_var:mnt_aud_t_ba }
+			every_in_list = {
+				variable = mnt_stock_askers
+				limit = { country_exists = this local_var:mnt_aud_real_cross = 0 }
+				save_temporary_scope_as = mnt_aud_xa
+				scope:mnt_stock_audit_co = { mnt_stock_audit_check_cross_asker = yes }
+			}
+		}
+	}
+}
+
+# Scope: country (company)
+# In/Out: computes cached vs actual best price and difference for one orderbook side
+mnt_stock_audit_read_side_diff = {
+	mnt_bank_read_pos = { LOCAL = $C_OUT$ VAR = $VAR$ }
+	set_local_variable = { name = $T_OUT$ value = 0 }
+	if = {
+		limit = { has_variable_list = $LIST$ has_variable_map = $MAP$ }
+		set_local_variable = { name = $T_OUT$ value = $GETTER$ }
+	}
+	set_local_variable = {
+		name = $DIFF_OUT$
+		value = { value = local_var:$C_OUT$ subtract = local_var:$T_OUT$ }
+	}
+}
+
+# Scope: country (company)
+# In/Out: audits share conservation, escrow, orderbook extremes (gated on debug_logging & audit_dirty)
+mnt_stock_audit_company_invariants = {
+	if = {
+		limit = { mnt_stock_market_debug_logging = yes has_variable = mnt_stock_audit_dirty }
+		remove_variable = mnt_stock_audit_dirty
+		save_temporary_scope_as = mnt_stock_audit_co
+		save_temporary_scope_as = mnt_stock_ob_co
+		set_local_variable = { name = mnt_stock_audit_sum value = 0 }
+		if = {
+			limit = { has_variable = mnt_stock_public_float }
+			change_local_variable = { name = mnt_stock_audit_sum add = var:mnt_stock_public_float }
+			if = {
+				limit = { var:mnt_stock_public_float < 0 }
+				set_local_variable = { name = mnt_stock_dbg_float value = var:mnt_stock_public_float }
+				debug_log = "MNT-Stock [GetCurrentYear] INVARIANT-ERROR company=[THIS.GetCountry.GetTag] issue=negative_public_float float=[SCOPE.GetLocalVariable('mnt_stock_dbg_float').GetValue]"
+			}
+		}
+		every_in_list = {
+			variable = mnt_stock_shareholders
+			save_temporary_scope_as = mnt_stock_audit_sh
+			scope:mnt_stock_audit_co = { mnt_stock_audit_one_crown_holder = yes }
+		}
+		every_in_list = {
+			variable = mnt_stock_bidders
+			save_temporary_scope_as = mnt_stock_audit_bidder
+			scope:mnt_stock_audit_co = { mnt_stock_audit_one_bidder = yes }
+		}
+		mnt_stock_audit_read_side_diff = {
+			VAR = mnt_stock_best_bid LIST = mnt_stock_bidders MAP = mnt_stock_bid_price_map
+			GETTER = mnt_stock_highest_bid_price C_OUT = mnt_aud_c_bb T_OUT = mnt_aud_t_bb DIFF_OUT = mnt_aud_bb_diff
+		}
+		if = {
+			limit = { OR = { local_var:mnt_aud_bb_diff > 0.01 local_var:mnt_aud_bb_diff < -0.01 } }
+			debug_log = "MNT-Stock [GetCurrentYear] INVARIANT-ERROR company=[THIS.GetCountry.GetTag] issue=best_bid_mismatch cached=[SCOPE.GetLocalVariable('mnt_aud_c_bb').GetValue|2] actual=[SCOPE.GetLocalVariable('mnt_aud_t_bb').GetValue|2]"
+		}
+		mnt_stock_audit_read_side_diff = {
+			VAR = mnt_stock_best_ask LIST = mnt_stock_askers MAP = mnt_stock_ask_price_map
+			GETTER = mnt_stock_lowest_ask_price C_OUT = mnt_aud_c_ba T_OUT = mnt_aud_t_ba DIFF_OUT = mnt_aud_ba_diff
+		}
+		if = {
+			limit = { OR = { local_var:mnt_aud_ba_diff > 0.01 local_var:mnt_aud_ba_diff < -0.01 } }
+			debug_log = "MNT-Stock [GetCurrentYear] INVARIANT-ERROR company=[THIS.GetCountry.GetTag] issue=best_ask_mismatch cached=[SCOPE.GetLocalVariable('mnt_aud_c_ba').GetValue|2] actual=[SCOPE.GetLocalVariable('mnt_aud_t_ba').GetValue|2]"
+		}
+		if = {
+			limit = {
+				has_variable = mnt_stock_is_listed
+				var:mnt_stock_is_listed = 1
+				local_var:mnt_aud_t_bb > 0
+				local_var:mnt_aud_t_ba > 0
+				local_var:mnt_aud_t_bb >= local_var:mnt_aud_t_ba
+				has_variable_list = mnt_stock_bidders
+				has_variable_list = mnt_stock_askers
+				has_variable_map = mnt_stock_bid_price_map
+				has_variable_map = mnt_stock_ask_price_map
+			}
+			set_local_variable = { name = mnt_aud_real_cross value = 0 }
+			every_in_list = {
+				variable = mnt_stock_bidders
+				limit = { country_exists = this local_var:mnt_aud_real_cross = 0 }
+				save_temporary_scope_as = mnt_aud_xb
+				scope:mnt_stock_audit_co = { mnt_stock_audit_check_cross_bidder = yes }
+			}
+			if = {
+				limit = { local_var:mnt_aud_real_cross = 1 }
+				debug_log = "MNT-Stock [GetCurrentYear] INVARIANT-ERROR company=[THIS.GetCountry.GetTag] issue=stale_crossed_book best_bid=[SCOPE.GetLocalVariable('mnt_aud_t_bb').GetValue|2] best_ask=[SCOPE.GetLocalVariable('mnt_aud_t_ba').GetValue|2]"
+			}
+		}
+		mnt_stock_est_for_all_3_pfx = { EFFECT = mnt_stock_audit_estate_invariants }
+		mnt_bank_read_pos = { LOCAL = mnt_stock_audit_total VAR = mnt_stock_total_shares }
+		set_local_variable = {
+			name = mnt_stock_audit_diff
+			value = { value = local_var:mnt_stock_audit_sum subtract = local_var:mnt_stock_audit_total }
+		}
+		if = {
+			limit = { OR = { local_var:mnt_stock_audit_diff > 0.01 local_var:mnt_stock_audit_diff < -0.01 } }
+			debug_log = "MNT-Stock [GetCurrentYear] INVARIANT-ERROR company=[THIS.GetCountry.GetTag] issue=share_conservation_mismatch sum=[SCOPE.GetLocalVariable('mnt_stock_audit_sum').GetValue] total=[SCOPE.GetLocalVariable('mnt_stock_audit_total').GetValue] diff=[SCOPE.GetLocalVariable('mnt_stock_audit_diff').GetValue]"
+		}
+		if = {
+			limit = { NAND = { has_variable = mnt_stock_share_price var:mnt_stock_share_price > 0 } }
+			debug_log = "MNT-Stock [GetCurrentYear] INVARIANT-ERROR company=[THIS.GetCountry.GetTag] issue=invalid_share_price"
+		}
+	}
+}
+
+# Scope: country (company)
+# In/Out: RECIPIENT, QTY (local var), SET_INV_DIRTY (yes/no), DEFER_JOIN (yes/no) -> grants reclaimed Crown shares to RECIPIENT
+mnt_stock_reclaim_grant_crown_shares = {
+	save_temporary_scope_as = mnt_se_reclaim_co
+	$RECIPIENT$ = { save_temporary_scope_as = mnt_se_rec }
+	mnt_stock_read_shares = { TARGET = scope:mnt_se_rec OUT = mnt_se_prev }
+	set_local_variable = {
+		name = mnt_se_new
+		value = { value = local_var:mnt_se_prev add = local_var:$QTY$ }
+	}
+	add_to_variable_map = { name = mnt_stock_shares_map key = scope:mnt_se_rec value = local_var:mnt_se_new }
+	mnt_stock_update_pct_map_entry = { MAP = mnt_stock_shares_pct_map KEY = scope:mnt_se_rec QTY_LOCAL = mnt_se_new }
+	if = {
+		limit = { always = $DEFER_JOIN$ }
+		if = {
+			limit = { local_var:mnt_sh_full_view = 1 }
+			add_to_local_variable_map = { name = mnt_sh_sort_qty key = scope:mnt_se_rec value = local_var:mnt_se_new }
+		}
+		else_if = {
+			limit = { local_var:mnt_se_new > local_var:mnt_sh_top1_q }
+			set_local_variable = { name = mnt_sh_top1_q value = local_var:mnt_se_new }
+			scope:mnt_se_rec = { save_temporary_scope_as = mnt_sh_sorted }
+		}
+	}
+	else = { add_to_variable_list = { name = mnt_stock_shareholders target = scope:mnt_se_rec } }
+	if = {
+		limit = {
+			always = $DEFER_JOIN$
+			NOT = { is_target_in_variable_list = { name = mnt_stock_shareholders target = scope:mnt_se_rec } }
+		}
+		add_to_local_variable_list = { name = mnt_sh_joining target = scope:mnt_se_rec }
+	}
+	scope:mnt_se_rec = {
+		add_to_variable_list = { name = mnt_stock_portfolio target = scope:mnt_se_reclaim_co }
+		if = {
+			limit = { always = $SET_INV_DIRTY$ }
+			set_variable = { name = mnt_stock_inv_dirty value = 1 }
+		}
+	}
+	mnt_stock_mark_audit_dirty = yes
+}
+
+# Scope: country (company)
+# In/Out: HOLDER_SCOPE, DEFER_JOIN, REMOVE_FROM_LIST -> reclaims dead Crown/BBC holder shares and cleans maps
+mnt_stock_reclaim_dead_crown_core = {
+	scope:$HOLDER_SCOPE$ = { save_temporary_scope_as = mnt_dead_cr_h }
+	set_local_variable = { name = mnt_stock_reclaimed value = 0 }
+	if = {
+		limit = { mnt_stock_has_map_key = { MAP = mnt_stock_shares_map KEY = scope:mnt_dead_cr_h } }
+		set_local_variable = { name = mnt_stock_reclaimed value = "variable_map(mnt_stock_shares_map|scope:mnt_dead_cr_h)" }
+		remove_from_variable_map = { name = mnt_stock_shares_map key = scope:mnt_dead_cr_h }
+	}
+	# Reclaim priority: subject's new overlord inherits dead founding overlord's stake; else float (listed) or treasury (unlisted).
+	if = {
+		limit = {
+			local_var:mnt_stock_reclaimed > 0
+			is_subject = yes
+			exists = overlord
+			overlord = { country_exists = this }
+			has_variable = mnt_stock_founding_overlord
+			var:mnt_stock_founding_overlord = scope:mnt_dead_cr_h
+		}
+		overlord = { save_temporary_scope_as = mnt_stock_inh_ovl }
+		mnt_stock_reclaim_grant_crown_shares = {
+			RECIPIENT = scope:mnt_stock_inh_ovl QTY = mnt_stock_reclaimed SET_INV_DIRTY = yes DEFER_JOIN = $DEFER_JOIN$
+		}
+		set_variable = { name = mnt_stock_founding_overlord value = scope:mnt_stock_inh_ovl }
+		set_variable = { name = mnt_stock_pcts_dirty value = 1 }
+		if = {
+			limit = { mnt_stock_market_debug_logging = yes }
+			scope:mnt_stock_inh_ovl = {
+				debug_log = "MNT-Stock [GetCurrentYear] OVL-INHERIT company=[PREV.GetCountry.GetTag] new_ovl=[THIS.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_stock_reclaimed').GetValue|0]"
+			}
+		}
+	}
+	else_if = {
+		limit = {
+			local_var:mnt_stock_reclaimed > 0
+			has_variable = mnt_stock_is_listed
+			var:mnt_stock_is_listed = 1
+		}
+		change_variable = { name = mnt_stock_public_float add = local_var:mnt_stock_reclaimed }
+		mnt_stock_mark_audit_dirty = yes
+		set_variable = { name = mnt_stock_pcts_dirty value = 1 }
+		if = {
+			limit = { NOT = { always = $DEFER_JOIN$ } mnt_stock_market_debug_logging = yes }
+			debug_log = "MNT-Stock [GetCurrentYear] DEAD-HOLDER-RECLAIM company=[THIS.GetCountry.GetTag] shares_returned=[SCOPE.GetLocalVariable('mnt_stock_reclaimed').GetValue]"
+		}
+	}
+	else_if = {
+		limit = { local_var:mnt_stock_reclaimed > 0 }
+		mnt_stock_reclaim_grant_crown_shares = {
+			RECIPIENT = this QTY = mnt_stock_reclaimed SET_INV_DIRTY = no DEFER_JOIN = $DEFER_JOIN$
+		}
+	}
+	mnt_stock_rm_map_key = { MAP = mnt_stock_shares_pct_map KEY = scope:mnt_dead_cr_h }
+	mnt_stock_clear_frozen_holder = { HOLDER = scope:mnt_dead_cr_h }
+	if = {
+		limit = { always = $REMOVE_FROM_LIST$ }
+		remove_list_variable = { name = mnt_stock_shareholders target = scope:mnt_dead_cr_h }
+	}
+}
+
+# Scope: country (holder). Updates one Crown/BBC holder's pct map entry or queues dead/stale entry for pruning.
+mnt_stock_sh_pct_visit_one = {
+	save_temporary_scope_as = mnt_stock_sh_holder
+	if = {
+		limit = {
+			country_exists = this
+			local_var:mnt_sh_can_pct = 1
+			scope:mnt_stock_company = {
+				is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_stock_sh_holder }
+			}
+		}
+		scope:mnt_stock_company = {
+			set_local_variable = {
+				name = mnt_stock_sh_pct
+				value = { value = "variable_map(mnt_stock_shares_map|scope:mnt_stock_sh_holder)" divide = var:mnt_stock_total_shares multiply = 100 }
+			}
+			add_to_variable_map = { name = mnt_stock_shares_pct_map key = scope:mnt_stock_sh_holder value = local_var:mnt_stock_sh_pct }
+		}
+	}
+	else = { add_to_local_variable_list = { name = mnt_stock_sh_prune target = this } }
+}
+
+# Scope: country (holder). Prunes one queued dead or stale Crown/BBC holder from scope:mnt_stock_company.
+mnt_stock_sh_pct_prune_one = {
+	save_temporary_scope_as = mnt_stock_sh_holder
+	if = {
+		limit = { NOT = { country_exists = this } }
+		scope:mnt_stock_company = {
+			mnt_stock_reclaim_dead_crown_core = { HOLDER_SCOPE = mnt_stock_sh_holder DEFER_JOIN = no REMOVE_FROM_LIST = yes }
+		}
+	}
+	else = {
+		scope:mnt_stock_company = {
+			mnt_stock_rm_map_key = { MAP = mnt_stock_shares_pct_map KEY = scope:mnt_stock_sh_holder }
+			remove_list_variable = { name = mnt_stock_shareholders target = scope:mnt_stock_sh_holder }
+			if = {
+				limit = { mnt_stock_market_debug_logging = yes }
+				debug_log = "MNT-Stock [GetCurrentYear] PRUNED-STALE-HOLDER company=[THIS.GetCountry.GetTag] holder=[SCOPE.sCountry('mnt_stock_sh_holder').GetTag]"
+			}
+		}
+	}
+}
+
+# Scope: country (company)
+# In/Out: recomputes percentage ownership maps across Crown/BBC, Burgher, Noble, and Commoner holders (direct-iterate, zero list snapshot)
+mnt_stock_refresh_shareholder_pcts = {
+	save_temporary_scope_as = mnt_stock_company
+	set_local_variable = { name = mnt_sh_can_pct value = 0 }
+	if = {
+		limit = { mnt_stock_has_total_shares = yes has_variable_map = mnt_stock_shares_map }
+		set_local_variable = { name = mnt_sh_can_pct value = 1 }
+	}
+	clear_local_variable_list = mnt_stock_sh_prune
+	if = {
+		limit = { has_variable_list = mnt_stock_shareholders }
+		every_in_list = {
+			variable = mnt_stock_shareholders
+			mnt_stock_sh_pct_visit_one = yes
+		}
+	}
+	if = {
+		limit = { has_local_variable_list = mnt_stock_sh_prune }
+		every_in_local_list = {
+			variable = mnt_stock_sh_prune
+			mnt_stock_sh_pct_prune_one = yes
+		}
+		clear_local_variable_list = mnt_stock_sh_prune
+	}
+	mnt_stock_est_for_all_3 = { EFFECT = mnt_stock_refresh_estate_shareholder_pcts }
+	if = {
+		limit = { OR = { is_human = yes mnt_stock_company_is_viewed = yes } }
+		mnt_stock_sort_shareholders_and_pie = yes
+	}
+	else = { mnt_stock_update_top1_holder = yes }
+}

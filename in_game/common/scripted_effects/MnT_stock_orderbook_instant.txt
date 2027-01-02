@@ -1,0 +1,485 @@
+﻿# MnT Stock Market Orderbook - Instant Market Buy & Sell (Direct Taker IOC)
+
+# ==============================================================================
+# Instant Market Buy (Buy 1 / Buy 5)
+# ==============================================================================
+
+# Scope: country (company). Evaluates one candidate asker (scope:mnt_mb_cand) for cheapest valid non-self Ask.
+# PERF-7: short-circuits dominated ask prices on 1 map read before reading wallet or shares held.
+mnt_stock_mb_eval_ask_cand = {
+	set_local_variable = { name = mnt_mb_c_ok value = 0 }
+	if = {
+		limit = { is_key_in_variable_map = { name = mnt_stock_ask_price_map target = scope:mnt_mb_cand } }
+		set_local_variable = { name = mnt_mb_c_px value = "variable_map(mnt_stock_ask_price_map|scope:mnt_mb_cand)" }
+		if = {
+			limit = {
+				local_var:mnt_mb_c_px >= 0.5
+				local_var:mnt_mb_c_px < local_var:mnt_mb_ask_px
+				is_key_in_variable_map = { name = mnt_stock_ask_qty_map target = scope:mnt_mb_cand }
+			}
+			set_local_variable = { name = mnt_mb_c_ok value = 1 }
+		}
+	}
+	if = {
+		limit = { local_var:mnt_mb_c_ok = 1 }
+		mnt_stock_ob_read_map = { ACTOR = scope:mnt_mb_cand GETTER = mnt_stock_val_ask_wallet OUT = mnt_mb_c_is_b }
+		set_local_variable = { name = mnt_mb_c_qty value = "variable_map(mnt_stock_ask_qty_map|scope:mnt_mb_cand)" }
+		if = {
+			limit = {
+				local_var:mnt_mb_c_qty >= 1
+				NAND = { scope:mnt_mb_cand = scope:mnt_mb_buyer local_var:mnt_mb_c_is_b = 0 }
+			}
+			mnt_stock_ob_get_wallet_shares = { ACTOR = scope:mnt_mb_cand WALLET = local_var:mnt_mb_c_is_b }
+			set_local_variable = { name = mnt_mb_c_ok value = 2 }
+		}
+	}
+	if = {
+		limit = { local_var:mnt_mb_c_ok = 2 local_var:mnt_ob_share_held >= 1 }
+		scope:mnt_mb_cand = { save_temporary_scope_as = mnt_mb_asker }
+		set_local_variable = { name = mnt_mb_has_ask value = 1 }
+		set_local_variable = { name = mnt_mb_ask_px value = local_var:mnt_mb_c_px }
+		set_local_variable = { name = mnt_mb_ask_qty value = local_var:mnt_mb_c_qty }
+		set_local_variable = { name = mnt_mb_ask_held value = local_var:mnt_ob_share_held }
+		set_local_variable = { name = mnt_mb_ask_is_b value = local_var:mnt_mb_c_is_b }
+	}
+}
+
+# Scope: country (company). Fills scope:mnt_mb_buyer against Public Float.
+mnt_stock_mb_fill_float = {
+	set_local_variable = { name = mnt_mb_buyer_gold value = scope:mnt_mb_buyer.gold }
+	set_local_variable = {
+		name = mnt_mb_fill
+		value = {
+			value = local_var:mnt_mb_buyer_gold divide = local_var:mnt_mb_flt_unit floor = yes
+			max = local_var:mnt_mb_rem max = var:mnt_stock_public_float min = 0
+		}
+	}
+	mnt_stock_ob_clamp_float_qty = { QTY = mnt_mb_fill PX = mnt_mb_cur_px CASH = mnt_mb_buyer_gold }
+	set_local_variable = { name = mnt_stock_buy_ok value = 0 }
+	if = {
+		limit = { local_var:mnt_mb_fill >= 1 }
+		scope:mnt_mb_buyer = { save_temporary_scope_as = mnt_stock_buyer }
+		set_local_variable = { name = mnt_stock_trade_qty value = local_var:mnt_mb_fill }
+		set_local_variable = { name = mnt_ob_gold_wallet value = 0 }
+		mnt_stock_float_exec_buy_wallet = yes
+	}
+	# Anchor slippage cap at +15% above the first fill's effective unit cost.
+	if = {
+		limit = { local_var:mnt_stock_buy_ok = 1 }
+		if = {
+			limit = { local_var:mnt_mb_max_unit <= 0 }
+			set_local_variable = {
+				name = mnt_mb_max_unit
+				value = { value = local_var:mnt_mb_flt_unit multiply = 1.15 }
+			}
+		}
+		change_local_variable = { name = mnt_mb_tot_flt add = local_var:mnt_mb_fill }
+		change_local_variable = { name = mnt_mb_rem subtract = local_var:mnt_mb_fill }
+		set_local_variable = { name = mnt_mb_active value = 1 }
+	}
+}
+
+# Scope: country (company). Executes one sweep step of instant buy (cheapest valid Ask vs Public Float).
+mnt_stock_mb_step = {
+	set_local_variable = { name = mnt_mb_active value = 0 }
+	set_local_variable = { name = mnt_mb_cur_px value = mnt_stock_current_share_price }
+	set_local_variable = { name = mnt_mb_has_ask value = 0 }
+	set_local_variable = { name = mnt_mb_ask_px value = 999999999 }
+	set_local_variable = { name = mnt_mb_ask_qty value = 0 }
+	set_local_variable = { name = mnt_mb_ask_held value = 0 }
+	set_local_variable = { name = mnt_mb_ask_is_b value = 0 }
+	if = {
+		limit = {
+			has_variable_list = mnt_stock_askers
+			has_variable_map = mnt_stock_ask_price_map
+			has_variable_map = mnt_stock_ask_qty_map
+		}
+		every_in_list = {
+			variable = mnt_stock_askers
+			limit = { country_exists = this }
+			save_temporary_scope_as = mnt_mb_cand
+			scope:mnt_mb_co = { mnt_stock_mb_eval_ask_cand = yes }
+		}
+	}
+	set_local_variable = { name = mnt_mb_has_float value = 0 }
+	if = {
+		limit = {
+			NOT = { this = scope:mnt_mb_buyer }
+			has_variable = mnt_stock_public_float
+			var:mnt_stock_public_float >= 1
+		}
+		set_local_variable = { name = mnt_mb_has_float value = 1 }
+	}
+	# Compare all-in unit cost: book ask (+1% fee) vs public float (+2% fee); take cheaper up to +15% slippage cap.
+	set_local_variable = {
+		name = mnt_mb_ask_unit
+		value = { value = local_var:mnt_mb_ask_px multiply = 1.01 }
+	}
+	set_local_variable = {
+		name = mnt_mb_flt_unit
+		value = { value = local_var:mnt_mb_cur_px multiply = 1.02 }
+	}
+	if = {
+		limit = {
+			local_var:mnt_mb_has_ask = 1
+			OR = { local_var:mnt_mb_max_unit <= 0 local_var:mnt_mb_ask_unit <= local_var:mnt_mb_max_unit }
+			OR = { local_var:mnt_mb_has_float = 0 local_var:mnt_mb_ask_unit <= local_var:mnt_mb_flt_unit }
+		}
+		set_local_variable = { name = mnt_mb_buyer_gold value = scope:mnt_mb_buyer.gold }
+		set_local_variable = {
+			name = mnt_mb_fill
+			value = {
+				value = local_var:mnt_mb_buyer_gold divide = local_var:mnt_mb_ask_unit floor = yes
+				max = local_var:mnt_mb_rem max = local_var:mnt_mb_ask_qty max = local_var:mnt_mb_ask_held
+				min = 0
+			}
+		}
+		if = {
+			limit = { local_var:mnt_mb_fill >= 1 }
+			mnt_stock_ob_stage_trade_locals = {
+				BUYER = scope:mnt_mb_buyer SELLER = scope:mnt_mb_asker
+				QTY = mnt_mb_fill PX = mnt_mb_ask_px
+				BUY_W = 0 SELL_W = local_var:mnt_mb_ask_is_b
+				HELD = mnt_mb_ask_held CUR_PX = mnt_mb_cur_px
+			}
+			set_local_variable = { name = mnt_ob_inst_cqty value = local_var:mnt_mb_ask_qty }
+			set_local_variable = { name = mnt_ob_inst_cwal value = local_var:mnt_mb_ask_is_b }
+			mnt_stock_ob_instant_book_fill = {
+				COUNTER = scope:mnt_mb_asker RETURN_ESCROW = no SORT_PIE = yes
+				SET_ORDER = mnt_stock_set_ask TOT_BOOK = mnt_mb_tot_book REM_VAR = mnt_mb_rem ACTIVE_VAR = mnt_mb_active
+			}
+		}
+		if = {
+			limit = { local_var:mnt_mb_active = 1 local_var:mnt_mb_max_unit <= 0 }
+			set_local_variable = {
+				name = mnt_mb_max_unit
+				value = { value = local_var:mnt_mb_ask_unit multiply = 1.15 }
+			}
+		}
+	}
+	else_if = {
+		limit = {
+			local_var:mnt_mb_has_float = 1
+			OR = { local_var:mnt_mb_max_unit <= 0 local_var:mnt_mb_flt_unit <= local_var:mnt_mb_max_unit }
+		}
+		mnt_stock_mb_fill_float = yes
+	}
+}
+
+# Scope: country (company). Direct taker (IOC) instant buy for Buy 1 / Buy 5.
+# Expects scope:mnt_stock_buyer, local_var:mnt_stock_trade_qty.
+mnt_stock_market_buy_instant = {
+	save_temporary_scope_as = mnt_mb_co
+	scope:mnt_stock_buyer = { save_temporary_scope_as = mnt_mb_buyer }
+	set_local_variable = { name = mnt_mb_emb value = 0 }
+	if = {
+		limit = { NOT = { this = scope:mnt_mb_buyer } }
+		scope:mnt_mb_buyer = { save_temporary_scope_as = mnt_stock_check_buyer }
+		if = {
+			limit = { mnt_stock_is_embargoed_pair_fast = yes }
+			set_local_variable = { name = mnt_mb_emb value = 1 }
+		}
+	}
+	if = {
+		limit = {
+			mnt_stock_gui_is_listed_company = yes
+			local_var:mnt_mb_emb = 0
+			scope:mnt_mb_buyer = { country_exists = this is_during_bankruptcy = no }
+			local_var:mnt_stock_trade_qty >= 1
+		}
+		set_local_variable = { name = mnt_mb_req value = local_var:mnt_stock_trade_qty }
+		set_local_variable = { name = mnt_mb_rem value = local_var:mnt_stock_trade_qty }
+		set_local_variable = { name = mnt_mb_tot_book value = 0 }
+		set_local_variable = { name = mnt_mb_tot_flt value = 0 }
+		set_local_variable = { name = mnt_mb_max_unit value = 0 }
+		mnt_stock_sort_asks = yes
+		mnt_stock_ob_clear_crossed_for_instant = yes
+		if = { limit = { local_var:mnt_ob_crossed_cleared = 1 } mnt_stock_sort_asks = yes }
+		set_local_variable = { name = mnt_mb_active value = 1 }
+		while = {
+			count = 10
+			limit = { local_var:mnt_mb_active = 1 local_var:mnt_mb_rem >= 1 }
+			mnt_stock_mb_step = yes
+		}
+		if = {
+			limit = { mnt_stock_market_debug_logging = yes }
+			set_local_variable = { name = mnt_mb_dbg_px value = mnt_stock_current_share_price }
+			mnt_bank_read_pos = { LOCAL = mnt_mb_dbg_flt VAR = mnt_stock_public_float }
+			scope:mnt_mb_buyer = {
+				debug_log = "MNT-Stock [GetCurrentYear] INSTANT-BUY buyer=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] req=[SCOPE.GetLocalVariable('mnt_mb_req').GetValue|0] book=[SCOPE.GetLocalVariable('mnt_mb_tot_book').GetValue|0] flt=[SCOPE.GetLocalVariable('mnt_mb_tot_flt').GetValue|0] px=[SCOPE.GetLocalVariable('mnt_mb_dbg_px').GetValue|2] float=[SCOPE.GetLocalVariable('mnt_mb_dbg_flt').GetValue|0]"
+			}
+		}
+		mnt_stock_ob_instant_finish = { ACTOR = scope:mnt_mb_buyer IS_SELL = no }
+	}
+}
+
+# Scope: country (company). Shared resting-order fill, book update & price update for instant buy/sell IOC.
+mnt_stock_ob_instant_book_fill = {
+	mnt_stock_ob_settle_book_trade = { RETURN_ESCROW = $RETURN_ESCROW$ LOG_BUYBACK = no SORT_PIE = $SORT_PIE$ }
+	$COUNTER$ = { save_temporary_scope_as = mnt_stock_order_actor }
+	set_local_variable = {
+		name = mnt_stock_order_qty
+		value = { value = local_var:mnt_ob_inst_cqty subtract = local_var:mnt_ob_trade_qty }
+	}
+	set_local_variable = { name = mnt_stock_order_price value = local_var:mnt_ob_trade_px }
+	set_local_variable = { name = mnt_stock_order_is_burgher value = local_var:mnt_ob_inst_cwal }
+	$SET_ORDER$ = yes
+	mnt_stock_ob_update_trade_price = yes
+	change_local_variable = { name = $TOT_BOOK$ add = local_var:mnt_ob_trade_qty }
+	$COUNTER$ = { mnt_stock_refresh_investor_summary = yes }
+	change_local_variable = { name = $REM_VAR$ subtract = local_var:mnt_ob_trade_qty }
+	set_local_variable = { name = $ACTIVE_VAR$ value = 1 }
+}
+
+# Scope: country (company). Shared post-instant-trade summary & orderbook refresh for buy/sell IOC.
+mnt_stock_ob_instant_finish = {
+	$ACTOR$ = { mnt_stock_refresh_investor_summary = yes }
+	if = {
+		limit = { OR = { mnt_stock_company_is_viewed = yes mnt_stock_is_human_watched = yes } }
+		mnt_stock_sort_order_book = yes
+	}
+	else = {
+		if = { limit = { always = $IS_SELL$ } mnt_stock_refresh_best_bid = yes }
+		mnt_stock_sort_asks = yes
+	}
+}
+
+# ==============================================================================
+# Instant Market Sell (Sell 1 / Sell 5)
+# ==============================================================================
+
+# Scope: country (company). Evaluates one candidate bidder (scope:mnt_ms_cand) for highest valid non-self Bid.
+# PERF-7: short-circuits dominated/below-floor bid prices on 1 map read before wallet, escrow & embargo checks.
+mnt_stock_ms_eval_bid_cand = {
+	set_local_variable = { name = mnt_ms_c_ok value = 0 }
+	if = {
+		limit = { is_key_in_variable_map = { name = mnt_stock_bid_price_map target = scope:mnt_ms_cand } }
+		set_local_variable = { name = mnt_ms_c_px value = "variable_map(mnt_stock_bid_price_map|scope:mnt_ms_cand)" }
+		if = {
+			limit = {
+				local_var:mnt_ms_c_px > local_var:mnt_ms_bid_px
+				local_var:mnt_ms_c_px >= local_var:mnt_ms_px_floor
+				is_key_in_variable_map = { name = mnt_stock_bid_qty_map target = scope:mnt_ms_cand }
+				is_key_in_variable_map = { name = mnt_stock_bid_escrow_map target = scope:mnt_ms_cand }
+			}
+			set_local_variable = { name = mnt_ms_c_ok value = 1 }
+		}
+	}
+	if = {
+		limit = { local_var:mnt_ms_c_ok = 1 }
+		mnt_stock_ob_read_map = { ACTOR = scope:mnt_ms_cand GETTER = mnt_stock_val_bid_wallet OUT = mnt_ms_c_is_b }
+		set_local_variable = { name = mnt_ms_c_qty value = "variable_map(mnt_stock_bid_qty_map|scope:mnt_ms_cand)" }
+		set_local_variable = { name = mnt_ms_c_esc value = "variable_map(mnt_stock_bid_escrow_map|scope:mnt_ms_cand)" }
+		set_local_variable = {
+			name = mnt_ms_c_unit
+			value = { value = local_var:mnt_ms_c_px multiply = 1.01 }
+		}
+		if = {
+			limit = {
+				local_var:mnt_ms_c_qty >= 1
+				local_var:mnt_ms_c_esc >= local_var:mnt_ms_c_unit
+				NAND = { scope:mnt_ms_cand = scope:mnt_ms_seller local_var:mnt_ms_c_is_b = 0 }
+			}
+			scope:mnt_ms_cand = { save_temporary_scope_as = mnt_stock_check_buyer }
+			set_local_variable = { name = mnt_stock_chk_bid_flag value = local_var:mnt_ms_c_is_b }
+			set_local_variable = { name = mnt_ms_c_ok value = 2 }
+		}
+	}
+	if = {
+		limit = { local_var:mnt_ms_c_ok = 2 mnt_stock_bidder_is_blocked = no }
+		scope:mnt_ms_cand = { save_temporary_scope_as = mnt_ms_bidder }
+		set_local_variable = { name = mnt_ms_has_bid value = 1 }
+		set_local_variable = { name = mnt_ms_bid_px value = local_var:mnt_ms_c_px }
+		set_local_variable = { name = mnt_ms_bid_qty value = local_var:mnt_ms_c_qty }
+		set_local_variable = { name = mnt_ms_bid_escrow value = local_var:mnt_ms_c_esc }
+		set_local_variable = { name = mnt_ms_bid_is_b value = local_var:mnt_ms_c_is_b }
+	}
+}
+
+# Scope: country (company). Fills scope:mnt_ms_seller via company instant buyback (150g reserve).
+mnt_stock_ms_fill_buyback = {
+	set_local_variable = {
+		name = mnt_ms_fill
+		value = {
+			value = gold subtract = 150 min = 0
+			divide = local_var:mnt_ms_bb_unit floor = yes max = local_var:mnt_ms_rem
+			max = local_var:mnt_ms_held min = 0
+		}
+	}
+	mnt_stock_ob_clamp_buyback_qty = { QTY = mnt_ms_fill UNIT_PX = mnt_ms_bb_unit }
+	if = {
+		limit = { local_var:mnt_ms_fill >= 1 }
+		scope:mnt_ms_seller = { save_temporary_scope_as = mnt_stock_seller }
+		set_local_variable = { name = mnt_stock_trade_qty value = local_var:mnt_ms_fill }
+		set_local_variable = { name = mnt_stock_sell_ok value = 0 }
+		set_local_variable = { name = mnt_ob_gold_wallet value = 0 }
+		mnt_stock_float_exec_sell_wallet = yes
+		if = {
+			limit = { local_var:mnt_stock_sell_ok = 1 }
+			change_local_variable = { name = mnt_ms_tot_bb add = local_var:mnt_ms_fill }
+			change_local_variable = { name = mnt_ms_held subtract = local_var:mnt_ms_fill }
+			change_local_variable = { name = mnt_ms_rem subtract = local_var:mnt_ms_fill }
+			set_local_variable = { name = mnt_ms_sold_any value = 1 }
+			set_local_variable = { name = mnt_ms_active value = 1 }
+		}
+	}
+}
+
+# Scope: country (company). Executes one sweep step of instant sell (highest valid Bid vs Buyback).
+mnt_stock_ms_step = {
+	set_local_variable = { name = mnt_ms_active value = 0 }
+	set_local_variable = { name = mnt_ms_cur_px value = mnt_stock_current_share_price }
+	set_local_variable = { name = mnt_ms_has_bid value = 0 }
+	set_local_variable = { name = mnt_ms_bid_px value = 0 }
+	set_local_variable = { name = mnt_ms_bid_qty value = 0 }
+	set_local_variable = { name = mnt_ms_bid_escrow value = 0 }
+	set_local_variable = { name = mnt_ms_bid_is_b value = 0 }
+	# Reject bids below 85% of share price (or below the initial -15% floor) to prevent catastrophic slippage.
+	set_local_variable = {
+		name = mnt_ms_px_floor
+		value = {
+			value = local_var:mnt_ms_cur_px
+			multiply = 0.85
+			min = local_var:mnt_ms_min_bid_px
+			min = 0.5
+		}
+	}
+	if = {
+		limit = {
+			has_variable_list = mnt_stock_bidders
+			has_variable_map = mnt_stock_bid_price_map
+			has_variable_map = mnt_stock_bid_qty_map
+			has_variable_map = mnt_stock_bid_escrow_map
+		}
+		every_in_list = {
+			variable = mnt_stock_bidders
+			limit = { country_exists = this }
+			save_temporary_scope_as = mnt_ms_cand
+			scope:mnt_ms_co = { mnt_stock_ms_eval_bid_cand = yes }
+		}
+	}
+	set_local_variable = { name = mnt_ms_has_buyback value = 0 }
+	set_local_variable = { name = mnt_ms_bb_unit value = mnt_stock_instant_buyback_unit_price }
+	scope:mnt_ms_seller = { save_temporary_scope_as = mnt_stock_check_seller }
+	if = {
+		limit = { mnt_stock_can_instant_buyback = yes }
+		set_local_variable = { name = mnt_ms_has_buyback value = 1 }
+	}
+	# Compare net proceeds per share: resting bid (-1% fee) vs company buyback (-2% fee).
+	set_local_variable = {
+		name = mnt_ms_bid_net
+		value = { value = local_var:mnt_ms_bid_px multiply = 0.99 }
+	}
+	set_local_variable = {
+		name = mnt_ms_bb_net
+		value = { value = local_var:mnt_ms_bb_unit multiply = 0.98 }
+	}
+	if = {
+		limit = {
+			local_var:mnt_ms_has_bid = 1
+			OR = { local_var:mnt_ms_has_buyback = 0 local_var:mnt_ms_bid_net >= local_var:mnt_ms_bb_net }
+		}
+		set_local_variable = {
+			name = mnt_ms_fill
+			value = {
+				value = local_var:mnt_ms_bid_escrow
+				divide = { value = local_var:mnt_ms_bid_px multiply = 1.01 }
+				floor = yes
+				max = local_var:mnt_ms_rem
+				max = local_var:mnt_ms_held
+				max = local_var:mnt_ms_bid_qty min = 0
+			}
+		}
+		if = {
+			limit = { local_var:mnt_ms_fill >= 1 }
+			mnt_stock_ob_stage_trade_locals = {
+				BUYER = scope:mnt_ms_bidder SELLER = scope:mnt_ms_seller
+				QTY = mnt_ms_fill PX = mnt_ms_bid_px
+				BUY_W = local_var:mnt_ms_bid_is_b SELL_W = 0
+				HELD = mnt_ms_held CUR_PX = mnt_ms_cur_px
+			}
+			set_local_variable = { name = mnt_ob_inst_cqty value = local_var:mnt_ms_bid_qty }
+			set_local_variable = { name = mnt_ob_inst_cwal value = local_var:mnt_ms_bid_is_b }
+			mnt_stock_ob_instant_book_fill = {
+				COUNTER = scope:mnt_ms_bidder RETURN_ESCROW = yes SORT_PIE = no
+				SET_ORDER = mnt_stock_set_bid TOT_BOOK = mnt_ms_tot_book REM_VAR = mnt_ms_rem ACTIVE_VAR = mnt_ms_active
+			}
+			change_local_variable = { name = mnt_ms_held subtract = local_var:mnt_ms_fill }
+			set_local_variable = { name = mnt_ms_sold_any value = 1 }
+		}
+	}
+	else_if = { limit = { local_var:mnt_ms_has_buyback = 1 } mnt_stock_ms_fill_buyback = yes }
+}
+
+# Scope: country (company). Direct taker (IOC) instant sell for Sell 1 / Sell 5.
+# Expects scope:mnt_stock_seller, local_var:mnt_stock_trade_qty.
+mnt_stock_market_sell_instant = {
+	save_temporary_scope_as = mnt_ms_co
+	scope:mnt_stock_seller = { save_temporary_scope_as = mnt_ms_seller }
+	mnt_stock_ob_read_map = { ACTOR = scope:mnt_ms_seller GETTER = mnt_stock_val_crown_shares OUT = mnt_ms_held }
+	if = {
+		limit = {
+			mnt_stock_gui_is_listed_company = yes
+			local_var:mnt_ms_held >= 1
+			local_var:mnt_stock_trade_qty >= 1
+			mnt_stock_gui_actor_not_frozen = { ACTOR = scope:mnt_ms_seller }
+		}
+		set_local_variable = { name = mnt_ms_req value = local_var:mnt_stock_trade_qty }
+		set_local_variable = {
+			name = mnt_ms_rem
+			value = { value = local_var:mnt_stock_trade_qty max = local_var:mnt_ms_held min = 0 }
+		}
+		set_local_variable = { name = mnt_ms_sold_any value = 0 }
+		set_local_variable = { name = mnt_ms_tot_book value = 0 }
+		set_local_variable = { name = mnt_ms_tot_bb value = 0 }
+		set_local_variable = { name = mnt_ms_fallback value = 0 }
+		mnt_stock_ob_clear_crossed_for_instant = yes
+		if = {
+			limit = { local_var:mnt_ob_crossed_cleared = 1 }
+			mnt_stock_ob_read_map = { ACTOR = scope:mnt_ms_seller GETTER = mnt_stock_val_crown_shares OUT = mnt_ms_held }
+			set_local_variable = {
+				name = mnt_ms_rem
+				value = { value = local_var:mnt_ms_rem max = local_var:mnt_ms_held min = 0 }
+			}
+		}
+		set_local_variable = {
+			name = mnt_ms_min_bid_px
+			value = { value = mnt_stock_current_share_price multiply = 0.85 }
+		}
+		set_local_variable = { name = mnt_ms_active value = 1 }
+		while = {
+			count = 10
+			limit = {
+				local_var:mnt_ms_active = 1
+				local_var:mnt_ms_rem >= 1
+				local_var:mnt_ms_held >= 1
+			}
+			mnt_stock_ms_step = yes
+		}
+		# If neither book bids nor buyback filled any shares, post a resting ask at current price as fallback.
+		scope:mnt_ms_seller = { save_temporary_scope_as = mnt_stock_check_seller }
+		if = {
+			limit = {
+				local_var:mnt_ms_sold_any = 0
+				local_var:mnt_ms_rem >= 1
+				local_var:mnt_ms_held >= 1
+				mnt_stock_gui_can_fallback_sell_ask = yes
+			}
+			scope:mnt_ms_seller = { save_temporary_scope_as = mnt_stock_order_actor }
+			set_local_variable = { name = mnt_stock_order_qty value = local_var:mnt_ms_rem }
+			set_local_variable = { name = mnt_stock_order_price value = mnt_stock_current_share_price }
+			set_local_variable = { name = mnt_stock_order_is_burgher value = 0 }
+			mnt_stock_set_ask = yes
+			set_local_variable = { name = mnt_ms_fallback value = 1 }
+		}
+		if = {
+			limit = { mnt_stock_market_debug_logging = yes }
+			set_local_variable = { name = mnt_ms_dbg_px value = mnt_stock_current_share_price }
+			mnt_bank_read_pos = { LOCAL = mnt_ms_dbg_flt VAR = mnt_stock_public_float }
+			scope:mnt_ms_seller = {
+				debug_log = "MNT-Stock [GetCurrentYear] INSTANT-SELL seller=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] req=[SCOPE.GetLocalVariable('mnt_ms_req').GetValue|0] book=[SCOPE.GetLocalVariable('mnt_ms_tot_book').GetValue|0] bb=[SCOPE.GetLocalVariable('mnt_ms_tot_bb').GetValue|0] fallback=[SCOPE.GetLocalVariable('mnt_ms_fallback').GetValue|0] px=[SCOPE.GetLocalVariable('mnt_ms_dbg_px').GetValue|2] float=[SCOPE.GetLocalVariable('mnt_ms_dbg_flt').GetValue|0]"
+			}
+		}
+		mnt_stock_ob_instant_finish = { ACTOR = scope:mnt_ms_seller IS_SELL = yes }
+	}
+}

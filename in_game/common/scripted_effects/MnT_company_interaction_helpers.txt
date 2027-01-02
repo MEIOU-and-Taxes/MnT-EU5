@@ -1,0 +1,282 @@
+﻿# Domain 3 (Companies & Foreign Production) - Interaction & AI Action Effect Helpers
+
+# Scope: action (expects scope:actor, scope:target_location)
+# In/Out: constructs depot building $BLDG$ in scope:target_location and charges scope:actor $COST$ gold
+mnt_company_ai_build_depot_effect = {
+	scope:target_location = {
+		change_building_level_in_location = { building = building_type:$BLDG$ value = 1 owner = scope:actor }
+		scope:actor = {
+			add_gold = -$COST$
+			if = {
+				limit = { mnt_stock_market_debug_logging = yes }
+				set_local_variable = { name = mnt_co_exp_g value = gold }
+				set_local_variable = { name = mnt_co_exp_cost value = $COST$ }
+				debug_log = "MNT-Company [GetCurrentYear] EXPAND-DEPOT company=[THIS.GetCountry.GetTag] loc=[PREV.GetLocation.GetNameWithNoTooltip] cost=[SCOPE.GetLocalVariable('mnt_co_exp_cost').GetValue|0] gold_after=[SCOPE.GetLocalVariable('mnt_co_exp_g').GetValue|0]"
+			}
+		}
+	}
+}
+
+# Scope: country (host or company)
+# In/Out: appends top $MAX$ locations from $ITER$ satisfying $FILTER$ ordered by $SCORE$ to `source`
+mnt_co_ai_add_top_locs = {
+	$ITER$ = {
+		limit = { $FILTER$ = yes }
+		order_by = $SCORE$
+		max = $MAX$ check_range_bounds = no
+		add_to_list = source
+	}
+}
+
+# Scope: country (host; expects scope:actor)
+# In/Out: populates buyout ($IS_FPROD$=no, top 12) or greenfield ($IS_FPROD$=yes, top 16) pre-scored source list
+mnt_company_ai_add_host_locs = {
+	# IS_FPROD=yes filters for greenfield builds (top 16); no filters for domestic buyouts (top 12).
+	if = {
+		limit = { always = $IS_FPROD$ }
+		if = {
+			limit = {
+				scope:actor = {
+					has_variable_list = mnt_co_fprod_rural_build_types
+					has_variable_list = mnt_co_fprod_urban_build_types
+				}
+			}
+			mnt_co_ai_add_top_locs = { ITER = ordered_owned_location FILTER = mnt_co_loc_fprod_both_src
+				SCORE = mnt_company_build_location_score MAX = 16 }
+		}
+		else_if = {
+			limit = { scope:actor = { has_variable_list = mnt_co_fprod_rural_build_types } }
+			mnt_co_ai_add_top_locs = { ITER = ordered_owned_location FILTER = mnt_co_loc_fprod_rural_src
+				SCORE = mnt_company_build_location_score MAX = 16 }
+		}
+		else_if = {
+			limit = { scope:actor = { has_variable_list = mnt_co_fprod_urban_build_types } }
+			mnt_co_ai_add_top_locs = { ITER = ordered_owned_non_rural_location FILTER = mnt_co_loc_fprod_urban_src
+				SCORE = mnt_company_build_location_score MAX = 16 }
+		}
+	}
+	else = {
+		# Hoist host buyout-openness once before filtering all owned locations.
+		mnt_co_set_lflag = { VAR = mnt_co_host_open_buyout TRIG = mnt_co_host_open_to_buyout }
+		if = {
+			limit = { scope:actor = { mnt_company_has_any_rural_buyout_spec = yes } }
+			mnt_co_ai_add_top_locs = { ITER = ordered_owned_location FILTER = mnt_co_loc_buyout_all_src
+				SCORE = mnt_company_buyout_location_score MAX = 12 }
+		}
+		else = {
+			mnt_co_ai_add_top_locs = { ITER = ordered_owned_non_rural_location FILTER = mnt_co_loc_buyout_urban_src
+				SCORE = mnt_company_buyout_location_score MAX = 12 }
+		}
+	}
+}
+
+# Scope: country (commercial company; expects scope:actor)
+# In/Out: populates interaction source list with top 8 eligible diplomatic-range host countries (single sort)
+mnt_company_add_charter_host_sources = {
+	ordered_country_in_diplomatic_range = {
+		limit = { mnt_company_charter_host_candidate = yes }
+		order_by = mnt_company_host_charter_score
+		max = 8 check_range_bounds = no
+		add_to_list = source
+	}
+}
+
+# Scope: location (expects scope:actor, local_var:mnt_nat_actor_desp)
+# In/Out: adds eligible commercial company owners of foreign factories in this location to `source`
+mnt_nat_collect_loc_factory_owners = {
+	every_foreign_buildings_in_location = {
+		limit = {
+			building_level > 0
+			building_type = { has_tag = mnt_foreign_prod_building }
+			owner ?= {
+				country_exists = this
+				NOT = { is_in_list = source }
+				mnt_stock_market_is_commercial_company = yes
+				OR = { local_var:mnt_nat_actor_desp = 1 mnt_nat_co_or_overlord_at_war_with_actor = yes }
+			}
+		}
+		owner = { add_to_list = source }
+	}
+}
+
+# Scope: interaction (expects scope:actor)
+# In/Out: populates nationalize source list from scope:actor's own foreign-factory locations
+mnt_nat_add_ai_source_companies = {
+	scope:actor = {
+		mnt_co_set_lflag = { VAR = mnt_nat_actor_desp TRIG = mnt_nat_actor_financially_desperate }
+		every_owned_location = { limit = { mnt_loc_has_any_fprod = yes } mnt_nat_collect_loc_factory_owners = yes }
+	}
+}
+
+# Scope: country (company)
+# In/Out: recounts active foreign production building levels into mnt_co_fprod_levels_cached and local_var:$OUT$
+mnt_co_recount_fprod_levels_cached = {
+	set_local_variable = { name = $OUT$ value = 0 }
+	every_owned_foreign_building = {
+		limit = { building_level > 0 building_type = { has_tag = mnt_foreign_prod_building } }
+		change_local_variable = { name = $OUT$ add = building_level }
+	}
+	set_variable = { name = mnt_co_fprod_levels_cached value = local_var:$OUT$ }
+}
+
+# Scope: country (company; expects local_var:mnt_nat_rem_lvls, local_var:mnt_nat_prev_lvls)
+# In/Out: scales a positive cached company variable proportionally after partial nationalization
+mnt_company_nat_scale_var = {
+	if = {
+		limit = { has_variable = $VAR$ var:$VAR$ > 0 }
+		set_variable = {
+			name = $VAR$
+			value = {
+				value = var:$VAR$ multiply = local_var:mnt_nat_rem_lvls
+				divide = local_var:mnt_nat_prev_lvls min = 0
+			}
+		}
+	}
+}
+
+# Scope: country (company; expects scope:actor, scope:recipient)
+# In/Out: converts seized buildings in scope:actor, updates sentiment/caches/sheets, and notifies affected humans
+mnt_company_nat_seize_and_reconcile = {
+	every_owned_foreign_building = {
+		limit = { mnt_fprod_is_active_owned_bldg = yes location.owner ?= scope:actor }
+		change_local_variable = { name = mnt_nat_seized_lvls add = building_level }
+		mnt_fprod_convert_building_to_domestic = yes
+	}
+	add_opinion = { target = scope:actor modifier = opinion_mnt_factories_nationalized }
+	if = {
+		limit = { is_subject = yes exists = overlord }
+		overlord = { add_opinion = { target = scope:actor modifier = opinion_mnt_factories_nationalized } }
+	}
+	# Shock sentiment (-0.25, floor 0.50) and enforce a 24-month crash hangover.
+	if = {
+		limit = { has_variable = mnt_stock_sentiment }
+		set_variable = {
+			name = mnt_stock_sentiment
+			value = { value = var:mnt_stock_sentiment subtract = 0.25 min = 0.50 }
+		}
+	}
+	if = {
+		limit = {
+			OR = {
+				NOT = { has_variable = mnt_stock_crash_hangover }
+				var:mnt_stock_crash_hangover < 24
+			}
+		}
+		set_variable = { name = mnt_stock_crash_hangover value = 24 }
+	}
+	set_variable = { name = mnt_stock_bldg_nav_dirty value = 1 }
+	# Snapshot pre-seizure cached levels before recounting remaining active factories.
+	mnt_bank_read_pos = { LOCAL = mnt_nat_prev_lvls VAR = mnt_co_fprod_levels_cached }
+	mnt_co_recount_fprod_levels_cached = { OUT = mnt_nat_rem_lvls }
+	if = {
+		limit = { local_var:mnt_nat_rem_lvls <= 0 }
+		mnt_company_zero_fprod_caches = { ZERO_UI = yes }
+	}
+	else_if = {
+		limit = { local_var:mnt_nat_prev_lvls > 0 local_var:mnt_nat_rem_lvls < local_var:mnt_nat_prev_lvls }
+		# Scale net repatriated remittance directly so partial nationalization cannot print gold.
+		mnt_company_nat_scale_var = { VAR = mnt_co_foreign_prod_profit_cached }
+		mnt_bank_read_pos = { LOCAL = mnt_fprod_repat_mo VAR = mnt_co_foreign_prod_profit_cached }
+		mnt_company_nat_scale_var = { VAR = mnt_co_fprod_gross_mo }
+		mnt_company_nat_scale_var = { VAR = mnt_remit_live_charter_cut }
+		mnt_company_nat_scale_var = { VAR = mnt_remit_live_dist_drag }
+		mnt_company_nat_scale_var = { VAR = mnt_remit_live_war_block }
+		mnt_company_nat_scale_var = { VAR = mnt_remit_live_pool_cap }
+		mnt_company_nat_scale_var = { VAR = mnt_remit_live_total }
+		mnt_company_nat_scale_var = { VAR = mnt_co_live_mat_cost }
+		mnt_company_nat_scale_var = { VAR = mnt_co_live_wage_cost }
+		mnt_company_sync_factory_remittance_ledger = yes
+	}
+	mnt_stock_refresh_financial_sheets = yes
+	# Notify affected human company, human overlord, and >=10% human shareholders.
+	if = {
+		limit = { local_var:mnt_nat_seized_lvls > 0 }
+		scope:actor = { save_scope_as = mnt_ev_nat_host }
+		save_scope_value_as = { name = mnt_ev_nat_lvls value = local_var:mnt_nat_seized_lvls }
+		save_scope_as = mnt_ev_co
+		if = {
+			limit = { is_ai = no NOT = { this = scope:actor } }
+			trigger_event_non_silently = { id = mnt_stock_ev.14 }
+		}
+		if = {
+			limit = {
+				is_subject = yes
+				NOT = { overlord ?= scope:actor }
+				overlord ?= { country_exists = this is_ai = no }
+			}
+			overlord = { trigger_event_non_silently = { id = mnt_stock_ev.14 } }
+		}
+		if = {
+			limit = { has_variable_list = mnt_stock_shareholders has_variable_map = mnt_stock_shares_pct_map }
+			every_in_list = {
+				variable = mnt_stock_shareholders
+				limit = { mnt_company_nat_human_shareholder_notify_ok = yes }
+				trigger_event_non_silently = { id = mnt_stock_ev.14 }
+			}
+		}
+	}
+}
+
+# Scope: interaction (expects scope:actor, scope:recipient)
+# In/Out: executes full nationalization of scope:recipient foreign factories in scope:actor
+mnt_company_nationalize_factories_effect = {
+	set_local_variable = { name = mnt_suppress_debug_log value = 1 }
+	set_local_variable = { name = mnt_nat_seized_lvls value = 0 }
+	# 20-year host nationalization distrust prevents immediate Re-Charter -> Sell -> Nationalize looping.
+	scope:actor = {
+		set_variable = { name = mnt_host_nationalized_co value = 1 days = 7300 }
+		add_stability = stability_mild_penalty
+		if = {
+			limit = { country_has_estate = estate_type:burghers_estate }
+			add_estate_satisfaction = { type = estate_type:burghers_estate value = estate_satisfaction_severe_penalty }
+		}
+		if = {
+			limit = { mnt_gives_commercial_charter = { TARGET = scope:recipient } }
+			remove_relation = { first = this second = scope:recipient type = relation_type:mnt_commercial_charter }
+		}
+	}
+	scope:recipient = { mnt_company_nat_seize_and_reconcile = yes }
+}
+
+# Scope: interaction (expects scope:actor, scope:recipient)
+# In/Out: sells up to 2 domestic factories from capital-short cities of scope:actor to scope:recipient
+mnt_company_sell_factories_effect = {
+	mnt_fp_ensure_registry = yes
+	set_local_variable = { name = mnt_suppress_debug_log value = 1 }
+	# Save both scopes required by buyout candidate trigger and max-level cap values.
+	scope:recipient = {
+		save_scope_as = mnt_buyout_co
+		save_scope_as = owner
+	}
+	set_local_variable = { name = mnt_sell_done value = 0 }
+	# Suppress per-buyout alert mnt_stock_ev.3 because the host initiated this sale.
+	set_local_variable = { name = mnt_buyout_is_player_sale value = 1 }
+	scope:actor = {
+		ordered_owned_non_rural_location = {
+			limit = { mnt_company_sell_factory_location_ok = yes }
+			order_by = mnt_company_sell_location_need_score
+			max = 2 check_range_bounds = no
+			set_local_variable = { name = mnt_buyout_succeeded value = 0 }
+			ordered_buildings_in_location = {
+				limit = { mnt_company_sell_factory_candidate = yes }
+				order_by = building_profit
+				max = 1 check_range_bounds = no
+				mnt_fprod_buyout_domestic_building = yes
+			}
+			if = {
+				limit = { local_var:mnt_buyout_succeeded = 1 }
+				change_local_variable = { name = mnt_sell_done add = 1 }
+			}
+		}
+	}
+	remove_local_variable = mnt_buyout_is_player_sale
+	if = {
+		limit = { local_var:mnt_sell_done > 0 }
+		scope:recipient = {
+			add_opinion = { target = scope:actor modifier = opinion_mnt_factory_buyout_approved }
+			mnt_co_recount_fprod_levels_cached = { OUT = mnt_sell_new_lvls }
+			set_variable = { name = mnt_stock_bldg_nav_dirty value = 1 }
+			mnt_stock_refresh_financial_sheets = yes
+		}
+	}
+}

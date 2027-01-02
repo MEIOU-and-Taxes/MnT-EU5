@@ -1,0 +1,360 @@
+﻿# ==============================================================================
+# MnT Bank Warfare - Monthly Bank War Monitor, Active-Index Sync & Upkeep Pulse
+# ==============================================================================
+
+# Scope: country (bank) | removes all lobby war tracking & escrow variables
+mnt_bw_clear_lobby_war_vars = {
+	mnt_stock_rm_var_if_set = { VAR = mnt_bank_lobby_war_target }
+	mnt_stock_rm_var_if_set = { VAR = mnt_bank_lobby_war_escrow }
+	mnt_stock_rm_var_if_set = { VAR = mnt_bank_lobby_war_patron }
+	mnt_stock_rm_var_if_set = { VAR = mnt_bank_lobby_war_months_left }
+	mnt_stock_rm_var_if_set = { VAR = mnt_bank_lobby_war_fee }
+}
+
+# Scope: country (bank) | steps one 5-year human Patron war-lobby pledge (severs patronage if unfulfilled)
+mnt_bw_monthly_step_lobby_pledge = {
+	save_temporary_scope_as = mnt_bw_lby_chk_bank
+	if = {
+		limit = { mnt_bw_lobby_pledge_is_linked = no }
+		mnt_bw_clear_lobby_war_vars = yes
+	}
+	# Release 75% escrow once patron actually enters war against the lobbied target.
+	else_if = {
+		limit = { var:mnt_bank_lobby_war_patron = { is_at_war_with = prev.var:mnt_bank_lobby_war_target } }
+		if = {
+			limit = { has_variable = mnt_bank_lobby_war_escrow var:mnt_bank_lobby_war_escrow > 0 }
+			mnt_bw_pay_gold_keep_floor = {
+				TARGET = var:mnt_bank_lobby_war_patron
+				AMOUNT = var:mnt_bank_lobby_war_escrow
+				FLOOR = 100
+			}
+		}
+		mnt_bw_clear_lobby_war_vars = yes
+	}
+	# Clear pledge without penalty if target became patron's subject before expiry.
+	else_if = {
+		limit = {
+			var:mnt_bank_lobby_war_months_left <= 1
+			var:mnt_bank_lobby_war_target = { is_subject_of = prev.var:mnt_bank_lobby_war_patron }
+		}
+		mnt_bw_clear_lobby_war_vars = yes
+	}
+	# Unfulfilled 5-year pledge: sever patronage (reason 7 = compact/pledge breach) and notify patron.
+	else_if = {
+		limit = { var:mnt_bank_lobby_war_months_left <= 1 }
+		var:mnt_bank_lobby_war_patron = { save_temporary_scope_as = mnt_bw_patron }
+		var:mnt_bank_lobby_war_target = { save_scope_as = mnt_bw_ev_opp }
+		mnt_bw_patron_sever_with_bank = { PATRON = scope:mnt_bw_patron BANK = scope:mnt_bw_lby_chk_bank REASON = 7 }
+		mnt_bw_fire_ev18_break = { PATRON = scope:mnt_bw_patron REASON = 5 }
+		mnt_bw_clear_lobby_war_vars = yes
+	}
+	else = { change_variable = { name = mnt_bank_lobby_war_months_left subtract = 1 } }
+}
+
+# Scope: country (bank) | records subsidy spend $AMT$ (or zero-sum fallback if relation rejected)
+mnt_bw_record_or_fallback_war_subsidy = {
+	# Fallback to direct zero-sum transfer if the engine rejected the monthly subsidy relation.
+	if = {
+		limit = { mnt_bw_not_giving_rel = { REL = mnt_bank_war_subsidy TARGET = scope:mnt_bw_sub_target } }
+		add_gold = { value = $AMT$ multiply = -1 }
+		scope:mnt_bw_sub_target = { add_gold = $AMT$ }
+	}
+	change_variable = { name = mnt_bank_war_spent_gold add = $AMT$ }
+}
+
+# Scope: country (bank) | validates and steps one Tier-1 bank
+mnt_bw_monthly_tier1_step = {
+	# Cleanup reasons: 1=war ended, 2=bankrupt, 3=patron dead/invalid, 4=24-month limit reached.
+	if = {
+		limit = { mnt_bw_active_war_patron_invalid = { REQUIRE_WAR = no } }
+		mnt_bw_run_cleanup = { REASON = 3 }
+	}
+	else_if = {
+		limit = { is_during_bankruptcy = yes }
+		mnt_bw_run_cleanup = { REASON = 2 }
+	}
+	else_if = {
+		limit = {
+			var:mnt_bank_active_war_patron = { save_temporary_scope_as = mnt_bw_u_patron }
+			OR = {
+				scope:mnt_bw_u_patron = { at_war = no }
+				mnt_bw_active_war_missing = { TARGET = scope:mnt_bw_u_patron }
+			}
+		}
+		mnt_bw_run_cleanup = { REASON = 1 }
+	}
+	else_if = {
+		limit = {
+			OR = {
+				NOT = { has_variable = mnt_bank_war_subsidy_months }
+				var:mnt_bank_war_subsidy_months <= 0
+			}
+		}
+		mnt_bw_run_cleanup = { REASON = 4 }
+	}
+	else = {
+		change_variable = { name = mnt_bank_war_months_active add = 1 }
+		change_variable = { name = mnt_bank_war_subsidy_months subtract = 1 }
+		var:mnt_bank_active_war_patron = { save_temporary_scope_as = mnt_bw_patron }
+		mnt_bw_t1_init_subsidy = yes
+		if = {
+			limit = { local_var:mnt_bw_sub_rate >= 1 }
+			mnt_bw_record_or_fallback_war_subsidy = { AMT = local_var:mnt_bw_sub_rate }
+			if = {
+				limit = { mnt_bank_war_debug_enabled = yes mnt_bw_t1_log_month = yes }
+				set_local_variable = { name = mnt_bw_dbg_mo value = var:mnt_bank_war_months_active }
+				debug_log = "MNT-BankWar [GetCurrentYear] WAR-SUBSIDY-T1 bank=[THIS.GetCountry.GetTag] patron=[SCOPE.sCountry('mnt_bw_sub_target').GetTag] amt=[SCOPE.GetLocalVariable('mnt_bw_sub_rate').GetValue|1] mo=[SCOPE.GetLocalVariable('mnt_bw_dbg_mo').GetValue|0]"
+			}
+		}
+		if = {
+			limit = { var:mnt_bank_war_subsidy_months <= 0 }
+			mnt_bw_run_cleanup = { REASON = 4 }
+		}
+		# Re-index into active_war_banks only (Tier 1 stays non-belligerent and out of active_t2_banks).
+		else = { add_to_global_variable_list = { name = mnt_bw_active_war_banks target = this } }
+	}
+}
+
+# Scope: country (bank) | tops up liquid gold, syncs Condottieri upkeep, or clears orphaned Tier-2 subsidies
+mnt_bw_monthly_t2_upkeep = {
+	# Mode 1 = bank-owned merc stack: maintain a 500g liquid reserve buffer from vault.
+	if = {
+		limit = { has_variable = mnt_bank_war_merc_mode var:mnt_bank_war_merc_mode = 1 }
+		if = {
+			limit = { gold < 300 }
+			set_local_variable = { name = mnt_bw_need_gold value = 500 }
+			mnt_bank_war_ensure_liquid_gold = yes
+		}
+	}
+	# Mode 2/3 = patron-commanded Condottieri: pay monthly upkeep subsidy while a slot is alive.
+	else_if = {
+		limit = {
+			has_variable = mnt_bank_war_merc_mode var:mnt_bank_war_merc_mode >= 2
+			has_variable = mnt_bank_war_upkeep_sub var:mnt_bank_war_upkeep_sub > 0
+			NOT = { mnt_bw_active_war_patron_invalid = { REQUIRE_WAR = yes } }
+		}
+		if = {
+			limit = { mnt_bw_has_live_war_merc = yes }
+			set_local_variable = {
+				name = mnt_bw_need_gold
+				value = { value = var:mnt_bank_war_upkeep_sub add = 100 }
+			}
+			mnt_bank_war_ensure_liquid_gold = yes
+			if = {
+				limit = { gold >= var:mnt_bank_war_upkeep_sub }
+				mnt_bank_war_sync_subsidy_relation = { TARGET = var:mnt_bank_active_war_patron RATE = var:mnt_bank_war_upkeep_sub }
+				mnt_bw_record_or_fallback_war_subsidy = { AMT = var:mnt_bank_war_upkeep_sub }
+			}
+			else = { mnt_bank_war_clear_subsidy_relation = yes }
+		}
+		else = {
+			set_variable = { name = mnt_bank_war_upkeep_sub value = 0 }
+			mnt_bank_war_clear_subsidy_relation = yes
+			mnt_bw_dismiss_merc_slot = { VAR = mnt_bank_war_merc_1 }
+			mnt_bw_dismiss_merc_slot = { VAR = mnt_bank_war_merc_2 }
+		}
+	}
+	else = {
+		if = {
+			limit = { has_variable = mnt_bank_war_subsidy_rate var:mnt_bank_war_subsidy_rate > 0 }
+			mnt_bank_war_clear_subsidy_relation = yes
+		}
+		else_if = {
+			limit = { any_related_country = { type = mnt_bank_war_subsidy count >= 1 } }
+			mnt_bank_war_clear_subsidy_relation = yes
+		}
+		if = {
+			limit = {
+				has_variable = mnt_bank_war_upkeep_sub var:mnt_bank_war_upkeep_sub > 0
+				mnt_bw_active_war_patron_invalid = { REQUIRE_WAR = yes }
+			}
+			set_variable = { name = mnt_bank_war_upkeep_sub value = 0 }
+		}
+	}
+}
+
+# Scope: country (bank) | debug-only army/exile telemetry for opt-in bank-owned stacks
+mnt_bw_monthly_t2_track_armies = {
+	set_local_variable = { name = mnt_bw_armies value = 0 }
+	set_local_variable = { name = mnt_bw_exiled value = 0 }
+	every_army = {
+		change_local_variable = { name = mnt_bw_armies add = 1 }
+		if = {
+			limit = { is_exiled = yes }
+			change_local_variable = { name = mnt_bw_exiled add = 1 }
+		}
+	}
+	if = {
+		limit = { OR = { mnt_bw_t1_log_month = yes local_var:mnt_bw_exiled >= 1 } }
+		set_local_variable = { name = mnt_bw_dbg_mo value = var:mnt_bank_war_months_active }
+		set_local_variable = { name = mnt_bw_dbg_as value = army_size }
+		debug_log = "MNT-BankWar [GetCurrentYear] MERC-TRACK bank=[THIS.GetCountry.GetTag] mo=[SCOPE.GetLocalVariable('mnt_bw_dbg_mo').GetValue|0] armies=[SCOPE.GetLocalVariable('mnt_bw_armies').GetValue|0] size=[SCOPE.GetLocalVariable('mnt_bw_dbg_as').GetValue|1] exiled=[SCOPE.GetLocalVariable('mnt_bw_exiled').GetValue|0]"
+	}
+}
+
+# Scope: country (bank) | validates and steps one Tier-2 bank (upkeep, debug army track, month-24+ reinforcement)
+mnt_bw_monthly_tier2_step = {
+	set_local_variable = { name = mnt_bw_t2_ok value = 0 }
+	if = {
+		limit = {
+			OR = {
+				at_war = no
+				mnt_bw_active_war_missing = { TARGET = scope:mnt_bw_mb }
+			}
+		}
+		mnt_bw_run_cleanup = { REASON = 1 }
+	}
+	# Bankrupt Tier-2 banks drop mercs/subsidy but stay flagged Tier 2 so they remain seizable until peace.
+	else_if = { limit = { is_during_bankruptcy = yes } mnt_bank_war_dismiss_mercs_and_subsidy = yes }
+	else = {
+		set_local_variable = { name = mnt_bw_t2_ok value = 1 }
+		change_variable = { name = mnt_bank_war_months_active add = 1 }
+		mnt_bw_monthly_t2_upkeep = yes
+		if = {
+			limit = {
+				mnt_bank_war_debug_enabled = yes
+				has_variable = mnt_bank_war_merc_mode
+				var:mnt_bank_war_merc_mode = 1
+			}
+			mnt_bw_monthly_t2_track_armies = yes
+		}
+	}
+	if = {
+		limit = { local_var:mnt_bw_t2_ok = 1 mnt_bw_t2_reinforce_eligible = yes }
+		var:mnt_bank_active_war_patron = { save_temporary_scope_as = mnt_bw_patron }
+		set_local_variable = { name = mnt_bw_is_reinforce value = 1 }
+		mnt_bank_raise_war_mercenaries = yes
+		if = {
+			limit = {
+				local_var:mnt_bw_hired_ok = 1
+				scope:mnt_bw_patron = { country_exists = this is_ai = no }
+			}
+			mnt_bw_fire_ev11_patron = { KIND = 4 }
+		}
+		if = {
+			limit = { local_var:mnt_bw_hired_ok = 1 mnt_bank_war_debug_enabled = yes }
+			debug_log = "MNT-BankWar [GetCurrentYear] MERC-REINFORCE bank=[THIS.GetCountry.GetTag] patron=[SCOPE.sCountry('mnt_bw_patron').GetTag] mo=24"
+		}
+	}
+	# Rebuild both global war indices and queue banks that have not yet logged an enemy bank sighting.
+	if = {
+		limit = { has_variable = mnt_bank_war_tier var:mnt_bank_war_tier >= 2 }
+		add_to_global_variable_list = { name = mnt_bw_active_war_banks target = this }
+		add_to_global_variable_list = { name = mnt_bw_active_t2_banks target = this }
+		if = {
+			limit = {
+				at_war = yes
+				NAND = { has_variable = mnt_bank_war_saw_enemy_bank var:mnt_bank_war_saw_enemy_bank = 1 }
+			}
+			add_to_local_variable_list = { name = mnt_bw_saw_enemy_cands target = this }
+		}
+	}
+}
+
+# Scope: country (bank) | evaluates one idle patronized/state bank whose patron is already at war
+mnt_bw_catchup_eval_bank = {
+	save_temporary_scope_as = mnt_bw_cw_bank
+	var:mnt_bank_patron = { save_temporary_scope_as = mnt_bw_patron }
+	set_local_variable = { name = mnt_bw_cw_found value = 0 }
+	if = {
+		limit = { mnt_bw_catchup_bank_eligible = yes }
+		scope:mnt_bw_patron = {
+			random_current_war = {
+				limit = { mnt_bw_catchup_war_eligible = yes }
+				save_temporary_scope_as = mnt_bw_war
+				set_local_variable = { name = mnt_bw_cw_found value = 1 }
+			}
+		}
+	}
+	if = {
+		limit = { local_var:mnt_bw_cw_found = 1 }
+		scope:mnt_bw_war = { mnt_bw_save_war_opponent = { SIDE = scope:mnt_bw_patron } }
+		if = {
+			limit = { mnt_bank_war_debug_enabled = yes }
+			debug_log = "MNT-BankWar [GetCurrentYear] MIDWAR-CATCHUP bank=[THIS.GetCountry.GetTag] patron=[SCOPE.sCountry('mnt_bw_patron').GetTag] opp=[SCOPE.sCountry('mnt_bw_opponent').GetTag]"
+		}
+		if = {
+			limit = { is_subject_type = state_bank }
+			mnt_bw_dispatch_war_entry = { IS_STATE = yes AUTO_COMPACT = no }
+		}
+		else = { mnt_bw_dispatch_war_entry = { IS_STATE = no AUTO_COMPACT = yes } }
+	}
+}
+
+# Scope: country (bank) | idle-bank monthly checks: prune stale occupied branches & collect mid-war catch-up candidates
+mnt_bw_monthly_step_idle_bank = {
+	if = {
+		limit = {
+			has_variable_list = mnt_bank_war_occupied_branches
+			at_war = no
+			mnt_bw_patron_at_war = no
+			NAND = {
+				is_subject = yes
+				overlord ?= { country_exists = this at_war = yes }
+			}
+		}
+		mnt_bw_clear_all_occ_branches = yes
+	}
+	if = {
+		limit = {
+			has_variable = mnt_bank_patron
+			var:mnt_bank_patron ?= { at_war = yes mnt_bw_is_live_sovereign = yes }
+			NOR = { has_variable = mnt_bank_war_declined_cd has_variable = mnt_bank_war_prompt_cd }
+			is_during_bankruptcy = no
+		}
+		add_to_local_variable_list = { name = mnt_bw_catchup_cands target = this }
+	}
+}
+
+# Scope: country (bank) | P5: single-pass monthly step split into active vs idle paths (active branches rebuild indices)
+mnt_bw_monthly_step_one_bank = {
+	save_temporary_scope_as = mnt_bw_mb
+	if = {
+		limit = { has_variable = mnt_bank_war_tier var:mnt_bank_war_tier = 1 }
+		mnt_bw_monthly_tier1_step = yes
+	}
+	else_if = {
+		limit = { has_variable = mnt_bank_war_tier var:mnt_bank_war_tier >= 2 }
+		mnt_bw_monthly_tier2_step = yes
+	}
+	else = { mnt_bw_monthly_step_idle_bank = yes }
+	if = { limit = { has_variable = mnt_bank_lobby_war_months_left } mnt_bw_monthly_step_lobby_pledge = yes }
+	if = { limit = { has_variable = mnt_bank_retainer_target } mnt_bank_retainer_monthly_step = yes }
+	if = {
+		limit = { has_variable_list = mnt_bank_war_finished_wars mnt_bw_patron_at_war = no }
+		clear_variable_list = mnt_bank_war_finished_wars
+	}
+}
+
+# Scope: any (monthly pulse) | P5: single consolidated pass over mnt_all_banks + active-index reconciliation
+mnt_bank_war_monthly_update = {
+	# Clear and rebuild active war/T2 indices in one O(B) pass before catch-up and sighting checks.
+	clear_global_variable_list = mnt_bw_active_t2_banks
+	clear_global_variable_list = mnt_bw_active_war_banks
+	clear_local_variable_list = mnt_bw_catchup_cands
+	clear_local_variable_list = mnt_bw_saw_enemy_cands
+	mnt_for_each_living_bank = { EFFECT = mnt_bw_monthly_step_one_bank }
+	set_global_variable = { name = mnt_bw_t2_list_ready value = 1 }
+	if = {
+		limit = { has_local_variable_list = mnt_bw_catchup_cands }
+		set_local_variable = { name = mnt_bw_suppress_cc value = 0 }
+		every_in_local_list = { variable = mnt_bw_catchup_cands mnt_bw_catchup_eval_bank = yes }
+		clear_local_variable_list = mnt_bw_catchup_cands
+	}
+	if = {
+		limit = { has_local_variable_list = mnt_bw_saw_enemy_cands has_global_variable_list = mnt_bw_active_t2_banks }
+		every_in_local_list = {
+			variable = mnt_bw_saw_enemy_cands
+			limit = {
+				save_temporary_scope_as = mnt_bw_se_b
+				any_in_global_list = {
+					variable = mnt_bw_active_t2_banks
+					mnt_bank_is_seizable_belligerent = yes
+					is_at_war_with = scope:mnt_bw_se_b
+				}
+			}
+			set_variable = { name = mnt_bank_war_saw_enemy_bank value = 1 }
+		}
+		clear_local_variable_list = mnt_bw_saw_enemy_cands
+	}
+}

@@ -1,0 +1,629 @@
+﻿# MnT Stock Market - IPO Listing, Delisting, Issuance, ATM Offerings & Stock Splits
+
+# Scope: country (company)
+# In/Out: QTY_VAR, COOL_SENT (yes/no), TO_FLOAT (yes/no) -> shared minting + dilution repricing core (IPO / Issue / ATM)
+mnt_stock_mint_and_dilute_core = {
+	set_local_variable = {
+		name = mnt_mint_pre
+		value = { value = var:mnt_stock_total_shares min = 1 }
+	}
+	set_local_variable = {
+		name = mnt_mint_post
+		value = { value = local_var:mnt_mint_pre add = local_var:$QTY_VAR$ min = 1 }
+	}
+	set_local_variable = {
+		name = mnt_dil_ratio
+		value = { value = local_var:mnt_mint_pre divide = local_var:mnt_mint_post }
+	}
+	# Dilution cools sentiment by 0.75 * (new / pre_shares) clamped to [0.02, 0.25] and nudges demand pressure -0.04.
+	if = {
+		limit = { always = $COOL_SENT$ }
+		set_local_variable = {
+			name = mnt_mint_dil_hit
+			value = { value = local_var:$QTY_VAR$ divide = local_var:mnt_mint_pre }
+		}
+		change_local_variable = { name = mnt_mint_dil_hit multiply = 0.75 }
+		set_local_variable = {
+			name = mnt_mint_dil_hit
+			value = { value = local_var:mnt_mint_dil_hit min = 0.02 max = 0.25 }
+		}
+		if = {
+			limit = { has_variable = mnt_stock_sentiment }
+			set_variable = {
+				name = mnt_stock_sentiment
+				value = { value = var:mnt_stock_sentiment subtract = local_var:mnt_mint_dil_hit }
+			}
+			set_variable = {
+				name = mnt_stock_sentiment
+				value = { value = var:mnt_stock_sentiment min = 0.50 max = 2.00 }
+			}
+		}
+		change_variable = { name = mnt_stock_demand_pressure subtract = 0.04 }
+	}
+	set_variable = { name = mnt_stock_issue_cd value = 1 days = 365 }
+	change_variable = { name = mnt_stock_total_shares add = local_var:$QTY_VAR$ }
+	set_variable = { name = mnt_stock_pcts_dirty value = 1 }
+	if = {
+		limit = { always = $TO_FLOAT$ }
+		change_variable = { name = mnt_stock_public_float add = local_var:$QTY_VAR$ }
+		mnt_stock_mark_audit_dirty = yes
+	}
+	else = {
+		save_temporary_scope_as = mnt_stock_investor
+		set_local_variable = {
+			name = mnt_stock_new_shares
+			value = { value = local_var:mnt_atm_prev_self add = local_var:$QTY_VAR$ }
+		}
+		mnt_stock_set_holding = yes
+	}
+	mnt_stock_apply_dilution_reprice = yes
+}
+
+# Scope: any (switches to scope:mnt_stock_company)
+# In/Out: scope:mnt_stock_company -> lists privately-held company via Primary IPO
+mnt_stock_execute_list_company = {
+	scope:mnt_stock_company = {
+		set_local_variable = { name = mnt_ipo_run value = 0 }
+		if = {
+			limit = {
+				mnt_stock_market_can_list_company = yes
+				NAND = { has_variable = mnt_stock_is_listed var:mnt_stock_is_listed != 0 }
+			}
+			set_local_variable = { name = mnt_ipo_run value = 1 }
+			set_variable = { name = mnt_stock_is_listed value = 1 }
+			add_to_global_variable_list = { name = mnt_stock_new_listings target = this days = 360 }
+			set_local_variable = { name = mnt_stock_ipo_new_shares value = 0 }
+			set_local_variable = { name = mnt_stock_ipo_raised value = 0 }
+		}
+		if = {
+			limit = {
+				local_var:mnt_ipo_run = 1
+				NOT = { has_variable = mnt_stock_issue_cd }
+				mnt_stock_has_total_shares = yes
+				var:mnt_stock_total_shares < 10000
+			}
+			set_local_variable = {
+				name = mnt_stock_ipo_new_shares
+				value = { value = 10000 subtract = var:mnt_stock_total_shares }
+			}
+			set_local_variable = {
+				name = mnt_stock_ipo_new_shares
+				value = { value = local_var:mnt_stock_ipo_new_shares min = 0 max = 35 }
+			}
+			set_local_variable = { name = mnt_stock_ipo_pre_gold value = gold }
+			mnt_stock_mint_and_dilute_core = { QTY_VAR = mnt_stock_ipo_new_shares COOL_SENT = no TO_FLOAT = yes }
+			mnt_stock_match_order_book = yes
+			set_local_variable = {
+				name = mnt_stock_ipo_raised
+				value = { value = gold subtract = local_var:mnt_stock_ipo_pre_gold min = 0 }
+			}
+		}
+		if = {
+			limit = {
+				local_var:mnt_ipo_run = 1
+				has_variable = mnt_stock_share_price
+				var:mnt_stock_share_price > 0
+			}
+			mnt_stock_ob_update_market_cap = yes
+			mnt_stock_update_pb_ratio_capped = yes
+		}
+		if = {
+			limit = { local_var:mnt_ipo_run = 1 }
+			mnt_stock_refresh_shareholder_pcts = yes
+			mnt_stock_compute_depth_book = yes
+			if = {
+				limit = { has_local_variable = mnt_stock_defer_order_match }
+				mnt_stock_add_unique_glist = { LIST = mnt_stock_listed_companies }
+				remove_list_global_variable = { name = mnt_stock_unlisted_companies target = scope:mnt_stock_company }
+			}
+			else = { mnt_stock_rebuild_global_lists = yes }
+			if = {
+				limit = { mnt_stock_market_debug_logging = yes }
+				set_local_variable = { name = mnt_stock_dbg_price value = var:mnt_stock_share_price }
+				set_local_variable = { name = mnt_stock_dbg_total value = var:mnt_stock_total_shares }
+				debug_log = "MNT-Stock [GetCurrentYear] IPO-LISTED company=[THIS.GetCountry.GetTag] new_shares=[SCOPE.GetLocalVariable('mnt_stock_ipo_new_shares').GetValue|0] total_shares=[SCOPE.GetLocalVariable('mnt_stock_dbg_total').GetValue|0] raised_gold=[SCOPE.GetLocalVariable('mnt_stock_ipo_raised').GetValue|1] share_price=[SCOPE.GetLocalVariable('mnt_stock_dbg_price').GetValue|2]"
+			}
+		}
+		if = {
+			limit = { local_var:mnt_ipo_run = 1 NOT = { has_global_variable = mnt_stock_first_ipo_world_fired } }
+			set_global_variable = { name = mnt_stock_first_ipo_world_fired value = 1 }
+			mnt_stock_fire_first_ipo_world_event = yes
+		}
+	}
+}
+
+# Scope: country (listing company)
+# In/Out: resolves scopes and fires one-time World's First IPO historical event (mnt_stock_ev.15 / .16)
+mnt_stock_fire_first_ipo_world_event = {
+	save_scope_as = mnt_ipo_company
+	if = {
+		limit = { exists = capital }
+		capital = { save_scope_as = mnt_ipo_city }
+	}
+	else_if = {
+		limit = { any_owned_foreign_building = { building_level >= 1 } }
+		random_owned_foreign_building = {
+			limit = { building_level >= 1 }
+			location = { save_scope_as = mnt_ipo_city }
+		}
+	}
+	if = {
+		limit = { is_subject = yes exists = overlord }
+		overlord = { save_scope_as = mnt_ipo_realm }
+	}
+	else_if = {
+		limit = { has_variable = mnt_bank_patron var:mnt_bank_patron ?= { country_exists = this } }
+		var:mnt_bank_patron = { save_scope_as = mnt_ipo_realm }
+	}
+	else_if = {
+		limit = { exists = scope:mnt_ipo_city scope:mnt_ipo_city = { has_owner = yes } }
+		scope:mnt_ipo_city.owner = { save_scope_as = mnt_ipo_realm }
+	}
+	else = { save_scope_as = mnt_ipo_realm }
+	if = {
+		limit = {
+			NOT = { exists = scope:mnt_ipo_city }
+			scope:mnt_ipo_realm = { exists = capital }
+		}
+		scope:mnt_ipo_realm.capital = { save_scope_as = mnt_ipo_city }
+	}
+	if = {
+		limit = { this = scope:mnt_ipo_realm }
+		save_scope_value_as = { name = mnt_ipo_same_realm value = 1 }
+	}
+	else = { save_scope_value_as = { name = mnt_ipo_same_realm value = 0 } }
+	if = {
+		limit = { has_local_variable = mnt_stock_ipo_new_shares local_var:mnt_stock_ipo_new_shares > 0 }
+		save_scope_value_as = { name = mnt_ipo_shares value = local_var:mnt_stock_ipo_new_shares }
+	}
+	else_if = {
+		limit = { has_variable = mnt_stock_public_float var:mnt_stock_public_float > 0 }
+		save_scope_value_as = { name = mnt_ipo_shares value = var:mnt_stock_public_float }
+	}
+	else = { save_scope_value_as = { name = mnt_ipo_shares value = 35 } }
+	mnt_stock_fs_read_pos_or = { LOCAL = mnt_ipo_px_tmp VAR = mnt_stock_share_price DEFAULT = 10 }
+	save_scope_value_as = { name = mnt_ipo_price value = local_var:mnt_ipo_px_tmp }
+	if = { limit = { is_ai = no } save_scope_as = mnt_ipo_primary }
+	else_if = {
+		limit = { scope:mnt_ipo_realm = { country_exists = this is_ai = no } }
+		scope:mnt_ipo_realm = { save_scope_as = mnt_ipo_primary }
+	}
+	else_if = {
+		limit = {
+			exists = scope:mnt_stock_ipo_initiator
+			scope:mnt_stock_ipo_initiator = { country_exists = this is_ai = no }
+		}
+		scope:mnt_stock_ipo_initiator = { save_scope_as = mnt_ipo_primary }
+	}
+	else = { scope:mnt_ipo_realm = { save_scope_as = mnt_ipo_primary } }
+	if = {
+		limit = { scope:mnt_ipo_primary = { country_exists = this } }
+		scope:mnt_ipo_primary = { trigger_event_non_silently = { id = mnt_stock_ev.15 } }
+	}
+	if = {
+		limit = {
+			scope:mnt_ipo_realm = {
+				country_exists = this
+				is_ai = no
+				NOT = { this = scope:mnt_ipo_primary }
+			}
+		}
+		scope:mnt_ipo_realm = { trigger_event_non_silently = { id = mnt_stock_ev.15 } }
+	}
+	if = {
+		limit = { has_global_variable_list = mnt_stock_human_countries }
+		every_in_global_list = {
+			variable = mnt_stock_human_countries
+			limit = {
+				country_exists = this
+				is_ai = no
+				NOR = { this = scope:mnt_ipo_primary this = scope:mnt_ipo_realm this = scope:mnt_ipo_company }
+				OR = { within_diplomatic_range = scope:mnt_ipo_company within_diplomatic_range = scope:mnt_ipo_realm }
+			}
+			trigger_event_non_silently = { id = mnt_stock_ev.16 }
+		}
+	}
+}
+
+# Scope: country (company). Takes company private when no external shares remain (expects root = player).
+mnt_stock_execute_delist_company = {
+	save_temporary_scope_as = mnt_stock_company
+	set_local_variable = { name = mnt_dl_has_ext value = 0 }
+	if = {
+		limit = {
+			has_variable_list = mnt_stock_shareholders
+			any_in_list = {
+				variable = mnt_stock_shareholders
+				NOR = { this = root this = scope:mnt_stock_company }
+			}
+		}
+		set_local_variable = { name = mnt_dl_has_ext value = 1 }
+	}
+	if = {
+		limit = {
+			local_var:mnt_dl_has_ext = 0
+			has_variable = mnt_stock_is_listed
+			var:mnt_stock_is_listed = 1
+			mnt_stock_gui_has_no_public_float = yes
+			mnt_stock_gui_has_no_estate_holders = yes
+		}
+		set_variable = { name = mnt_stock_is_listed value = 0 }
+		mnt_stock_rm_var_if_set = { VAR = mnt_co_burgher_monopoly }
+		mnt_stock_zero_var_if_set = { VAR = mnt_stock_colonial_cap_scale }
+		mnt_stock_clear_orderbook_and_listing = yes
+		mnt_stock_compute_depth_book = yes
+	}
+	mnt_stock_rebuild_global_lists = yes
+}
+
+# Scope: any (switches to scope:mnt_stock_company)
+# In/Out: scope:mnt_stock_company, local_var:mnt_stock_issue_qty -> issues new shares into public float
+mnt_stock_execute_issue_shares = {
+	scope:mnt_stock_company = {
+		set_local_variable = { name = mnt_stock_issue_done value = 0 }
+		if = {
+			limit = { mnt_stock_can_issue_equity = yes }
+			set_local_variable = {
+				name = mnt_stock_iss_room
+				value = { value = 10000 subtract = var:mnt_stock_total_shares }
+			}
+			set_local_variable = {
+				name = mnt_stock_issue_qty
+				value = { value = local_var:mnt_stock_issue_qty max = local_var:mnt_stock_iss_room min = 0 }
+			}
+			if = {
+				limit = { local_var:mnt_stock_issue_qty > 0 }
+				set_local_variable = { name = mnt_stock_issue_done value = 1 }
+				set_local_variable = { name = mnt_stock_issue_pre_gold value = gold }
+				mnt_stock_mint_and_dilute_core = { QTY_VAR = mnt_stock_issue_qty COOL_SENT = yes TO_FLOAT = yes }
+				mnt_stock_refresh_shareholder_pcts = yes
+				mnt_stock_ob_push_local_flag = { FLAG = mnt_stock_skip_case_c HAD = mnt_issue_had_skip_c }
+				mnt_stock_match_order_book = yes
+				mnt_stock_ob_pop_local_flag = { FLAG = mnt_stock_skip_case_c HAD = mnt_issue_had_skip_c }
+			}
+		}
+		if = {
+			limit = { local_var:mnt_stock_issue_done = 1 mnt_stock_market_debug_logging = yes }
+			set_local_variable = {
+				name = mnt_stock_raise_gold
+				value = { value = gold subtract = local_var:mnt_stock_issue_pre_gold min = 0 }
+			}
+			set_local_variable = { name = mnt_stock_dbg_total value = var:mnt_stock_total_shares }
+			set_local_variable = { name = mnt_stock_dbg_float value = var:mnt_stock_public_float }
+			debug_log = "MNT-Stock [GetCurrentYear] ISSUE-SHARES company=[THIS.GetCountry.GetTag] minted=[SCOPE.GetLocalVariable('mnt_stock_issue_qty').GetValue] gold_raised=[SCOPE.GetLocalVariable('mnt_stock_raise_gold').GetValue] total_shares=[SCOPE.GetLocalVariable('mnt_stock_dbg_total').GetValue] float=[SCOPE.GetLocalVariable('mnt_stock_dbg_float').GetValue]"
+		}
+	}
+}
+
+# Scope: country (company)
+# In/Out: PREV_OUT, ROOM_OUT -> computes self-held shares and 64% self-holding ceiling room for ATM asks
+mnt_stock_calc_self_atm_room = {
+	save_temporary_scope_as = mnt_atm_self_co
+	mnt_stock_read_shares = { TARGET = scope:mnt_atm_self_co OUT = $PREV_OUT$ }
+	# Solve (prev_self + X) / (total + X) <= 0.64 -> X <= (0.64 * total - prev_self) / 0.36.
+	set_local_variable = {
+		name = $ROOM_OUT$
+		value = { value = var:mnt_stock_total_shares multiply = 0.64 }
+	}
+	change_local_variable = { name = $ROOM_OUT$ subtract = local_var:$PREV_OUT$ }
+	set_local_variable = {
+		name = $ROOM_OUT$
+		value = {
+			value = local_var:$ROOM_OUT$ divide = 0.36
+			floor = yes min = 0
+		}
+	}
+}
+
+# Scope: country (company)
+# In/Out: BASE_PX, BEST_BID, CHECK_MID_BID (yes/no), QTY, local_var:mnt_ob_harvest_mode (0/1) -> prices & posts corporate Limit Ask
+mnt_stock_post_corporate_ask_priced = {
+	set_local_variable = {
+		name = mnt_cask_px_124
+		value = { value = local_var:$BASE_PX$ multiply = 1.24 }
+	}
+	set_local_variable = {
+		name = mnt_cask_px_128
+		value = { value = local_var:$BASE_PX$ multiply = 1.28 }
+	}
+	set_local_variable = { name = mnt_cask_min_px value = 0.5 }
+	# Harvest mode (1) prices near best_bid (capped at 1.24x spot) to cross into demand; passive mode (0) rests +1.5%..+7.5%.
+	if = {
+		limit = { local_var:mnt_ob_harvest_mode = 1 }
+		set_local_variable = {
+			name = mnt_cask_anchor
+			value = { value = local_var:$BEST_BID$ max = local_var:mnt_cask_px_124 }
+		}
+		mnt_stock_roll_lvar_3 = {
+			OUT = mnt_cask_mult W1 = 38 V1 = 0.993
+			W2 = 37 V2 = 0.999 W3 = 25 V3 = 1.009
+		}
+		set_local_variable = {
+			name = mnt_cask_min_px
+			value = { value = local_var:$BASE_PX$ multiply = 1.002 }
+		}
+		set_local_variable = {
+			name = mnt_cask_min_px
+			value = { value = local_var:mnt_cask_min_px min = 0.5 }
+		}
+	}
+	else = {
+		set_local_variable = { name = mnt_cask_anchor value = local_var:$BASE_PX$ }
+		if = {
+			limit = {
+				always = $CHECK_MID_BID$
+				local_var:$BEST_BID$ > local_var:$BASE_PX$
+				local_var:$BEST_BID$ <= { value = local_var:$BASE_PX$ multiply = 1.12 }
+			}
+			set_local_variable = { name = mnt_cask_anchor value = local_var:$BEST_BID$ }
+		}
+		random_list = {
+			28 = { set_local_variable = { name = mnt_cask_mult value = 1.015 } }
+			37 = { set_local_variable = { name = mnt_cask_mult value = 1.034 } }
+			25 = { set_local_variable = { name = mnt_cask_mult value = 1.055 } }
+			10 = { set_local_variable = { name = mnt_cask_mult value = 1.075 } }
+		}
+	}
+	set_local_variable = {
+		name = mnt_stock_order_price
+		value = { value = local_var:mnt_cask_anchor multiply = local_var:mnt_cask_mult }
+	}
+	set_local_variable = {
+		name = mnt_stock_order_price
+		value = { value = local_var:mnt_stock_order_price min = local_var:mnt_cask_min_px max = local_var:mnt_cask_px_128 }
+	}
+	set_local_variable = {
+		name = mnt_stock_order_price
+		value = { value = local_var:mnt_stock_order_price min = 0.5 }
+	}
+	save_temporary_scope_as = mnt_stock_order_actor
+	set_local_variable = { name = mnt_stock_order_qty value = local_var:$QTY$ }
+	mnt_stock_place_ask_and_match = yes
+}
+
+# Scope: country (company). ATM Limit Ask offering (expects local_var:mnt_stock_issue_qty, optional mnt_stock_atm_harvest_now).
+mnt_stock_execute_atm_ask_offering = {
+	if = {
+		limit = { mnt_stock_can_issue_equity = yes }
+		mnt_stock_calc_self_atm_room = { PREV_OUT = mnt_atm_prev_self ROOM_OUT = mnt_atm_self_room }
+		set_local_variable = {
+			name = mnt_stock_issue_qty
+			value = {
+				value = local_var:mnt_stock_issue_qty floor = yes
+				max = { value = 10000 subtract = var:mnt_stock_total_shares }
+				max = {
+					value = var:mnt_stock_total_shares multiply = 0.22 floor = yes
+					min = 5 max = 2000
+				}
+				max = local_var:mnt_atm_self_room min = 0
+			}
+		}
+		if = {
+			limit = { local_var:mnt_stock_issue_qty >= 1 }
+			mnt_stock_mint_and_dilute_core = { QTY_VAR = mnt_stock_issue_qty COOL_SENT = yes TO_FLOAT = no }
+			mnt_stock_refresh_shareholder_pcts = yes
+			set_local_variable = { name = mnt_atm_post_px value = mnt_stock_current_share_price }
+			set_local_variable = {
+				name = mnt_atm_harv_px
+				value = { value = local_var:mnt_atm_post_px multiply = 0.99 }
+			}
+			mnt_bank_read_pos = { LOCAL = mnt_atm_bb VAR = mnt_stock_best_bid }
+			set_local_variable = { name = mnt_ob_harvest_mode value = 0 }
+			if = {
+				limit = {
+					has_local_variable = mnt_stock_atm_harvest_now
+					local_var:mnt_stock_atm_harvest_now = 1
+					local_var:mnt_atm_bb >= local_var:mnt_atm_harv_px
+				}
+				set_local_variable = { name = mnt_ob_harvest_mode value = 1 }
+			}
+			mnt_stock_post_corporate_ask_priced = {
+				BASE_PX = mnt_atm_post_px BEST_BID = mnt_atm_bb
+				CHECK_MID_BID = yes QTY = mnt_stock_issue_qty
+			}
+			if = {
+				limit = { mnt_stock_market_debug_logging = yes }
+				set_local_variable = { name = mnt_stock_dbg_total value = var:mnt_stock_total_shares }
+				debug_log = "MNT-Stock [GetCurrentYear] ATM-OFFERING company=[THIS.GetCountry.GetTag] minted=[SCOPE.GetLocalVariable('mnt_stock_issue_qty').GetValue|0] ask_price=[SCOPE.GetLocalVariable('mnt_stock_order_price').GetValue|2] harvest=[SCOPE.GetLocalVariable('mnt_ob_harvest_mode').GetValue|0] total_shares=[SCOPE.GetLocalVariable('mnt_stock_dbg_total').GetValue|0]"
+			}
+		}
+	}
+}
+
+# Scope: country (company). Scales map entry for scope:mnt_ob_key via $GETTER$ ($OP$ split_ratio, min $FLOOR$).
+mnt_stock_split_scale_map = {
+	if = {
+		limit = { mnt_stock_has_map_key = { MAP = $MAP$ KEY = scope:mnt_ob_key } }
+		set_local_variable = {
+			name = mnt_split_scaled_v
+			value = { value = $GETTER$ $OP$ = local_var:mnt_stock_split_ratio min = $FLOOR$ }
+		}
+		add_to_variable_map = { name = $MAP$ key = scope:mnt_ob_key value = local_var:mnt_split_scaled_v }
+	}
+}
+
+# Scope: country (company)
+# In/Out: scope:mnt_ob_key (holder), scope:mnt_split_co, local_var:mnt_stock_split_ratio -> scales one Crown holder's shares & frozen shares
+mnt_stock_split_scale_one_crown = {
+	mnt_stock_split_scale_map = {
+		MAP = mnt_stock_shares_map GETTER = mnt_stock_val_crown_shares OP = multiply FLOOR = 0
+	}
+	if = {
+		limit = { mnt_stock_has_map_key = { MAP = mnt_stock_frozen_shares_map KEY = scope:mnt_ob_key } }
+		set_local_variable = {
+			name = mnt_split_new_fqty
+			value = {
+				value = "variable_map(mnt_stock_frozen_shares_map|scope:mnt_ob_key)"
+				multiply = local_var:mnt_stock_split_ratio
+			}
+		}
+		add_to_variable_map = {
+			name = mnt_stock_frozen_shares_map
+			key = scope:mnt_ob_key
+			value = local_var:mnt_split_new_fqty
+		}
+		if = {
+			limit = { scope:mnt_ob_key = { country_exists = this } }
+			scope:mnt_ob_key = {
+				add_to_variable_map = {
+					name = mnt_stock_inv_frozen_map
+					key = scope:mnt_split_co
+					value = local_var:mnt_split_new_fqty
+				}
+			}
+		}
+	}
+}
+
+# Scope: country (company). Divides var:$VAR$ by local_var:mnt_stock_split_ratio (min $FLOOR$; POS_ONLY skips <= 0).
+mnt_stock_split_div_var = {
+	if = {
+		limit = {
+			has_variable = $VAR$
+			OR = { NOT = { always = $POS_ONLY$ } var:$VAR$ > 0 }
+		}
+		set_variable = {
+			name = $VAR$
+			value = { value = var:$VAR$ divide = local_var:mnt_stock_split_ratio min = $FLOOR$ }
+		}
+	}
+}
+
+# Scope: country (company, validated listed + total_shares > 0 + split_ratio >= 2 by caller)
+# In/Out: local_var:mnt_stock_split_ratio (>=2), mnt_stock_split_chance -> executes non-dilutive integer stock split & notifies humans
+mnt_stock_execute_stock_split = {
+	save_temporary_scope_as = mnt_split_co
+	set_local_variable = { name = mnt_split_old_price value = mnt_stock_current_share_price }
+	set_local_variable = { name = mnt_split_old_shares value = var:mnt_stock_total_shares }
+	change_variable = { name = mnt_stock_total_shares multiply = local_var:mnt_stock_split_ratio }
+	set_variable = { name = mnt_stock_pcts_dirty value = 1 }
+	mnt_stock_mark_audit_dirty = yes
+	if = {
+		limit = { has_variable = mnt_stock_public_float }
+		change_variable = { name = mnt_stock_public_float multiply = local_var:mnt_stock_split_ratio }
+	}
+	if = {
+		limit = { has_variable_list = mnt_stock_shareholders }
+		every_in_list = {
+			variable = mnt_stock_shareholders
+			save_temporary_scope_as = mnt_ob_key
+			scope:mnt_split_co = { mnt_stock_split_scale_one_crown = yes }
+		}
+	}
+	mnt_stock_est_for_all_3_pfx = { EFFECT = mnt_stock_scale_estate_split }
+	mnt_stock_split_div_var = { VAR = mnt_stock_share_price FLOOR = 0.5 POS_ONLY = no }
+	mnt_stock_split_div_var = { VAR = mnt_stock_fair_price FLOOR = 0.5 POS_ONLY = no }
+	mnt_stock_split_div_var = { VAR = mnt_stock_last_trade_price FLOOR = 0.5 POS_ONLY = yes }
+	mnt_stock_split_div_var = { VAR = mnt_stock_last_dps FLOOR = 0 POS_ONLY = no }
+	mnt_stock_split_div_var = { VAR = mnt_stock_prev_month_price FLOOR = 0.5 POS_ONLY = yes }
+	mnt_stock_hist_op_scale_split = { S = mnt_stock_hist_01 }
+	mnt_stock_hist_each_02_120 = { OP = mnt_stock_hist_op_scale_split }
+	mnt_stock_split_div_var = { VAR = mnt_stock_hist_min FLOOR = 0 POS_ONLY = no }
+	mnt_stock_split_div_var = { VAR = mnt_stock_hist_max FLOOR = 1 POS_ONLY = no }
+	mnt_stock_rm_var_if_set = { VAR = mnt_stock_raw_h_min }
+	mnt_stock_rm_var_if_set = { VAR = mnt_stock_raw_h_max }
+	if = {
+		limit = { has_variable_list = mnt_stock_bidders }
+		set_local_variable = { name = mnt_ob_rescale_qty_mult value = local_var:mnt_stock_split_ratio }
+		set_local_variable = {
+			name = mnt_ob_rescale_px_mult
+			value = { value = 1 divide = local_var:mnt_stock_split_ratio }
+		}
+		mnt_stock_ob_rescale_bids = yes
+	}
+	if = {
+		limit = { has_variable_list = mnt_stock_askers }
+		every_in_list = {
+			variable = mnt_stock_askers
+			save_temporary_scope_as = mnt_ob_key
+			scope:mnt_split_co = {
+				mnt_stock_split_scale_map = {
+					MAP = mnt_stock_ask_qty_map GETTER = mnt_stock_val_ask_qty
+					OP = multiply FLOOR = 0
+				}
+				mnt_stock_split_scale_map = {
+					MAP = mnt_stock_ask_price_map GETTER = mnt_stock_val_ask_price
+					OP = divide FLOOR = 0.5
+				}
+			}
+		}
+	}
+	mnt_stock_sort_order_book = yes
+	mnt_stock_refresh_shareholder_pcts = yes
+	mnt_stock_sort_shareholders_and_pie = yes
+	set_local_variable = { name = mnt_split_new_px_ev value = mnt_stock_current_share_price }
+	save_scope_as = mnt_ev_co
+	save_scope_value_as = { name = mnt_ev_split_ratio value = local_var:mnt_stock_split_ratio }
+	save_scope_value_as = { name = mnt_ev_split_old_px value = local_var:mnt_split_old_price }
+	save_scope_value_as = { name = mnt_ev_split_new_px value = local_var:mnt_split_new_px_ev }
+	if = {
+		limit = { has_variable_list = mnt_stock_shareholders }
+		every_in_list = {
+			variable = mnt_stock_shareholders
+			limit = {
+				country_exists = this
+				is_ai = no
+				NOT = { has_variable = mnt_stock_mute_minor_alerts }
+			}
+			trigger_event_non_silently = { id = mnt_stock_ev.8 }
+		}
+	}
+	if = {
+		limit = {
+			is_ai = no
+			NOT = { has_variable = mnt_stock_mute_minor_alerts }
+			NAND = {
+				has_variable_list = mnt_stock_shareholders
+				is_target_in_variable_list = { name = mnt_stock_shareholders target = this }
+			}
+		}
+		trigger_event_non_silently = { id = mnt_stock_ev.8 }
+	}
+	if = {
+		limit = { mnt_stock_market_debug_logging = yes }
+		set_local_variable = { name = mnt_split_new_shares value = var:mnt_stock_total_shares }
+		debug_log = "MNT-Stock [GetCurrentYear] STOCK-SPLIT company=[THIS.GetCountry.GetTag] ratio=[SCOPE.GetLocalVariable('mnt_stock_split_ratio').GetValue|0] chance_pct=[SCOPE.GetLocalVariable('mnt_stock_split_chance').GetValue|0] old_price=[SCOPE.GetLocalVariable('mnt_split_old_price').GetValue|2] new_price=[SCOPE.GetLocalVariable('mnt_split_new_px_ev').GetValue|2] old_shares=[SCOPE.GetLocalVariable('mnt_split_old_shares').GetValue|0] new_shares=[SCOPE.GetLocalVariable('mnt_split_new_shares').GetValue|0]"
+	}
+}
+
+# Scope: country (company)
+# In/Out: runs once per calendar year per listed company to roll eligible stock splits (price >= 150, shares <= 50000)
+mnt_stock_yearly_split_check = {
+	if = {
+		limit = {
+			mnt_stock_gui_is_listed_company = yes
+			mnt_stock_has_total_shares = yes
+			OR = {
+				NOT = { has_variable = mnt_stock_split_last_year }
+				NOT = { var:mnt_stock_split_last_year = current_year }
+			}
+		}
+		set_variable = { name = mnt_stock_split_last_year value = current_year }
+		set_local_variable = { name = mnt_split_check_price value = mnt_stock_current_share_price }
+		# Split tiers: >=1000d -> 10:1 (50%), >=400d -> 5:1 (30%), >=150d -> 2:1 (15%); step down ratio for large share counts.
+		if = {
+			limit = { local_var:mnt_split_check_price >= 150 var:mnt_stock_total_shares <= 50000 }
+			set_local_variable = { name = mnt_stock_split_ratio value = 2 }
+			set_local_variable = { name = mnt_stock_split_chance value = 15 }
+			if = {
+				limit = { local_var:mnt_split_check_price >= 1000 }
+				set_local_variable = { name = mnt_stock_split_ratio value = 10 }
+				set_local_variable = { name = mnt_stock_split_chance value = 50 }
+			}
+			else_if = {
+				limit = { local_var:mnt_split_check_price >= 400 }
+				set_local_variable = { name = mnt_stock_split_ratio value = 5 }
+				set_local_variable = { name = mnt_stock_split_chance value = 30 }
+			}
+			if = {
+				limit = { local_var:mnt_stock_split_ratio = 10 var:mnt_stock_total_shares > 10000 }
+				set_local_variable = { name = mnt_stock_split_ratio value = 5 }
+			}
+			if = {
+				limit = { local_var:mnt_stock_split_ratio = 5 var:mnt_stock_total_shares > 20000 }
+				set_local_variable = { name = mnt_stock_split_ratio value = 2 }
+			}
+			random = { chance = local_var:mnt_stock_split_chance mnt_stock_execute_stock_split = yes }
+		}
+	}
+}

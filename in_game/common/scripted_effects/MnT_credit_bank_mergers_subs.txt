@@ -1,0 +1,305 @@
+﻿# ==============================================================================
+# Continental Bank Subsidiary Incorporation (Decomposed Phase Helpers)
+# ==============================================================================
+
+# Scope: country (mega-bank parent = scope:mnt_sub_parent)
+# In/Out: caches occupied subsidiary sub_continents, scans off-continent shortage markets & picks best HQ
+mnt_bank_sub_select_hq_location = {
+	mnt_ensure_all_banks_list = yes
+	clear_local_variable_list = mnt_sub_cand_locs
+	mnt_clear_lmap = { MAP = mnt_sub_occ_sc_map }
+	if = {
+		limit = { has_variable_list = mnt_bank_subsidiaries }
+		every_in_list = {
+			variable = mnt_bank_subsidiaries
+			limit = { country_exists = this exists = capital.sub_continent }
+			add_to_local_variable_map = { name = mnt_sub_occ_sc_map key = capital.sub_continent value = 1 }
+		}
+	}
+	set_local_variable = { name = mnt_sub_found_loc value = 0 }
+	# Target discovered off-continent Credit-shortage hubs that have no local >=2000g bank yet.
+	every_market_in_world = {
+		limit = {
+			exists = location
+			location = {
+				NOT = { continent = scope:mnt_sub_parent.capital.continent }
+				scope:mnt_sub_parent = { has_discovered = prev }
+			}
+			OR = {
+				"market_price(goods:credit)" >= 13.0
+				mnt_bank_market_credit_deficit >= 0.10
+				location = {
+					has_variable = mnt_bank_stake_mkt_demand
+					has_variable = mnt_bank_stake_mkt_eff_supply
+					var:mnt_bank_stake_mkt_demand > 0.2
+					var:mnt_bank_stake_mkt_demand > var:mnt_bank_stake_mkt_eff_supply
+				}
+			}
+			NOT = {
+				any_in_global_list = {
+					variable = mnt_all_banks
+					mnt_is_living_bank = yes
+					exists = capital.market
+					capital.market = prev
+					mnt_bank_total_capital >= 2000
+				}
+			}
+		}
+		every_location_in_market = {
+			limit = { mnt_bank_sub_loc_eligible = yes }
+			add_to_local_variable_list = { name = mnt_sub_cand_locs target = this }
+		}
+	}
+	mnt_clear_lmap = { MAP = mnt_sub_occ_sc_map }
+	if = {
+		limit = { has_local_variable_list = mnt_sub_cand_locs }
+		ordered_in_local_list = {
+			variable = mnt_sub_cand_locs
+			order_by = mnt_bank_sub_cand_loc_score max = 1 check_range_bounds = no
+			save_scope_as = mnt_sub_loc
+			set_local_variable = { name = mnt_sub_found_loc value = 1 }
+		}
+		clear_local_variable_list = mnt_sub_cand_locs
+	}
+}
+
+# Scope: country (new subsidiary)
+# In/Out: $ADV$ -> inherits banking advance from scope:mnt_sub_parent if unlocked
+mnt_bank_sub_inherit_advance = {
+	if = {
+		limit = {
+			scope:mnt_sub_parent = { has_advance = $ADV$ }
+			NOT = { has_advance = $ADV$ }
+		}
+		research_advance = advance_type:$ADV$
+	}
+}
+
+# Scope: building (snapshotted parent foreign bank branch in target sub_continent)
+# In/Out: reads level, type, location, host BEFORE mutating (Edge-14 safe), then transfers all levels in 1 pass
+mnt_bank_sub_migrate_one_bldg = {
+	if = {
+		limit = { building_level > 0 exists = location.owner }
+		set_local_variable = { name = mnt_sub_b_lvl value = building_level }
+		set_local_variable = {
+			name = mnt_sub_b_neg
+			value = { value = local_var:mnt_sub_b_lvl multiply = -1 }
+		}
+		building_type = { save_temporary_scope_as = mnt_sub_b_type }
+		location = { save_temporary_scope_as = mnt_sub_b_loc }
+		location.owner = {
+			if = {
+				limit = { country_exists = this }
+				mnt_add_unique_local_target = { LIST = mnt_sub_branch_hosts TARGET = this }
+			}
+		}
+		change_local_variable = { name = mnt_sub_xferred_lvls add = local_var:mnt_sub_b_lvl }
+		scope:mnt_sub_b_loc = {
+			change_building_level_in_location = {
+				building = scope:mnt_sub_b_type
+				value = local_var:mnt_sub_b_neg
+				owner = scope:mnt_sub_parent
+			}
+			change_building_level_in_location = {
+				building = scope:mnt_sub_b_type
+				value = local_var:mnt_sub_b_lvl
+				owner = scope:mnt_new_subsidiary
+			}
+		}
+	}
+}
+
+# Scope: country (parent bank)
+# In/Out: snapshots & migrates all existing parent branches in target sub_continent to scope:mnt_new_subsidiary
+mnt_bank_sub_migrate_parent_branches = {
+	clear_local_variable_list = mnt_sub_xfer_bldgs
+	scope:mnt_sub_parent = {
+		every_owned_foreign_building = {
+			limit = {
+				mnt_is_live_bank_branch = yes
+				location = { sub_continent = scope:mnt_sub_loc.sub_continent }
+			}
+			add_to_local_variable_list = { name = mnt_sub_xfer_bldgs target = this }
+		}
+	}
+	if = {
+		limit = { has_local_variable_list = mnt_sub_xfer_bldgs }
+		scope:mnt_sub_parent = { set_variable = { name = mnt_stock_suppress_bldg_collapse value = 1 } }
+		every_in_local_list = {
+			variable = mnt_sub_xfer_bldgs
+			mnt_bank_sub_migrate_one_bldg = yes
+		}
+		scope:mnt_sub_parent = {
+			mnt_clear_var = { VAR = mnt_stock_suppress_bldg_collapse }
+			mnt_bank_mark_bldg_dirty = yes
+			if = {
+				limit = { local_var:mnt_sub_xferred_lvls > 0 has_variable = mnt_bank_branch_levels_cached }
+				mnt_bank_sub_var_floor0 = { VAR = mnt_bank_branch_levels_cached DELTA = local_var:mnt_sub_xferred_lvls }
+			}
+		}
+		clear_local_variable_list = mnt_sub_xfer_bldgs
+	}
+}
+
+# Scope: country (new subsidiary = scope:mnt_new_subsidiary)
+# In/Out: links parent, initializes 70/30 stock ownership, names subsidiary, registers in mnt_all_banks
+mnt_bank_sub_finalize_equity_and_name = {
+	set_variable = { name = mnt_bank_parent_company value = scope:mnt_sub_parent }
+	mnt_bank_mark_bldg_dirty = yes
+	set_variable = {
+		name = mnt_bank_branch_levels_cached
+		value = { value = local_var:mnt_sub_seeded_lvls add = local_var:mnt_sub_xferred_lvls }
+	}
+	set_local_variable = { name = mnt_spawn_as_state_bank value = 0 }
+	mnt_stock_init_company = yes
+	# Split initial equity 70% to parent bank and 30% retained in the subsidiary's own treasury.
+	set_local_variable = {
+		name = mnt_sub_parent_shares
+		value = {
+			value = var:mnt_stock_total_shares multiply = 0.70 round = yes min = 1
+		}
+	}
+	set_local_variable = {
+		name = mnt_sub_self_shares
+		value = { value = var:mnt_stock_total_shares subtract = local_var:mnt_sub_parent_shares min = 0 }
+	}
+	mnt_bank_set_stock_holding = { INV = this SHARES = local_var:mnt_sub_self_shares }
+	mnt_bank_set_stock_holding = { INV = scope:mnt_sub_parent SHARES = local_var:mnt_sub_parent_shares }
+	mnt_stock_recalculate_company_valuation = yes
+	mnt_stock_refresh_shareholder_pcts = yes
+	mnt_bank_name_and_register = { LOC = scope:mnt_sub_loc }
+}
+
+# Scope: country (mega-bank parent = scope:mnt_sub_parent)
+# In/Out: executes atomic transfer, branch migration/seeding, charters, and equity init once entity exists
+mnt_bank_sub_execute_incorporation = {
+	# Leave at least 1,500g liquid on the parent bank before tapping its Lent Vault for seed gold.
+	set_local_variable = {
+		name = mnt_sub_liq_cap
+		value = { value = gold subtract = 1500 min = 0 }
+	}
+	mnt_bank_debit_liq_then_vault = {
+		WANT = local_var:mnt_sub_target_seed LIQ_CAP = local_var:mnt_sub_liq_cap VAULT_FLOOR = 0
+		MIN_TOTAL = 1500 OUT_LIQ = mnt_sub_cash_draw OUT_STK = mnt_sub_vault_draw
+	}
+	set_local_variable = {
+		name = mnt_sub_exact_gold
+		value = { value = local_var:mnt_sub_cash_draw add = local_var:mnt_sub_vault_draw }
+	}
+	scope:mnt_new_subsidiary = {
+		set_gold = local_var:mnt_sub_exact_gold
+		mnt_bank_sub_inherit_advance = { ADV = basic_financial_instruments }
+		mnt_bank_sub_inherit_advance = { ADV = global_trade_advance }
+		mnt_bank_sub_inherit_advance = { ADV = stock_exchange_advance }
+		mnt_bank_sub_inherit_advance = { ADV = clearing_house_advance }
+	}
+	set_local_variable = { name = mnt_sub_seeded_lvls value = 0 }
+	set_local_variable = { name = mnt_sub_xferred_lvls value = 0 }
+	clear_local_variable_list = mnt_sub_branch_hosts
+	add_to_local_variable_list = { name = mnt_sub_branch_hosts target = scope:mnt_sub_host }
+	mnt_bank_sub_migrate_parent_branches = yes
+	scope:mnt_sub_parent = { mnt_bank_ai_pick_best_tier = yes }
+	scope:mnt_new_subsidiary = { save_temporary_scope_as = mnt_credit_ai_bank_builder }
+	scope:mnt_sub_loc = {
+		mnt_bank_count_owner_branches_in_loc = { OWNER = scope:mnt_new_subsidiary OUT = mnt_sub_loc_cur }
+		set_local_variable = { name = mnt_sub_loc_target value = 2 }
+		if = {
+			limit = { mnt_loc_is_city_or_mega = yes }
+			set_local_variable = { name = mnt_sub_loc_target value = 3 }
+		}
+		set_local_variable = {
+			name = mnt_sub_loc_add
+			value = {
+				value = local_var:mnt_sub_loc_target subtract = local_var:mnt_sub_loc_cur min = 0
+				max = { value = mnt_bank_max_level subtract = local_var:mnt_sub_loc_cur min = 0 }
+			}
+		}
+		while = {
+			count = 3
+			limit = { local_var:mnt_sub_loc_add > 0 }
+			mnt_bank_add_one_best_tier_level = yes
+			change_local_variable = { name = mnt_sub_seeded_lvls add = 1 }
+			change_local_variable = { name = mnt_sub_loc_add subtract = 1 }
+		}
+	}
+	scope:mnt_sub_host = {
+		ordered_owned_non_rural_location = {
+			limit = { NOT = { this = scope:mnt_sub_loc } sub_continent = scope:mnt_sub_loc.sub_continent }
+			order_by = location_tax_base max = 2 check_range_bounds = no
+			mnt_bank_count_owner_branches_in_loc = { OWNER = scope:mnt_new_subsidiary OUT = mnt_sub_town_cur }
+			if = {
+				limit = { local_var:mnt_sub_town_cur < 1 local_var:mnt_sub_town_cur < mnt_bank_max_level }
+				mnt_bank_add_one_best_tier_level = yes
+				change_local_variable = { name = mnt_sub_seeded_lvls add = 1 }
+			}
+		}
+	}
+	every_in_local_list = {
+		variable = mnt_sub_branch_hosts
+		limit = {
+			country_exists = this
+			NOR = {
+				this = scope:mnt_new_subsidiary
+				is_at_war_with = scope:mnt_new_subsidiary
+				has_country_modifier = mnt_bank_credit_blacklist
+				mnt_host_blocks_bank_access = { BANK = scope:mnt_sub_parent }
+			}
+			OR = { is_human = no mnt_host_charters_bank = { BANK = scope:mnt_sub_parent } }
+		}
+		mnt_bank_grant_founding_charter = { BANK = scope:mnt_new_subsidiary }
+	}
+	clear_local_variable_list = mnt_sub_branch_hosts
+	scope:mnt_new_subsidiary = { mnt_bank_sub_finalize_equity_and_name = yes }
+	scope:mnt_sub_parent = {
+		add_to_variable_list = { name = mnt_bank_subsidiaries target = scope:mnt_new_subsidiary }
+		set_variable = { name = mnt_bank_subsidiary_spawn_cd value = 1 days = 3650 }
+		mnt_stock_refresh_investor_summary = yes
+	}
+	set_local_variable = { name = mnt_sub_spawned_this_year value = 1 }
+	if = {
+		limit = { mnt_bank_ai_debug_enabled = yes }
+		scope:mnt_new_subsidiary = {
+			debug_log = "MNT-BankAI [GetCurrentYear] SUBSIDIARY-SPAWNED sub=[THIS.GetCountry.GetTag] parent=[PREV.GetCountry.GetTag] seed=[SCOPE.GetLocalVariable('mnt_sub_exact_gold').GetValue|0] seeded_lvls=[SCOPE.GetLocalVariable('mnt_sub_seeded_lvls').GetValue|0] xferred_lvls=[SCOPE.GetLocalVariable('mnt_sub_xferred_lvls').GetValue|0]"
+		}
+	}
+}
+
+# Scope: country (mega-bank parent)
+# In/Out: incorporates an independent continental subsidiary in a discovered off-continent shortage hub
+mnt_bank_incorporate_continental_subsidiary = {
+	set_local_variable = { name = mnt_sub_found_loc value = 0 }
+	# Cap at 3 living continental subsidiaries per parent; seed each with 18% of parent capital (3k..12k).
+	if = {
+		limit = {
+			mnt_bank_sub_parent_eligible = yes
+			NAND = {
+				has_variable_list = mnt_bank_subsidiaries
+				any_in_list = { variable = mnt_bank_subsidiaries country_exists = this count >= 3 }
+			}
+		}
+		save_scope_as = mnt_sub_parent
+		mnt_bank_sub_select_hq_location = yes
+	}
+	if = {
+		limit = { local_var:mnt_sub_found_loc = 1 }
+		scope:mnt_sub_loc = { owner = { save_scope_as = mnt_sub_host } }
+		set_local_variable = {
+			name = mnt_sub_target_seed
+			value = {
+				value = mnt_bank_total_capital multiply = 0.18
+				min = 3000 max = 12000
+			}
+		}
+		scope:mnt_sub_loc = {
+			mnt_bank_create_bbc_entity = {
+				HOST = scope:mnt_sub_host
+				OUT = mnt_new_subsidiary
+				FOUNDER = mnt_sub_founder
+			}
+		}
+		if = {
+			limit = { exists = scope:mnt_new_subsidiary }
+			mnt_bank_sub_execute_incorporation = yes
+		}
+	}
+}

@@ -1,0 +1,774 @@
+﻿# MnT Stock Market - AI Exchange Benchmarks & Personal Order Pricing
+
+# Scope: any
+# In/Out: clears all scratch local variable maps used by monthly exchange benchmark computation
+mnt_stock_ai_clear_bench_lmaps = {
+	mnt_ops_clear_lmap = { MAP = mnt_mkt_attr_sum }
+	mnt_ops_clear_lmap = { MAP = mnt_mkt_battr_sum }
+	mnt_ops_clear_lmap = { MAP = mnt_mkt_yld_sum }
+	mnt_ops_clear_lmap = { MAP = mnt_mkt_cnt }
+	mnt_ops_clear_lmap = { MAP = mnt_tmp_raw_attr }
+	mnt_ops_clear_lmap = { MAP = mnt_tmp_raw_battr }
+	mnt_ops_clear_lmap = { MAP = mnt_tmp_yld }
+	mnt_ops_clear_lmap = { MAP = mnt_tmp_bwbase }
+	mnt_ops_clear_lmap = { MAP = mnt_tmp_bwfac }
+	mnt_ops_clear_lmap = { MAP = mnt_tmp_bbcwbase }
+}
+
+# Scope: country (company)
+# In/Out: LOCAL, VAR -> sets presence-only flag var:VAR = 1 if local_var:LOCAL = 1, else removes var:VAR
+mnt_stock_set_or_rm_flag = {
+	if = {
+		limit = { local_var:$LOCAL$ = 1 NOT = { has_variable = $VAR$ } }
+		set_variable = { name = $VAR$ value = 1 }
+	}
+	else_if = {
+		limit = { local_var:$LOCAL$ != 1 has_variable = $VAR$ }
+		remove_variable = $VAR$
+	}
+}
+
+# Scope: country (listed company)
+# In/Out: computes yield, valuation edge, fair-price flags, growth edge, and risk penalties for Pass 1
+mnt_stock_ai_bench_pass1_fundamentals = {
+	if = {
+		limit = { has_variable = mnt_stock_dividend_yield }
+		set_local_variable = {
+			name = mnt_pc_yld
+			value = { value = var:mnt_stock_dividend_yield max = 12 min = 0 }
+		}
+	}
+	set_local_variable = { name = mnt_pc_has_val value = 0 }
+	if = {
+		limit = { mnt_stock_has_fair_and_share_price = yes var:mnt_stock_share_price > 0 }
+		set_local_variable = { name = mnt_pc_has_val value = 1 }
+		set_local_variable = {
+			name = mnt_pc_val_edge
+			value = {
+				value = var:mnt_stock_fair_price divide = var:mnt_stock_share_price
+				subtract = 1 multiply = 20
+				min = -10 max = 10
+			}
+		}
+	}
+	if = {
+		limit = {
+			local_var:mnt_pc_has_val = 1
+			var:mnt_stock_share_price < { value = var:mnt_stock_fair_price multiply = 0.92 }
+		}
+		change_local_variable = { name = mnt_pc_bwbase add = 22 }
+	}
+	else_if = {
+		limit = { local_var:mnt_pc_has_val = 1 var:mnt_stock_share_price >= var:mnt_stock_fair_price }
+		set_local_variable = { name = mnt_pc_px_ge_fair value = 1 }
+		if = {
+			limit = { var:mnt_stock_share_price >= { value = var:mnt_stock_fair_price multiply = 1.02 } }
+			set_local_variable = { name = mnt_pc_px_ge_102fair value = 1 }
+		}
+		if = {
+			limit = { var:mnt_stock_share_price > { value = var:mnt_stock_fair_price multiply = 1.08 } }
+			set_local_variable = { name = mnt_pc_px_gt_108fair value = 1 }
+		}
+		if = {
+			limit = { var:mnt_stock_share_price > { value = var:mnt_stock_fair_price multiply = 1.25 } }
+			change_local_variable = { name = mnt_pc_bwfac multiply = 0.35 }
+		}
+	}
+	if = {
+		limit = {
+			local_var:mnt_pc_has_val = 1
+			has_variable = mnt_stock_best_bid
+			var:mnt_stock_best_bid > { value = var:mnt_stock_fair_price multiply = 1.04 }
+			var:mnt_stock_best_bid >= var:mnt_stock_share_price
+		}
+		set_local_variable = { name = mnt_pc_bover value = 1 }
+	}
+	if = {
+		limit = { has_variable = mnt_stock_growth_rate }
+		set_local_variable = {
+			name = mnt_pc_gr_edge
+			value = {
+				value = var:mnt_stock_growth_rate multiply = 0.45
+				min = -3.0 max = 3.5
+			}
+		}
+		if = {
+			limit = { var:mnt_stock_growth_rate < -2.0 }
+			set_local_variable = { name = mnt_pc_fweak value = 1 }
+		}
+	}
+	mnt_stock_ai_bench_pass1_risk = yes
+}
+
+# Scope: country (listed company)
+# In/Out: computes discount-rate, tight-credit, and wartime risk penalties for Pass 1
+mnt_stock_ai_bench_pass1_risk = {
+	if = {
+		limit = { has_variable = mnt_stock_discount_rate }
+		set_local_variable = {
+			name = mnt_pc_risk_pen
+			value = {
+				value = var:mnt_stock_discount_rate subtract = 10 multiply = 0.20
+				min = -1 max = 3.5
+			}
+		}
+		if = {
+			limit = { var:mnt_stock_discount_rate < 14 }
+			change_local_variable = { name = mnt_pc_bwbase add = 10 }
+		}
+		else_if = {
+			limit = { var:mnt_stock_discount_rate > 16 local_var:mnt_pc_yld < 1.0 }
+			set_local_variable = { name = mnt_pc_fweak value = 1 }
+			if = {
+				limit = { var:mnt_stock_discount_rate > 20 local_var:mnt_pc_yld < 0.5 }
+				change_local_variable = { name = mnt_pc_bwfac multiply = 0.35 }
+			}
+		}
+	}
+	if = {
+		limit = {
+			has_variable = mnt_stock_credit_price_cached
+			var:mnt_stock_credit_price_cached >= 13.0
+			has_variable = mnt_stock_credit_price_ema
+			var:mnt_stock_credit_price_ema > 0
+			var:mnt_stock_credit_price_cached > { value = var:mnt_stock_credit_price_ema multiply = 1.06 }
+		}
+		change_local_variable = { name = mnt_pc_risk_pen add = 1.25 }
+		if = {
+			limit = {
+				local_var:mnt_pc_yld < 1.2
+				var:mnt_stock_credit_price_cached > { value = var:mnt_stock_credit_price_ema multiply = 1.08 }
+			}
+			set_local_variable = { name = mnt_pc_fweak value = 1 }
+		}
+	}
+	if = {
+		limit = { at_war = yes }
+		change_local_variable = { name = mnt_pc_risk_pen add = 1.0 }
+		if = {
+			limit = {
+				OR = { monthly_balance < 0 local_var:mnt_pc_yld < 1.0 is_subject = no }
+			}
+			set_local_variable = { name = mnt_pc_fweak value = 1 }
+		}
+	}
+	else_if = {
+		limit = { is_subject = yes overlord ?= { at_war = yes } }
+		change_local_variable = { name = mnt_pc_risk_pen add = 0.5 }
+	}
+}
+
+# Scope: country (listed company)
+# In/Out: accumulates market/global benchmark sums and writes static buy weight & presence flags (Pass 1)
+mnt_stock_ai_bench_pass1_one = {
+	set_local_variable = { name = mnt_pc_bwfac value = 1.0 }
+	set_local_variable = { name = mnt_pc_bwbase value = 0 }
+	set_local_variable = { name = mnt_pc_yld value = 0 }
+	set_local_variable = { name = mnt_pc_val_edge value = 0 }
+	set_local_variable = { name = mnt_pc_gr_edge value = 0 }
+	set_local_variable = { name = mnt_pc_risk_pen value = 0 }
+	set_local_variable = { name = mnt_pc_px_gt_108fair value = 0 }
+	set_local_variable = { name = mnt_pc_bbcwbase value = 0 }
+	set_local_variable = { name = mnt_pc_fdip value = 0 }
+	set_local_variable = { name = mnt_pc_fmom value = 0 }
+	set_local_variable = { name = mnt_pc_fyld12 value = 0 }
+	set_local_variable = { name = mnt_pc_fbub value = 0 }
+	set_local_variable = { name = mnt_pc_fweak value = 0 }
+	set_local_variable = { name = mnt_pc_bover value = 0 }
+	set_local_variable = { name = mnt_pc_px_ge_fair value = 0 }
+	set_local_variable = { name = mnt_pc_px_ge_102fair value = 0 }
+	mnt_stock_ai_bench_pass1_fundamentals = yes
+	set_local_variable = {
+		name = mnt_pc_attr
+		value = {
+			value = local_var:mnt_pc_yld add = local_var:mnt_pc_val_edge
+			add = local_var:mnt_pc_gr_edge subtract = local_var:mnt_pc_risk_pen
+		}
+	}
+	# Burghers weight dividend yield at 35% and risk penalty at 85% compared to full BBC/Crown attractiveness.
+	set_local_variable = {
+		name = mnt_pc_battr
+		value = {
+			value = local_var:mnt_pc_yld multiply = 0.35
+			add = local_var:mnt_pc_val_edge add = local_var:mnt_pc_gr_edge
+			subtract = { value = local_var:mnt_pc_risk_pen multiply = 0.85 }
+		}
+	}
+	add_to_local_variable_map = { name = mnt_tmp_raw_attr key = this value = local_var:mnt_pc_attr }
+	add_to_local_variable_map = { name = mnt_tmp_raw_battr key = this value = local_var:mnt_pc_battr }
+	add_to_local_variable_map = { name = mnt_tmp_yld key = this value = local_var:mnt_pc_yld }
+	mnt_stock_set_or_rm_flag = { LOCAL = mnt_pc_fweak VAR = mnt_stock_fund_weak }
+	mnt_stock_set_or_rm_flag = { LOCAL = mnt_pc_bover VAR = mnt_stock_bid_overpay }
+	mnt_stock_set_or_rm_flag = { LOCAL = mnt_pc_px_ge_fair VAR = mnt_stock_px_ge_fair }
+	mnt_stock_set_or_rm_flag = { LOCAL = mnt_pc_px_ge_102fair VAR = mnt_stock_px_ge_102fair }
+	mnt_stock_set_or_rm_flag = { LOCAL = mnt_pc_px_gt_108fair VAR = mnt_stock_px_gt_108fair }
+	change_local_variable = { name = mnt_glb_attr_sum add = local_var:mnt_pc_attr }
+	change_local_variable = { name = mnt_glb_battr_sum add = local_var:mnt_pc_battr }
+	change_local_variable = { name = mnt_glb_yld_sum add = local_var:mnt_pc_yld }
+	change_local_variable = { name = mnt_glb_cnt add = 1 }
+	if = {
+		limit = { exists = capital.market.location }
+		capital.market.location = { save_temporary_scope_as = mnt_pc_mkt_loc }
+		set_local_variable = { name = mnt_pc_prev_c value = 1 }
+		if = {
+			limit = { mnt_ops_has_lmap_key = { MAP = mnt_mkt_cnt KEY = scope:mnt_pc_mkt_loc } }
+			change_local_variable = { name = mnt_pc_attr add = "local_variable_map(mnt_mkt_attr_sum|scope:mnt_pc_mkt_loc)" }
+			change_local_variable = { name = mnt_pc_battr add = "local_variable_map(mnt_mkt_battr_sum|scope:mnt_pc_mkt_loc)" }
+			change_local_variable = { name = mnt_pc_yld add = "local_variable_map(mnt_mkt_yld_sum|scope:mnt_pc_mkt_loc)" }
+			change_local_variable = { name = mnt_pc_prev_c add = "local_variable_map(mnt_mkt_cnt|scope:mnt_pc_mkt_loc)" }
+		}
+		add_to_local_variable_map = { name = mnt_mkt_attr_sum key = scope:mnt_pc_mkt_loc value = local_var:mnt_pc_attr }
+		add_to_local_variable_map = { name = mnt_mkt_battr_sum key = scope:mnt_pc_mkt_loc value = local_var:mnt_pc_battr }
+		add_to_local_variable_map = { name = mnt_mkt_yld_sum key = scope:mnt_pc_mkt_loc value = local_var:mnt_pc_yld }
+		add_to_local_variable_map = { name = mnt_mkt_cnt key = scope:mnt_pc_mkt_loc value = local_var:mnt_pc_prev_c }
+	}
+	if = {
+		limit = { local_var:mnt_pc_yld >= 1.0 }
+		change_local_variable = { name = mnt_pc_bwbase add = 4 }
+		change_local_variable = { name = mnt_pc_bbcwbase add = 12 }
+		if = {
+			limit = { local_var:mnt_pc_yld >= 1.2 }
+			set_local_variable = { name = mnt_pc_fyld12 value = 1 }
+			if = {
+				limit = { local_var:mnt_pc_yld >= 3.0 }
+				change_local_variable = { name = mnt_pc_bwbase add = 8 }
+			}
+		}
+	}
+	if = {
+		limit = { has_variable = mnt_stock_public_float var:mnt_stock_public_float >= 5 }
+		change_local_variable = { name = mnt_pc_bwbase add = 6 }
+		change_local_variable = { name = mnt_pc_bbcwbase add = 8 }
+	}
+	if = {
+		limit = { has_variable = mnt_stock_sentiment }
+		if = {
+			limit = { var:mnt_stock_sentiment < 0.95 }
+			set_local_variable = { name = mnt_pc_fdip value = 1 }
+		}
+		else_if = {
+			limit = { var:mnt_stock_sentiment >= 1.22 }
+			set_local_variable = { name = mnt_pc_fbub value = 1 }
+		}
+	}
+	if = {
+		limit = { has_variable = mnt_stock_price_change_1y_pct var:mnt_stock_price_change_1y_pct >= 10 }
+		set_local_variable = { name = mnt_pc_fmom value = 1 }
+	}
+	add_to_local_variable_map = { name = mnt_tmp_bwbase key = this value = local_var:mnt_pc_bwbase }
+	add_to_local_variable_map = { name = mnt_tmp_bwfac key = this value = local_var:mnt_pc_bwfac }
+	add_to_local_variable_map = { name = mnt_tmp_bbcwbase key = this value = local_var:mnt_pc_bbcwbase }
+	mnt_stock_set_or_rm_flag = { LOCAL = mnt_pc_fdip VAR = mnt_bbc_f_dip }
+	mnt_stock_set_or_rm_flag = { LOCAL = mnt_pc_fmom VAR = mnt_bbc_f_mom }
+	mnt_stock_set_or_rm_flag = { LOCAL = mnt_pc_fyld12 VAR = mnt_bbc_f_yld12 }
+	mnt_stock_set_or_rm_flag = { LOCAL = mnt_pc_fbub VAR = mnt_bbc_f_bub }
+	mnt_stock_stamp_algo_flags = yes
+}
+
+# Scope: country (listed company). Pre-stamps O(1) bank algo dip/momentum flags for AI worker candidate filters.
+mnt_stock_stamp_algo_flags = {
+	set_local_variable = { name = mnt_pc_ad_ok value = 0 }
+	if = {
+		limit = {
+			OR = {
+				AND = { has_variable = mnt_stock_sentiment var:mnt_stock_sentiment <= 0.92 }
+				AND = { has_variable = mnt_stock_price_change_1y_pct var:mnt_stock_price_change_1y_pct <= -10 }
+			}
+			OR = {
+				AND = { has_variable = mnt_stock_smoothed_income var:mnt_stock_smoothed_income >= 0.3 }
+				AND = { has_variable = mnt_stock_dividend_yield var:mnt_stock_dividend_yield >= 2.0 }
+				AND = { has_variable = mnt_stock_nav_cached var:mnt_stock_nav_cached >= 500 }
+			}
+		}
+		set_local_variable = { name = mnt_pc_ad_ok value = 1 }
+	}
+	mnt_stock_set_or_rm_flag = { LOCAL = mnt_pc_ad_ok VAR = mnt_stock_algo_dip_ok }
+	set_local_variable = { name = mnt_pc_am_ok value = 0 }
+	if = {
+		limit = {
+			has_variable = mnt_stock_sentiment
+			var:mnt_stock_sentiment >= 1.08
+			var:mnt_stock_sentiment < 1.55
+			OR = {
+				AND = { has_variable = mnt_stock_price_change_1y_pct var:mnt_stock_price_change_1y_pct >= 5 }
+				AND = { has_variable = mnt_stock_price_change_pct var:mnt_stock_price_change_pct >= 2 }
+				mnt_stock_algo_mom_credit_ok = yes
+			}
+		}
+		set_local_variable = { name = mnt_pc_am_ok value = 1 }
+	}
+	mnt_stock_set_or_rm_flag = { LOCAL = mnt_pc_am_ok VAR = mnt_stock_algo_mom_ok }
+}
+
+# Scope: country (listed company)
+# In/Out: Pass 2 - computes Empirical-Bayes per-exchange relative scores & sell priority scores
+mnt_stock_ai_bench_pass2_one = {
+	set_local_variable = { name = mnt_pc_ba_bench value = local_var:mnt_glb_attr_avg }
+	set_local_variable = { name = mnt_pc_bba_bench value = local_var:mnt_glb_battr_avg }
+	set_local_variable = { name = mnt_pc_by_bench value = local_var:mnt_glb_yld_avg }
+	if = {
+		limit = { exists = capital.market.location has_local_variable_map = mnt_mkt_cnt }
+		capital.market.location = { save_temporary_scope_as = mnt_pc_mkt_loc }
+		# Shrink local exchange average toward the global average with prior weight 2 (Empirical Bayes).
+		if = {
+			limit = { is_key_in_local_variable_map = { name = mnt_mkt_cnt target = scope:mnt_pc_mkt_loc } }
+			set_local_variable = {
+				name = mnt_pc_den
+				value = { value = "local_variable_map(mnt_mkt_cnt|scope:mnt_pc_mkt_loc)" add = 2 }
+			}
+			set_local_variable = {
+				name = mnt_pc_ba_bench
+				value = {
+					value = "local_variable_map(mnt_mkt_attr_sum|scope:mnt_pc_mkt_loc)"
+					add = local_var:mnt_glb_attr_2x
+					divide = local_var:mnt_pc_den
+				}
+			}
+			set_local_variable = {
+				name = mnt_pc_bba_bench
+				value = {
+					value = "local_variable_map(mnt_mkt_battr_sum|scope:mnt_pc_mkt_loc)"
+					add = local_var:mnt_glb_battr_2x
+					divide = local_var:mnt_pc_den
+				}
+			}
+			set_local_variable = {
+				name = mnt_pc_by_bench
+				value = {
+					value = "local_variable_map(mnt_mkt_yld_sum|scope:mnt_pc_mkt_loc)"
+					add = local_var:mnt_glb_yld_2x
+					divide = local_var:mnt_pc_den
+				}
+			}
+		}
+	}
+	if = {
+		limit = { is_key_in_local_variable_map = { name = mnt_tmp_raw_attr target = this } }
+		set_local_variable = {
+			name = mnt_pc_ra
+			value = { value = "local_variable_map(mnt_tmp_raw_attr|this)" subtract = local_var:mnt_pc_ba_bench }
+		}
+		set_local_variable = {
+			name = mnt_pc_rba
+			value = { value = "local_variable_map(mnt_tmp_raw_battr|this)" subtract = local_var:mnt_pc_bba_bench }
+		}
+		set_local_variable = {
+			name = mnt_pc_ry
+			value = { value = "local_variable_map(mnt_tmp_yld|this)" subtract = local_var:mnt_pc_by_bench }
+		}
+	}
+	else = {
+		set_local_variable = { name = mnt_pc_ra value = 0 }
+		set_local_variable = { name = mnt_pc_rba value = 0 }
+		set_local_variable = {
+			name = mnt_pc_ry
+			value = { value = 0 subtract = local_var:mnt_pc_by_bench }
+		}
+	}
+	set_variable = { name = mnt_stock_rel_attract value = local_var:mnt_pc_ra }
+	set_variable = { name = mnt_stock_rel_b_attract value = local_var:mnt_pc_rba }
+	set_variable = { name = mnt_stock_rel_yield value = local_var:mnt_pc_ry }
+	set_local_variable = { name = mnt_pc_sp_bonus value = 0 }
+	if = {
+		limit = { has_variable = mnt_stock_bid_overpay }
+		change_local_variable = { name = mnt_pc_sp_bonus add = 3 }
+	}
+	if = {
+		limit = { has_variable = mnt_stock_fund_weak }
+		change_local_variable = { name = mnt_pc_sp_bonus add = 2.5 }
+	}
+	set_variable = {
+		name = mnt_stock_sell_prio
+		value = { value = local_var:mnt_pc_sp_bonus subtract = local_var:mnt_pc_ra }
+	}
+	set_variable = {
+		name = mnt_sw_b_sell_prio
+		value = { value = local_var:mnt_pc_sp_bonus subtract = local_var:mnt_pc_rba }
+	}
+	# Nobles prioritize relative dividend yield; sell priority subtracts 2x rel_yield so high-yielders are kept.
+	if = {
+		limit = { local_var:mnt_sw_run_nobles = 1 }
+		set_local_variable = {
+			name = mnt_pc_ry2
+			value = { value = local_var:mnt_pc_ry multiply = 2.0 }
+		}
+		set_variable = {
+			name = mnt_stock_n_sell_prio
+			value = { value = var:mnt_stock_sell_prio subtract = local_var:mnt_pc_ry2 }
+		}
+	}
+	mnt_stock_ai_bench_pass2_flags_and_weights = yes
+}
+
+# Scope: country (listed company). Commits sell flag & shared ra/fund_weak estate buy weight vars for $E$ (n/c).
+mnt_stock_ai_bench_commit_est_weight = {
+	mnt_stock_set_or_rm_flag = { LOCAL = mnt_pc_esell VAR = mnt_stock_$E$_sell }
+	if = {
+		limit = { local_var:mnt_pc_ra >= 0.8 }
+		change_local_variable = { name = mnt_pc_ewbase add = 10 }
+	}
+	if = {
+		limit = { has_variable = mnt_stock_fund_weak }
+		change_local_variable = { name = mnt_pc_ewfac multiply = 0.45 }
+	}
+	set_variable = { name = mnt_est_$E$_wbase value = local_var:mnt_pc_ewbase }
+	set_variable = { name = mnt_est_$E$_wfac value = local_var:mnt_pc_ewfac }
+}
+
+# Scope: country (listed company). Computes Noble static sell flag and estate buy weights (called only when run_nobles = 1).
+mnt_stock_ai_bench_pass2_nobles = {
+	set_local_variable = { name = mnt_pc_esell value = 0 }
+	set_local_variable = { name = mnt_pc_ewbase value = 0 }
+	set_local_variable = { name = mnt_pc_ewfac value = 1.0 }
+	if = {
+		limit = {
+			OR = {
+				has_variable = mnt_stock_bid_overpay
+				has_variable = mnt_stock_fund_weak
+				has_variable = mnt_stock_px_gt_108fair
+				local_var:mnt_pc_ry < -0.50
+				AND = { has_variable = mnt_stock_sentiment var:mnt_stock_sentiment >= 1.25 }
+			}
+		}
+		set_local_variable = { name = mnt_pc_esell value = 1 }
+	}
+	if = {
+		limit = { local_var:mnt_pc_ry >= 0.35 }
+		change_local_variable = { name = mnt_pc_ewbase add = 22 }
+	}
+	else_if = {
+		limit = { local_var:mnt_pc_ry < -0.50 }
+		change_local_variable = { name = mnt_pc_ewfac multiply = 0.40 }
+	}
+	mnt_stock_ai_bench_commit_est_weight = { E = n }
+}
+
+# Scope: country (listed company). Computes Commoner static sell flag and estate buy weights (called only when run_commoners = 1).
+mnt_stock_ai_bench_pass2_commoners = {
+	set_local_variable = { name = mnt_pc_esell value = 0 }
+	set_local_variable = { name = mnt_pc_ewbase value = 0 }
+	set_local_variable = { name = mnt_pc_ewfac value = 1.0 }
+	if = {
+		limit = {
+			OR = {
+				has_variable = mnt_stock_bid_overpay
+				has_variable = mnt_stock_fund_weak
+				AND = { has_variable = mnt_stock_sentiment var:mnt_stock_sentiment >= 1.25 }
+				AND = { has_variable = mnt_stock_sentiment var:mnt_stock_sentiment < 0.94 }
+				AND = { has_variable = mnt_stock_price_change_1y_pct var:mnt_stock_price_change_1y_pct <= -6 }
+				AND = { has_variable = mnt_stock_price_change_1y_pct var:mnt_stock_price_change_1y_pct >= 18 }
+			}
+		}
+		set_local_variable = { name = mnt_pc_esell value = 1 }
+	}
+	if = {
+		limit = {
+			OR = {
+				AND = { has_variable = mnt_stock_price_change_1y_pct var:mnt_stock_price_change_1y_pct >= 8 }
+				AND = { has_variable = mnt_stock_sentiment var:mnt_stock_sentiment >= 1.08 }
+			}
+		}
+		change_local_variable = { name = mnt_pc_ewbase add = 18 }
+	}
+	mnt_stock_ai_bench_commit_est_weight = { E = c }
+}
+
+# Scope: country (listed company)
+# In/Out: Pass 2 - sets static Burgher/Noble/Commoner sell flags and estate/peer-relative buy weights
+mnt_stock_ai_bench_pass2_flags_and_weights = {
+	set_local_variable = { name = mnt_pc_bsell value = 0 }
+	if = {
+		limit = {
+			OR = {
+				local_var:mnt_pc_rba < -0.75
+				has_variable = mnt_stock_bid_overpay
+				has_variable = mnt_stock_fund_weak
+				has_variable = mnt_stock_px_gt_108fair
+				AND = { has_variable = mnt_stock_sentiment var:mnt_stock_sentiment >= 1.24 }
+				AND = { has_variable = mnt_stock_price_change_1y_pct var:mnt_stock_price_change_1y_pct >= 14 }
+			}
+		}
+		set_local_variable = { name = mnt_pc_bsell value = 1 }
+	}
+	mnt_stock_set_or_rm_flag = { LOCAL = mnt_pc_bsell VAR = mnt_sw_b_sell_static }
+	if = { limit = { local_var:mnt_sw_run_nobles = 1 } mnt_stock_ai_bench_pass2_nobles = yes }
+	if = { limit = { local_var:mnt_sw_run_commoners = 1 } mnt_stock_ai_bench_pass2_commoners = yes }
+	set_local_variable = { name = mnt_pc_bwbase value = "local_variable_map(mnt_tmp_bwbase|this)" }
+	set_local_variable = { name = mnt_pc_bwfac value = "local_variable_map(mnt_tmp_bwfac|this)" }
+	set_local_variable = { name = mnt_pc_bbcwbase value = "local_variable_map(mnt_tmp_bbcwbase|this)" }
+	if = {
+		limit = { local_var:mnt_pc_rba >= 0.8 }
+		change_local_variable = { name = mnt_pc_bwbase add = 14 }
+	}
+	else_if = {
+		limit = { local_var:mnt_pc_rba < -1.0 }
+		change_local_variable = { name = mnt_pc_bwfac multiply = 0.55 }
+	}
+	if = {
+		limit = { local_var:mnt_pc_ra >= 0.8 }
+		change_local_variable = { name = mnt_pc_bbcwbase add = 14 }
+	}
+	set_variable = { name = mnt_sw_b_wbase value = local_var:mnt_pc_bwbase }
+	set_variable = { name = mnt_sw_b_wfac value = local_var:mnt_pc_bwfac }
+	set_variable = { name = mnt_bbc_wbase value = local_var:mnt_pc_bbcwbase }
+}
+
+# Scope: any. Computes global average and 2x Empirical-Bayes prior weight for metric KEY (attr, battr, yld).
+mnt_stock_bench_avg_and_2x = {
+	set_local_variable = {
+		name = mnt_glb_$KEY$_avg
+		value = { value = local_var:mnt_glb_$KEY$_sum divide = local_var:mnt_glb_cnt }
+	}
+	set_local_variable = {
+		name = mnt_glb_$KEY$_2x
+		value = { value = local_var:mnt_glb_$KEY$_avg multiply = 2 }
+	}
+}
+
+# The exchange benchmarks: buy weights, sell flags and sell priority of each listed company,
+# from all listed companies at once. This runs once a month (mnt_stock_world_monthly_valuation_phase).
+mnt_stock_ai_monthly_investing = {
+	if = {
+		limit = { has_global_variable_list = mnt_stock_listed_companies }
+		set_local_variable = { name = mnt_glb_attr_sum value = 0 }
+		set_local_variable = { name = mnt_glb_battr_sum value = 0 }
+		set_local_variable = { name = mnt_glb_yld_sum value = 0 }
+		set_local_variable = { name = mnt_glb_cnt value = 0 }
+		mnt_stock_set_estate_age_flags = yes
+		mnt_stock_ai_clear_bench_lmaps = yes
+		every_in_global_list = {
+			variable = mnt_stock_listed_companies
+			limit = {
+				country_exists = this
+				has_variable = mnt_stock_is_listed
+				var:mnt_stock_is_listed = 1
+			}
+			mnt_stock_ai_bench_pass1_one = yes
+		}
+		if = {
+			limit = { local_var:mnt_glb_cnt > 0 }
+			mnt_stock_bench_avg_and_2x = { KEY = attr }
+			mnt_stock_bench_avg_and_2x = { KEY = battr }
+			mnt_stock_bench_avg_and_2x = { KEY = yld }
+			every_in_global_list = {
+				variable = mnt_stock_listed_companies
+				limit = {
+					country_exists = this
+					has_variable = mnt_stock_is_listed
+					var:mnt_stock_is_listed = 1
+				}
+				mnt_stock_ai_bench_pass2_one = yes
+			}
+		}
+		mnt_stock_ai_clear_bench_lmaps = yes
+	}
+}
+
+# Scope: country (listed company)
+# In/Out: Pass 1a2 - personality-driven dynamic dividend payout ratio policy
+mnt_stock_ai_dividend_policy_check = {
+	if = {
+		limit = {
+			is_ai = yes
+			NOT = { has_variable = mnt_stock_ai_payout_cd }
+			has_variable = mnt_stock_payout_ratio
+			OR = {
+				is_subject = no
+				overlord ?= { is_ai = yes }
+				has_variable = mnt_hist_burgher_monopoly_origin
+			}
+			mnt_stock_no_human_majority_control = yes
+		}
+		set_local_variable = { name = mnt_pol_old_payout value = var:mnt_stock_payout_ratio }
+		set_local_variable = { name = mnt_pol_new_payout value = var:mnt_stock_payout_ratio }
+		mnt_stock_fs_read_pos_or = { LOCAL = mnt_pol_sent VAR = mnt_stock_sentiment DEFAULT = 1.0 }
+		set_local_variable = { name = mnt_pol_capital value = gold }
+		if = {
+			limit = { mnt_stock_market_is_bank_company = yes }
+			set_local_variable = { name = mnt_pol_capital value = mnt_bank_total_capital }
+		}
+		if = {
+			limit = { OR = { mnt_pers_is_syndicate = yes mnt_pers_is_predator = yes } }
+			if = {
+				limit = { local_var:mnt_pol_capital < 2000 }
+				set_local_variable = { name = mnt_pol_new_payout value = 0.25 }
+			}
+			else_if = {
+				limit = { local_var:mnt_pol_capital >= 3500 monthly_balance > 0 }
+				set_local_variable = { name = mnt_pol_new_payout value = 0.50 }
+			}
+		}
+		else_if = {
+			limit = { OR = { mnt_pers_is_vault = yes mnt_pers_is_patron = yes } }
+			if = {
+				limit = { local_var:mnt_pol_capital >= 1800 monthly_balance > 0 }
+				set_local_variable = { name = mnt_pol_new_payout value = 0.75 }
+			}
+			else_if = {
+				limit = { local_var:mnt_pol_capital < 1000 }
+				set_local_variable = { name = mnt_pol_new_payout value = 0.50 }
+			}
+		}
+		else_if = {
+			limit = { mnt_pers_is_speculator = yes }
+			if = {
+				limit = { local_var:mnt_pol_sent >= 1.25 }
+				set_local_variable = { name = mnt_pol_new_payout value = 0.25 }
+			}
+			else_if = {
+				limit = { local_var:mnt_pol_sent < 0.90 local_var:mnt_pol_capital >= 1000 }
+				set_local_variable = { name = mnt_pol_new_payout value = 0.75 }
+			}
+			else = { set_local_variable = { name = mnt_pol_new_payout value = 0.50 } }
+		}
+		else_if = {
+			limit = { local_var:mnt_pol_capital < 1000 }
+			set_local_variable = { name = mnt_pol_new_payout value = 0.25 }
+		}
+		else = { set_local_variable = { name = mnt_pol_new_payout value = 0.50 } }
+		if = {
+			limit = {
+				mnt_stock_market_is_bank_company = yes
+				local_var:mnt_pol_capital < 2000
+				local_var:mnt_pol_new_payout > 0.15
+			}
+			set_local_variable = { name = mnt_pol_new_payout value = 0.15 }
+		}
+		if = {
+			limit = { NOT = { local_var:mnt_pol_new_payout = local_var:mnt_pol_old_payout } }
+			set_variable = { name = mnt_stock_payout_ratio value = local_var:mnt_pol_new_payout }
+			set_variable = { name = mnt_stock_ai_payout_cd value = 1 days = 730 }
+			if = {
+				limit = { mnt_stock_market_debug_logging = yes }
+				debug_log = "MNT-Stock [GetCurrentYear] PAYOUT-POLICY company=[THIS.GetCountry.GetTag] pers=[THIS.GetCountry.GetAiPersonality.GetName] old=[SCOPE.GetLocalVariable('mnt_pol_old_payout').GetValue|2] new=[SCOPE.GetLocalVariable('mnt_pol_new_payout').GetValue|2] sent=[SCOPE.GetLocalVariable('mnt_pol_sent').GetValue|2]"
+			}
+		}
+	}
+}
+
+# Scope: country (listed company passing buyback gates)
+# In/Out: computes buyback budget & self-held shares, retires public float or places open-market buyback bid
+mnt_stock_ai_buyback_execute = {
+	set_local_variable = { name = mnt_stock_bb_price value = mnt_stock_current_share_price }
+	if = {
+		limit = { mnt_stock_market_is_bank_company = yes }
+		set_local_variable = {
+			name = mnt_stock_bb_budget
+			value = {
+				value = mnt_bank_total_capital multiply = 0.05
+				max = { value = gold multiply = 0.30 }
+				min = 0
+			}
+		}
+	}
+	else = {
+		set_local_variable = {
+			name = mnt_stock_bb_budget
+			value = { value = gold multiply = 0.15 }
+		}
+	}
+	save_temporary_scope_as = mnt_bb_self_co
+	mnt_stock_read_shares = { TARGET = scope:mnt_bb_self_co OUT = mnt_stock_bb_self_sh }
+	# Cap float retirement so treasury self-ownership never exceeds 55% after reducing total_shares.
+	if = {
+		limit = { has_variable = mnt_stock_public_float var:mnt_stock_public_float >= 2 }
+		set_local_variable = {
+			name = mnt_bb_self_cap
+			value = {
+				value = var:mnt_stock_total_shares
+				subtract = { value = local_var:mnt_stock_bb_self_sh divide = 0.55 }
+				floor = yes min = 0
+			}
+		}
+		set_local_variable = {
+			name = mnt_stock_bb_qty
+			value = {
+				value = local_var:mnt_stock_bb_budget
+				divide = { value = local_var:mnt_stock_bb_price min = 1 }
+				floor = yes
+				max = var:mnt_stock_public_float
+				max = 15
+				max = { value = var:mnt_stock_total_shares subtract = 50 min = 0 }
+				max = local_var:mnt_bb_self_cap min = 0
+			}
+		}
+		if = {
+			limit = {
+				local_var:mnt_stock_bb_qty >= 1
+				OR = { local_var:mnt_stock_bb_qty >= 2 local_var:mnt_stock_bb_price >= 25 }
+			}
+			set_variable = { name = mnt_stock_ai_buyback_cd value = 1 days = 180 }
+			change_variable = { name = mnt_stock_public_float subtract = local_var:mnt_stock_bb_qty }
+			change_variable = { name = mnt_stock_total_shares subtract = local_var:mnt_stock_bb_qty }
+			set_variable = { name = mnt_stock_pcts_dirty value = 1 }
+			mnt_stock_mark_audit_dirty = yes
+			change_variable = { name = mnt_stock_demand_pressure add = 0.03 }
+			mnt_stock_refresh_shareholder_pcts = yes
+			mnt_stock_ob_update_market_cap = yes
+			mnt_stock_refresh_financial_sheets = yes
+			if = {
+				limit = { mnt_stock_market_debug_logging = yes }
+				set_local_variable = { name = mnt_stock_dbg_total value = var:mnt_stock_total_shares }
+				debug_log = "MNT-Stock [GetCurrentYear] AI-BUYBACK company=[THIS.GetCountry.GetTag] retired=[SCOPE.GetLocalVariable('mnt_stock_bb_qty').GetValue|0] cost=0.0 total_shares=[SCOPE.GetLocalVariable('mnt_stock_dbg_total').GetValue|0] mode=float_retire"
+			}
+		}
+	}
+	# If float is too thin (<2), post an open-market buyback bid at +3% instead of retiring float.
+	else_if = {
+		limit = { mnt_stock_has_no_self_bid = yes mnt_stock_has_no_self_ask = yes }
+		set_local_variable = {
+			name = mnt_stock_bb_bid_price
+			value = { value = local_var:mnt_stock_bb_price multiply = 1.03 }
+		}
+		set_local_variable = {
+			name = mnt_stock_bb_bid_price
+			value = { value = local_var:mnt_stock_bb_bid_price min = 0.5 }
+		}
+		set_local_variable = {
+			name = mnt_stock_bb_qty
+			value = {
+				value = local_var:mnt_stock_bb_budget
+				divide = { value = local_var:mnt_stock_bb_bid_price multiply = 1.01 min = 1 }
+				floor = yes max = 12
+				max = { value = var:mnt_stock_total_shares subtract = 50 min = 0 }
+				max = {
+					value = var:mnt_stock_total_shares multiply = 0.55 subtract = local_var:mnt_stock_bb_self_sh
+					floor = yes min = 0
+				}
+				min = 0
+			}
+		}
+		if = {
+			limit = { local_var:mnt_stock_bb_qty >= 2 }
+			set_variable = { name = mnt_stock_ai_buyback_cd value = 1 days = 180 }
+			save_temporary_scope_as = mnt_stock_order_actor
+			set_local_variable = { name = mnt_stock_order_qty value = local_var:mnt_stock_bb_qty }
+			set_local_variable = { name = mnt_stock_order_price value = local_var:mnt_stock_bb_bid_price }
+			mnt_stock_place_bid_and_match = yes
+		}
+	}
+}
+
+# Scope: country (listed company)
+# In/Out: Pass 1b-buyback - gates well-capitalized undervalued companies for float retirement or buyback bids
+mnt_stock_ai_buyback_check = {
+	if = {
+		limit = {
+			at_war = no
+			NOR = {
+				has_variable = mnt_stock_ai_buyback_cd
+				has_variable = mnt_stock_issue_cd
+				has_variable = mnt_stock_ai_treasury_sell_cd
+			}
+			has_variable = mnt_stock_total_shares
+			var:mnt_stock_total_shares > 50
+			mnt_stock_has_no_self_ask = yes
+			OR = {
+				AND = { mnt_stock_market_is_bank_company = yes mnt_bank_total_capital >= 2000 gold >= 400 }
+				AND = { mnt_stock_market_is_bank_company = no gold >= 700 monthly_balance >= 0 }
+			}
+			mnt_stock_ai_buyback_val_ok = yes
+		}
+		mnt_stock_ai_buyback_execute = yes
+	}
+}

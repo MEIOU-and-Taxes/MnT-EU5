@@ -1,0 +1,542 @@
+﻿# Domain 3 (Companies & Foreign Production) - Quarterly Repatriation & COGS/Wage Accounting
+
+# Scope: country (commercial company; optional local_var:mnt_fprod_repat_mo)
+# In/Out: clamps and writes mnt_co_foreign_prod_profit_cached for monthly_gold_income auto-modifier
+mnt_company_sync_factory_remittance_ledger = {
+	if = {
+		limit = { NOT = { has_local_variable = mnt_fprod_repat_mo } }
+		mnt_bank_read_pos = { LOCAL = mnt_fprod_repat_mo VAR = mnt_co_foreign_prod_profit_cached }
+	}
+	set_local_variable = {
+		name = mnt_fprod_repat_mo
+		value = { value = local_var:mnt_fprod_repat_mo min = 0 max = 2000 }
+	}
+	set_variable = { name = mnt_co_foreign_prod_profit_cached value = local_var:mnt_fprod_repat_mo }
+}
+
+# Scope: any
+# In/Out: ensures global_var:$VAR$ exists with default $VAL$
+mnt_co_ensure_gvar = {
+	if = {
+		limit = { NOT = { has_global_variable = $VAR$ } }
+		set_global_variable = { name = $VAR$ value = $VAL$ }
+	}
+}
+
+# Scope: any
+# In/Out: increments global_var:$VAR$ and wraps to $RESET$ upon reaching $LIM$
+mnt_fprod_bump_global_mod = {
+	change_global_variable = { name = $VAR$ add = 1 }
+	if = {
+		limit = { global_var:$VAR$ >= $LIM$ }
+		set_global_variable = { name = $VAR$ value = $RESET$ }
+	}
+}
+
+# Scope: country (commercial company; expects local_var:mnt_co_fprod_rebalance_slots)
+# In/Out: ensures specialization/identity/bucket/day-slot and dispatches staggered quarterly event when due
+mnt_company_fprod_step_company_schedule = {
+	if = { limit = { has_variable = mnt_bank_bailout_subsidy_months } mnt_company_bank_bailout_monthly_subsidy = yes }
+	if = { limit = { mnt_company_needs_spec_update = yes } mnt_company_assign_specialization = yes }
+	if = { limit = { mnt_company_needs_good_identity_sync = yes } mnt_sync_company_good_identity = yes }
+	# Assign 1 of 3 monthly buckets and 1 of 16 coprime day-slots (1..16) to spread quarterly load.
+	if = {
+		limit = { NOT = { has_variable = mnt_co_fprod_bucket } }
+		set_variable = { name = mnt_co_fprod_bucket value = global_var:mnt_co_fprod_next_bucket }
+		mnt_fprod_bump_global_mod = { VAR = mnt_co_fprod_next_bucket LIM = 3 RESET = 0 }
+	}
+	if = {
+		limit = {
+			OR = {
+				NOT = { has_variable = mnt_co_fprod_day_slot }
+				local_var:mnt_co_fprod_rebalance_slots = 1
+			}
+		}
+		set_variable = { name = mnt_co_fprod_day_slot value = global_var:mnt_co_fprod_next_day }
+		mnt_fprod_bump_global_mod = { VAR = mnt_co_fprod_next_day LIM = 17 RESET = 1 }
+	}
+	if = {
+		limit = { var:mnt_co_fprod_bucket = global_var:mnt_co_fprod_month_mod }
+		set_local_variable = { name = mnt_co_fprod_dispatch_day value = var:mnt_co_fprod_day_slot }
+		trigger_event_silently = { on_action = mnt_company_fprod_single_company days = local_var:mnt_co_fprod_dispatch_day }
+	}
+}
+
+# Scope: global (hooked into MnT_credit_monthly_global)
+# In/Out: advances global clocks and staggers commercial companies across 3 monthly buckets x 16 coprime days
+mnt_company_fprod_quarterly_repatriation = {
+	mnt_fp_ensure_registry = yes
+	if = {
+		limit = { NOT = { has_global_variable = mnt_co_fprod_month_mod } }
+		set_global_variable = { name = mnt_co_fprod_month_mod value = 0 }
+	}
+	else = {
+		mnt_fprod_bump_global_mod = { VAR = mnt_co_fprod_month_mod LIM = 3 RESET = 0 }
+	}
+	mnt_co_ensure_gvar = { VAR = mnt_co_fprod_next_bucket VAL = 0 }
+	mnt_co_ensure_gvar = { VAR = mnt_co_fprod_next_day VAL = 1 }
+	set_local_variable = { name = mnt_co_fprod_rebalance_slots value = 0 }
+	# One-time v2 migration re-spreads existing saves onto the 1..16 day-slot ring.
+	if = {
+		limit = { NOT = { has_global_variable = mnt_co_fprod_day_slot_v2 } }
+		set_global_variable = { name = mnt_co_fprod_day_slot_v2 value = 1 }
+		set_global_variable = { name = mnt_co_fprod_next_day value = 1 }
+		set_local_variable = { name = mnt_co_fprod_rebalance_slots value = 1 }
+	}
+	every_in_global_list = {
+		variable = mnt_stock_all_companies
+		limit = { country_exists = this mnt_stock_market_is_commercial_company = yes }
+		mnt_company_fprod_step_company_schedule = yes
+	}
+}
+
+# Scope: building (expects scope:mnt_fprod_cogs_bldg, scope:mnt_fprod_cogs_loc, local_var:mnt_fprod_cogs_prof)
+# In/Out: accumulates input material COGS into local_var:$MAT_OUT$ and factory wages into local_var:$WAGE_OUT$
+mnt_company_fprod_add_bldg_cogs_wages = {
+	set_local_variable = { name = mnt_fprod_b_mat value = 0 }
+	if = {
+		limit = { scope:mnt_fprod_cogs_loc = { exists = market } }
+		scope:mnt_fprod_cogs_loc.market = { save_temporary_scope_as = mnt_fprod_cogs_mkt }
+		clear_local_variable_list = mnt_fprod_seen_goods
+		every_production_method_of_building = {
+			limit = { exists = produced_goods NOT = { produced_goods = goods:credit } }
+			mnt_company_fprod_sum_pm_input_goods = yes
+		}
+		clear_local_variable_list = mnt_fprod_seen_goods
+	}
+	change_local_variable = { name = $MAT_OUT$ add = local_var:mnt_fprod_b_mat }
+	# Implied factory wage cost = (profit + material COGS) * local wage share.
+	if = {
+		limit = {
+			scope:mnt_fprod_cogs_loc = {
+				has_variable = mnt_wealth_current_wage_rate
+				var:mnt_wealth_current_wage_rate > 0
+			}
+		}
+		change_local_variable = {
+			name = $WAGE_OUT$
+			add = {
+				value = local_var:mnt_fprod_cogs_prof add = local_var:mnt_fprod_b_mat
+				multiply = { value = scope:mnt_fprod_cogs_loc.var:mnt_wealth_current_wage_rate min = 0 max = 1 }
+				min = 0
+			}
+		}
+	}
+}
+
+# Scope: production_method (expects scope:mnt_fprod_cogs_bldg, scope:mnt_fprod_cogs_mkt, local_var:mnt_fprod_b_mat)
+# In/Out: adds unseen required goods market value to local_var:mnt_fprod_b_mat
+mnt_company_fprod_sum_pm_input_goods = {
+	every_required_goods = {
+		limit = {
+			NOT = { is_target_in_local_variable_list = { name = mnt_fprod_seen_goods target = this } }
+		}
+		add_to_local_variable_list = { name = mnt_fprod_seen_goods target = this }
+		save_temporary_scope_as = mnt_fprod_good
+		change_local_variable = {
+			name = mnt_fprod_b_mat
+			add = {
+				value = "price_in_market(scope:mnt_fprod_cogs_mkt)"
+				multiply = "scope:mnt_fprod_cogs_bldg.building_goods_input(scope:mnt_fprod_good)"
+				min = 0
+			}
+		}
+	}
+}
+
+# Scope: any (expects local_var:mnt_fprod_b_prof)
+# In/Out: adds ($HI$ - $LO$) * building profit to local_var:$OUT$ when $LO$ < $HI$
+mnt_fprod_add_drag_slice = {
+	if = {
+		limit = { $LO$ < $HI$ }
+		change_local_variable = {
+			name = $OUT$
+			add = {
+				value = $HI$ subtract = $LO$
+				multiply = local_var:mnt_fprod_b_prof min = 0
+			}
+		}
+	}
+}
+
+# Scope: country (host; expects scope:mnt_fprod_co/host, local_var:mnt_fprod_co_has_ovl/dist_damp)
+# In/Out: computes and caches local_var:mnt_fprod_share and local_var:mnt_fprod_base_share on cache miss
+mnt_company_fprod_resolve_host_share = {
+	# Host remittance share: 0% at war, 100% with charter or same realm, 65% unchartered peacetime.
+	set_local_variable = { name = mnt_fprod_share value = 0 }
+	set_local_variable = { name = mnt_fprod_base_share value = 0 }
+	if = {
+		limit = {
+			NOT = { is_at_war_with = scope:mnt_fprod_co }
+			NAND = { local_var:mnt_fprod_co_has_ovl = 1 is_at_war_with = scope:mnt_fprod_co.overlord }
+		}
+		set_local_variable = { name = mnt_fprod_share value = 0.65 }
+	}
+	if = {
+		limit = {
+			local_var:mnt_fprod_share > 0
+			OR = {
+				mnt_gives_commercial_charter = { TARGET = scope:mnt_fprod_co }
+				mnt_host_in_company_realm = { CO = scope:mnt_fprod_co }
+			}
+		}
+		set_local_variable = { name = mnt_fprod_share value = 1.0 }
+	}
+	set_local_variable = { name = mnt_fprod_base_share value = local_var:mnt_fprod_share }
+	if = {
+		limit = {
+			local_var:mnt_fprod_share > 0
+			exists = scope:mnt_fprod_co.capital
+			exists = capital
+		}
+		mnt_remit_apply_distance_drag = {
+			HOST = scope:mnt_fprod_host CO = scope:mnt_fprod_co
+			DAMP = mnt_fprod_dist_damp SHARE = mnt_fprod_share
+		}
+	}
+	add_to_local_variable_map = {
+		name = mnt_fprod_host_share_map key = scope:mnt_fprod_host value = local_var:mnt_fprod_share
+	}
+	add_to_local_variable_map = {
+		name = mnt_fprod_host_base_map key = scope:mnt_fprod_host value = local_var:mnt_fprod_base_share
+	}
+}
+
+# Scope: any (expects $HOST$ and $CO$ countries with capitals, local_var:$DAMP$, local_var:$SHARE$)
+# In/Out: scales local_var:$SHARE$ by HQ-to-host capital distance friction
+mnt_remit_apply_distance_drag = {
+	$CO$ = { save_temporary_scope_as = mnt_remit_co }
+	$HOST$.capital = { set_local_variable = { name = mnt_remit_dist value = "distance_to(scope:mnt_remit_co.capital)" } }
+	# Beyond 150 distance, apply up to 45% drag damped by advances (mult floor 0.50, share floor 0.30).
+	if = {
+		limit = { local_var:mnt_remit_dist > 150 }
+		set_local_variable = {
+			name = mnt_remit_dist_mult
+			value = {
+				value = 1
+				subtract = {
+					value = local_var:mnt_remit_dist subtract = 150 divide = 2200
+					min = 0 max = 0.45 multiply = local_var:$DAMP$
+				}
+				min = 0.50 max = 1
+			}
+		}
+		set_local_variable = {
+			name = $SHARE$
+			value = { value = local_var:$SHARE$ multiply = local_var:mnt_remit_dist_mult min = 0.30 }
+		}
+	}
+}
+
+# Scope: country (commercial company or banking country)
+# In/Out: sets local_var:$OUT$ to distance-drag damping factor (0.25..1.00) from financial advances
+mnt_remit_compute_dist_damp = {
+	set_local_variable = { name = $OUT$ value = 1.0 }
+	if = {
+		limit = { mnt_bank_or_parent_has_advance = { ADV = clearing_house_advance } }
+		set_local_variable = { name = $OUT$ value = 0.25 }
+	}
+	else_if = {
+		limit = { mnt_bank_or_parent_has_advance = { ADV = stock_exchange_advance } }
+		set_local_variable = { name = $OUT$ value = 0.40 }
+	}
+	else_if = {
+		limit = { mnt_bank_or_parent_has_advance = { ADV = global_trade_advance } }
+		set_local_variable = { name = $OUT$ value = 0.60 }
+	}
+	else_if = {
+		limit = { mnt_bank_or_parent_has_advance = { ADV = basic_financial_instruments } }
+		set_local_variable = { name = $OUT$ value = 0.80 }
+	}
+}
+
+# Scope: country (commercial company or banking country)
+# In/Out: zeroes the 5 live remittance drag breakdown variables
+mnt_remit_zero_live_drag_vars = {
+	set_variable = { name = mnt_remit_live_charter_cut value = 0 }
+	set_variable = { name = mnt_remit_live_dist_drag value = 0 }
+	set_variable = { name = mnt_remit_live_war_block value = 0 }
+	set_variable = { name = mnt_remit_live_pool_cap value = 0 }
+	set_variable = { name = mnt_remit_live_total value = 0 }
+}
+
+# Scope: country (commercial company)
+# In/Out: zeroes fprod cached profit, gross, drag, and (when $ZERO_UI$ or human-watched) UI COGS/wages
+mnt_company_zero_fprod_caches = {
+	set_variable = { name = mnt_co_fprod_levels_cached value = 0 }
+	set_variable = { name = mnt_co_fprod_gross_mo value = 0 }
+	set_variable = { name = mnt_co_foreign_prod_profit_cached value = 0 }
+	mnt_remit_zero_live_drag_vars = yes
+	if = {
+		limit = { OR = { always = $ZERO_UI$ mnt_stock_is_human_watched = yes } }
+		set_variable = { name = mnt_co_live_mat_cost value = 0 }
+		set_variable = { name = mnt_co_live_wage_cost value = 0 }
+	}
+}
+
+# Scope: building (expects scope:mnt_fprod_co and all quarterly accumulator locals)
+# In/Out: audits one profitable foreign production building and adds its monthly drain to mnt_fprod_loc_drain_map
+mnt_company_fprod_accumulate_profit_bldg = {
+	change_local_variable = { name = mnt_rw_gross add = local_var:mnt_fprod_b_prof }
+	location = {
+		save_temporary_scope_as = mnt_fprod_loc
+		owner = { save_temporary_scope_as = mnt_fprod_host }
+	}
+	if = {
+		limit = { local_var:mnt_fprod_calc_ui_cogs = 1 }
+		save_temporary_scope_as = mnt_fprod_cogs_bldg
+		scope:mnt_fprod_loc = { save_temporary_scope_as = mnt_fprod_cogs_loc }
+		set_local_variable = { name = mnt_fprod_cogs_prof value = local_var:mnt_fprod_b_prof }
+		mnt_company_fprod_add_bldg_cogs_wages = { MAT_OUT = mnt_fprod_mat_mo WAGE_OUT = mnt_fprod_wage_mo }
+	}
+	# Cache per-host remittance share locally so multi-building hosts compute distance only once.
+	if = {
+		limit = { mnt_ops_has_lmap_key = { MAP = mnt_fprod_host_share_map KEY = scope:mnt_fprod_host } }
+		set_local_variable = {
+			name = mnt_fprod_share
+			value = "local_variable_map(mnt_fprod_host_share_map|scope:mnt_fprod_host)"
+		}
+		set_local_variable = {
+			name = mnt_fprod_base_share
+			value = "local_variable_map(mnt_fprod_host_base_map|scope:mnt_fprod_host)"
+		}
+	}
+	else = { scope:mnt_fprod_host = { mnt_company_fprod_resolve_host_share = yes } }
+	if = {
+		limit = { local_var:mnt_fprod_share > 0 }
+		mnt_fprod_add_drag_slice = { OUT = mnt_rw_charter HI = 1 LO = local_var:mnt_fprod_base_share }
+		mnt_fprod_add_drag_slice = { OUT = mnt_rw_dist HI = local_var:mnt_fprod_base_share LO = local_var:mnt_fprod_share }
+		set_local_variable = {
+			name = mnt_fprod_b_drain_mo
+			value = { value = local_var:mnt_fprod_b_prof multiply = local_var:mnt_fprod_share min = 0 }
+		}
+		set_local_variable = { name = mnt_fprod_prev_drain value = 0 }
+		if = {
+			limit = { mnt_ops_has_lmap_key = { MAP = mnt_fprod_loc_drain_map KEY = scope:mnt_fprod_loc } }
+			set_local_variable = {
+				name = mnt_fprod_prev_drain
+				value = "local_variable_map(mnt_fprod_loc_drain_map|scope:mnt_fprod_loc)"
+			}
+		}
+		else = { add_to_local_variable_list = { name = mnt_fprod_drain_locs target = scope:mnt_fprod_loc } }
+		change_local_variable = { name = mnt_fprod_prev_drain add = local_var:mnt_fprod_b_drain_mo }
+		add_to_local_variable_map = {
+			name = mnt_fprod_loc_drain_map key = scope:mnt_fprod_loc value = local_var:mnt_fprod_prev_drain
+		}
+	}
+	else = {
+		change_local_variable = { name = mnt_rw_war add = local_var:mnt_fprod_b_prof }
+		change_local_variable = { name = mnt_fprod_co_war_blk add = 1 }
+	}
+}
+
+# Scope: location (expects mnt_fprod_loc_drain_map, local_var:mnt_fprod_collected_3mo/co_capped)
+# In/Out: executes aggregated zero-sum quarterly debit once for this host location (x3 deferred here)
+mnt_company_fprod_drain_host_location = {
+	set_local_variable = {
+		name = mnt_fprod_target_3mo
+		value = { value = "local_variable_map(mnt_fprod_loc_drain_map|this)" multiply = 3 }
+	}
+	if = {
+		limit = {
+			local_var:mnt_fprod_target_3mo > 0.01
+			has_variable = mnt_wealth_pool
+			var:mnt_wealth_pool > 1
+		}
+		# Cap each host drain at 50% of local wealth pool and 6000g total/quarter (max=ceiling, min=floor).
+		set_local_variable = {
+			name = mnt_fprod_actual_3mo
+			value = {
+				value = local_var:mnt_fprod_target_3mo
+				max = { value = var:mnt_wealth_pool multiply = 0.50 min = 0 }
+				max = { value = 6000 subtract = local_var:mnt_fprod_collected_3mo min = 0 }
+				min = 0
+			}
+		}
+		if = {
+			limit = { local_var:mnt_fprod_actual_3mo < local_var:mnt_fprod_target_3mo }
+			change_local_variable = { name = mnt_fprod_co_capped add = 1 }
+		}
+		if = {
+			limit = { local_var:mnt_fprod_actual_3mo > 0.01 }
+			mnt_wealth_take_location_wealth_split_later = { AMOUNT = local_var:mnt_fprod_actual_3mo }
+			change_local_variable = { name = mnt_fprod_collected_3mo add = local_var:mnt_fprod_actual_3mo }
+		}
+	}
+}
+
+# Scope: country (commercial company; expects local_var:mnt_rw_rem_drag)
+# In/Out: clamps local_var:$IN$ against remaining drag budget, writes $VAR$, and deducts from mnt_rw_rem_drag
+mnt_rw_clamp_step = {
+	set_variable = {
+		name = $VAR$
+		value = { value = local_var:$IN$ max = local_var:mnt_rw_rem_drag min = 0 }
+	}
+	change_local_variable = { name = mnt_rw_rem_drag subtract = var:$VAR$ }
+}
+
+# Scope: country (commercial company; expects local_var:mnt_rw_gross/repat/charter/dist/war)
+# In/Out: clamps drag breakdown waterfall against gross - repat and writes mnt_remit_live_* variables
+mnt_company_clamp_remit_drag_waterfall = {
+	set_local_variable = {
+		name = mnt_rw_tot_drag
+		value = { value = local_var:mnt_rw_gross subtract = local_var:mnt_rw_repat min = 0 }
+	}
+	set_local_variable = { name = mnt_rw_rem_drag value = local_var:mnt_rw_tot_drag }
+	mnt_rw_clamp_step = { VAR = mnt_remit_live_charter_cut IN = mnt_rw_charter }
+	mnt_rw_clamp_step = { VAR = mnt_remit_live_dist_drag IN = mnt_rw_dist }
+	mnt_rw_clamp_step = { VAR = mnt_remit_live_war_block IN = mnt_rw_war }
+	set_variable = {
+		name = mnt_remit_live_pool_cap
+		value = { value = local_var:mnt_rw_rem_drag min = 0 }
+	}
+	set_variable = { name = mnt_remit_live_total value = local_var:mnt_rw_tot_drag }
+}
+
+# Scope: building (active foreign production building with owned location; expects scope:mnt_fprod_co)
+# In/Out: queues closed-monopoly revert or accumulates factory levels and positive profit
+mnt_company_fprod_audit_one_building = {
+	# Closed (unlisted) Burgher monopolies cannot keep factories outside their overlord's realm; queue revert.
+	if = {
+		limit = {
+			local_var:mnt_fprod_co_is_closed_bm = 1
+			location.owner = { mnt_host_outside_company_realm = { CO = scope:mnt_fprod_co } }
+		}
+		add_to_local_variable_list = { name = mnt_fprod_closed_revert_bldgs target = this }
+	}
+	else = {
+		change_local_variable = { name = mnt_fprod_lvls add = building_level }
+		set_local_variable = { name = mnt_fprod_b_prof value = building_profit }
+		if = { limit = { local_var:mnt_fprod_b_prof > 0 } mnt_company_fprod_accumulate_profit_bldg = yes }
+	}
+}
+
+# Scope: any
+# In/Out: clears local host-share and location-drain audit maps and drain list
+mnt_fprod_clear_audit_maps = {
+	if = {
+		limit = { has_local_variable_map = mnt_fprod_host_share_map }
+		clear_local_variable_map = mnt_fprod_host_share_map
+	}
+	if = {
+		limit = { has_local_variable_map = mnt_fprod_host_base_map }
+		clear_local_variable_map = mnt_fprod_host_base_map
+	}
+	if = {
+		limit = { has_local_variable_map = mnt_fprod_loc_drain_map }
+		clear_local_variable_map = mnt_fprod_loc_drain_map
+	}
+	clear_local_variable_list = mnt_fprod_drain_locs
+}
+
+# Scope: country (commercial company with >= 1 active foreign factory)
+# In/Out: audits foreign factories, drains host pools zero-sum, reverts closed-monopoly buildings, and commits caches
+mnt_company_fprod_run_active_audit = {
+	save_temporary_scope_as = mnt_fprod_co
+	mnt_fprod_clear_audit_maps = yes
+	mnt_co_zero3_lvar = { A = mnt_fprod_lvls B = mnt_rw_gross C = mnt_fprod_mat_mo }
+	mnt_co_zero3_lvar = { A = mnt_fprod_wage_mo B = mnt_rw_charter C = mnt_rw_dist }
+	mnt_co_zero3_lvar = { A = mnt_rw_war B = mnt_fprod_collected_3mo C = mnt_fprod_co_capped }
+	set_local_variable = { name = mnt_fprod_co_war_blk value = 0 }
+	set_local_variable = { name = mnt_fprod_co_has_ovl value = 0 }
+	if = {
+		limit = { is_subject = yes exists = overlord }
+		set_local_variable = { name = mnt_fprod_co_has_ovl value = 1 }
+	}
+	mnt_co_set_lflag = { VAR = mnt_fprod_co_is_closed_bm TRIG = mnt_co_is_closed_burgher_monopoly }
+	mnt_co_set_lflag = { VAR = mnt_fprod_calc_ui_cogs TRIG = mnt_stock_is_human_watched }
+	mnt_remit_compute_dist_damp = { OUT = mnt_fprod_dist_damp }
+	clear_local_variable_list = mnt_fprod_closed_revert_bldgs
+	every_owned_foreign_building = {
+		limit = { mnt_fprod_is_active_owned_bldg = yes }
+		mnt_company_fprod_audit_one_building = yes
+	}
+	every_in_local_list = { variable = mnt_fprod_drain_locs mnt_company_fprod_drain_host_location = yes }
+	if = {
+		limit = { has_local_variable_list = mnt_fprod_closed_revert_bldgs }
+		every_in_local_list = {
+			variable = mnt_fprod_closed_revert_bldgs
+			limit = { mnt_fprod_convertible_building = yes }
+			mnt_fprod_convert_building_to_domestic = yes
+		}
+		clear_local_variable_list = mnt_fprod_closed_revert_bldgs
+	}
+	mnt_fprod_clear_audit_maps = yes
+	if = {
+		limit = { country_exists = this }
+		set_variable = { name = mnt_co_fprod_levels_cached value = local_var:mnt_fprod_lvls }
+		set_variable = { name = mnt_co_fprod_gross_mo value = local_var:mnt_rw_gross }
+		set_local_variable = {
+			name = mnt_fprod_repat_mo
+			value = { value = local_var:mnt_fprod_collected_3mo divide = 3 min = 0 }
+		}
+		mnt_company_sync_factory_remittance_ledger = yes
+		set_local_variable = { name = mnt_rw_repat value = local_var:mnt_fprod_repat_mo }
+		mnt_company_clamp_remit_drag_waterfall = yes
+		if = {
+			limit = { local_var:mnt_fprod_calc_ui_cogs = 1 }
+			set_variable = { name = mnt_co_live_mat_cost value = local_var:mnt_fprod_mat_mo }
+			set_variable = { name = mnt_co_live_wage_cost value = local_var:mnt_fprod_wage_mo }
+		}
+		if = {
+			limit = { local_var:mnt_fprod_lvls > 0 mnt_stock_market_debug_logging = yes }
+			set_local_variable = { name = mnt_fprod_dbg_inc value = monthly_income_total }
+			set_local_variable = { name = mnt_fprod_dbg_bal value = monthly_balance }
+			debug_log = "MNT-Company [GetCurrentYear] FPROD-REPAT company=[THIS.GetCountry.GetTag] lvls=[SCOPE.GetLocalVariable('mnt_fprod_lvls').GetValue|0] gross_mo=[SCOPE.GetLocalVariable('mnt_rw_gross').GetValue|2] repat_mo=[SCOPE.GetLocalVariable('mnt_fprod_repat_mo').GetValue|2] bal=[SCOPE.GetLocalVariable('mnt_fprod_dbg_bal').GetValue|2] eng_inc=[SCOPE.GetLocalVariable('mnt_fprod_dbg_inc').GetValue|2] collected_3mo=[SCOPE.GetLocalVariable('mnt_fprod_collected_3mo').GetValue|2] capped=[SCOPE.GetLocalVariable('mnt_fprod_co_capped').GetValue|0] war_blk=[SCOPE.GetLocalVariable('mnt_fprod_co_war_blk').GetValue|0]"
+		}
+	}
+}
+
+# Scope: country (commercial company; fired on staggered quarterly day)
+# In/Out: fast-paths 0-factory companies, audits active factories, and runs depot & factory AI
+mnt_company_fprod_run_single_company = {
+	if = {
+		limit = { country_exists = this mnt_stock_market_is_commercial_company = yes }
+		# Strip any legacy dummy mnt_company_factory_remittance buildings from older saves.
+		if = {
+			limit = { total_effective_building_levels:mnt_company_factory_remittance > 0 }
+			every_owned_foreign_building = {
+				limit = { building_type = building_type:mnt_company_factory_remittance building_level > 0 }
+				change_building_level = { value = building_level multiply = -1 }
+			}
+		}
+		if = {
+			limit = { any_owned_foreign_building = { mnt_fprod_is_active_owned_bldg = yes } }
+			mnt_company_fprod_run_active_audit = yes
+		}
+		else = { mnt_company_zero_fprod_caches = { ZERO_UI = no } }
+		if = {
+			limit = { country_exists = this }
+			if = {
+				limit = { is_ai = no }
+				mnt_stock_refresh_financial_sheets = yes
+				mnt_company_compute_revenue_breakdown = yes
+			}
+			mnt_company_expand_depots = yes
+			mnt_company_ai_manage_foreign_factories = yes
+			set_variable = { name = mnt_stock_bldg_nav_dirty value = 1 }
+		}
+	}
+}
+
+# Scope: country (commercial company)
+# In/Out: on-demand exact COGS & Factory Wages calculation for UI P&L inspection
+mnt_company_fprod_refresh_cogs_wages = {
+	if = {
+		limit = { country_exists = this mnt_stock_market_is_commercial_company = yes }
+		set_local_variable = { name = mnt_fprod_ui_mat_mo value = 0 }
+		set_local_variable = { name = mnt_fprod_ui_wage_mo value = 0 }
+		every_owned_foreign_building = {
+			limit = { mnt_fprod_is_active_owned_bldg = yes }
+			set_local_variable = { name = mnt_fprod_cogs_prof value = building_profit }
+			if = {
+				limit = { local_var:mnt_fprod_cogs_prof > 0 }
+				save_temporary_scope_as = mnt_fprod_cogs_bldg
+				location = { save_temporary_scope_as = mnt_fprod_cogs_loc }
+				mnt_company_fprod_add_bldg_cogs_wages = { MAT_OUT = mnt_fprod_ui_mat_mo WAGE_OUT = mnt_fprod_ui_wage_mo }
+			}
+		}
+		set_variable = { name = mnt_co_live_mat_cost value = local_var:mnt_fprod_ui_mat_mo }
+		set_variable = { name = mnt_co_live_wage_cost value = local_var:mnt_fprod_ui_wage_mo }
+	}
+}

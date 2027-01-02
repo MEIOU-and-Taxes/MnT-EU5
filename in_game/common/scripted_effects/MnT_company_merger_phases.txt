@@ -1,0 +1,327 @@
+﻿# Domain 3 (Companies & Foreign Production) - Merger Asset Transfer & Finalize Helpers (Step 2 & Step 3)
+
+# ==============================================================================
+# 1. Step 2: Transfer Portfolio, Charters, Notifications & Foreign Buildings
+# ==============================================================================
+
+# Scope: any
+# In/Out: clears local human-notification list and cash/shares payload maps
+mnt_merge_clear_human_notify_state = {
+	clear_local_variable_list = mnt_merge_human_notified
+	if = { limit = { has_local_variable_map = mnt_merge_h_cash } clear_local_variable_map = mnt_merge_h_cash }
+	if = { limit = { has_local_variable_map = mnt_merge_h_sh } clear_local_variable_map = mnt_merge_h_sh }
+}
+
+# Scope: country (human recipient; expects scope:mnt_merge_target, scope:mnt_merge_acquirer)
+# In/Out: sets event payload scopes and fires mnt_stock_ev.7
+mnt_merge_fire_ev7 = {
+	scope:mnt_merge_target = { save_scope_as = mnt_ev_co }
+	scope:mnt_merge_acquirer = { save_scope_as = mnt_ev_acquirer }
+	save_scope_value_as = { name = mnt_ev_ma_role value = $ROLE$ }
+	save_scope_value_as = { name = mnt_ev_ma_cash value = $CASH$ }
+	save_scope_value_as = { name = mnt_ev_ma_shares value = $SHARES$ }
+	trigger_event_non_silently = { id = mnt_stock_ev.7 }
+}
+
+# Scope: country (charter host; expects scope:mnt_merge_target, scope:mnt_merge_acquirer, scope:mnt_merge_payer)
+# In/Out: grants inherited commercial charter to acquirer and alerts human host if not already notified
+mnt_merge_inherit_one_charter = {
+	create_relation = { first = this second = scope:mnt_merge_acquirer type = relation_type:mnt_commercial_charter }
+	change_local_variable = { name = mnt_merge_charters_moved add = 1 }
+	if = {
+		limit = {
+			is_ai = no
+			NOR = { this = scope:mnt_merge_payer has_variable = mnt_stock_mute_minor_alerts }
+			NOT = { is_target_in_local_variable_list = { name = mnt_merge_human_notified target = this } }
+		}
+		mnt_merge_fire_ev7 = { ROLE = 3 CASH = 0 SHARES = 0 }
+	}
+}
+
+# Scope: country (human shareholder; expects scope:mnt_merge_target, scope:mnt_merge_acquirer)
+# In/Out: sends mnt_stock_ev.7 payout/equity-swap notice to this human Crown shareholder
+mnt_merge_notify_one_human_sh = {
+	mnt_co_zero3_lvar = { A = mnt_ma_h_c B = mnt_ma_h_s C = mnt_ma_role }
+	if = {
+		limit = { mnt_ops_has_lmap_key = { MAP = mnt_merge_h_cash KEY = this } }
+		set_local_variable = { name = mnt_ma_h_c value = "local_variable_map(mnt_merge_h_cash|this)" }
+	}
+	if = {
+		limit = { mnt_ops_has_lmap_key = { MAP = mnt_merge_h_sh KEY = this } }
+		set_local_variable = { name = mnt_ma_h_s value = "local_variable_map(mnt_merge_h_sh|this)" }
+	}
+	# Event role codes for mnt_stock_ev.7: 1 = cash buyout, 2 = equity swap, 3 = inherited charter host.
+	if = {
+		limit = { local_var:mnt_ma_h_s > 0 }
+		set_local_variable = { name = mnt_ma_role value = 2 }
+	}
+	else = { set_local_variable = { name = mnt_ma_role value = 1 } }
+	mnt_merge_fire_ev7 = { ROLE = local_var:mnt_ma_role CASH = local_var:mnt_ma_h_c SHARES = local_var:mnt_ma_h_s }
+}
+
+# Scope: country (target; expects scope:mnt_merge_target, scope:mnt_merge_acquirer, scope:mnt_merge_payer)
+# In/Out: notifies affected human shareholders, clears notification maps, and prunes active human orders
+mnt_merge_notify_humans_and_prune_orders = {
+	if = {
+		limit = { has_local_variable_list = mnt_merge_human_notified }
+		every_in_local_list = {
+			variable = mnt_merge_human_notified
+			limit = {
+				country_exists = this is_ai = no
+				NOR = { has_variable = mnt_stock_mute_minor_alerts this = scope:mnt_merge_payer }
+			}
+			mnt_merge_notify_one_human_sh = yes
+		}
+	}
+	mnt_merge_clear_human_notify_state = yes
+	if = {
+		limit = { has_global_variable_list = mnt_stock_human_countries }
+		every_in_global_list = {
+			variable = mnt_stock_human_countries
+			limit = {
+				country_exists = this has_variable_list = mnt_stock_active_orders
+				is_target_in_variable_list = { name = mnt_stock_active_orders target = scope:mnt_merge_target }
+			}
+			remove_list_variable = { name = mnt_stock_active_orders target = scope:mnt_merge_target }
+		}
+	}
+}
+
+# Scope: building (expects scope:mnt_merge_loc, scope:mnt_merge_acquirer, scope:owner = acquirer,
+# local_var:mnt_merge_host_ok, local_var:mnt_merge_acq_has_hq)
+# In/Out: computes acquirer cap headroom, transfers permitted levels to acquirer, then strips target level
+mnt_merge_transfer_one_building = {
+	set_local_variable = { name = mnt_merge_bldg_lvl value = building_level }
+	building_type = { save_temporary_scope_as = mnt_merge_bldg_type }
+	set_local_variable = { name = mnt_merge_is_fprod value = 0 }
+	if = {
+		limit = { building_type = { has_tag = mnt_foreign_prod_building } }
+		set_local_variable = { name = mnt_merge_is_fprod value = 1 }
+		change_local_variable = { name = mnt_merge_fprod_tot add = local_var:mnt_merge_bldg_lvl }
+	}
+	# Evaluate metadata and transfer BEFORE stripping level to 0 (avoids invalidated building scope).
+	if = {
+		limit = {
+			local_var:mnt_merge_host_ok = 1
+			# Skip legacy remittance dummy buildings and a second HQ if acquirer already holds one.
+			NOT = { building_type = building_type:mnt_company_factory_remittance }
+			NAND = { building_type = building_type:mnt_company_headquarters local_var:mnt_merge_acq_has_hq = 1 }
+		}
+		set_local_variable = { name = mnt_merge_acq_lvl value = 0 }
+		set_local_variable = { name = mnt_merge_bldg_cap value = building_max_level }
+		if = {
+			limit = {
+				OR = {
+					building_type = building_type:mnt_company_headquarters
+					building_type = building_type:mnt_company_entrepot
+				}
+			}
+			set_local_variable = { name = mnt_merge_bldg_cap value = 1 }
+		}
+		else_if = {
+			limit = { building_type = building_type:mnt_company_counting_house }
+			scope:mnt_merge_loc = { set_local_variable = { name = mnt_merge_bldg_cap value = mnt_company_depot_max_level } }
+		}
+		else_if = {
+			limit = { local_var:mnt_merge_is_fprod = 1 mnt_merge_bldg_is_rgo_cap_type = yes }
+			scope:mnt_merge_loc = { set_local_variable = { name = mnt_merge_bldg_cap value = mnt_foreign_rgo_max_level } }
+		}
+		else_if = {
+			limit = { local_var:mnt_merge_is_fprod = 1 }
+			scope:mnt_merge_loc = { set_local_variable = { name = mnt_merge_bldg_cap value = mnt_foreign_prod_max_level } }
+		}
+		scope:mnt_merge_loc = {
+			every_foreign_buildings_in_location = {
+				limit = { is_building_owned_by = scope:mnt_merge_acquirer building_type = scope:mnt_merge_bldg_type }
+				change_local_variable = { name = mnt_merge_acq_lvl add = building_level }
+				change_local_variable = { name = mnt_merge_acq_lvl add = building_levels_under_construction }
+			}
+		}
+		# Transfer only acquirer cap headroom, clamped to [0, target level] (min=floor, max=ceiling).
+		set_local_variable = {
+			name = mnt_merge_xfer_lvl
+			value = {
+				value = local_var:mnt_merge_bldg_cap subtract = local_var:mnt_merge_acq_lvl
+				max = local_var:mnt_merge_bldg_lvl min = 0
+			}
+		}
+		if = {
+			limit = { local_var:mnt_merge_xfer_lvl > 0 }
+			if = {
+				limit = { building_type = building_type:mnt_company_headquarters }
+				set_local_variable = { name = mnt_merge_acq_has_hq value = 1 }
+			}
+			if = {
+				limit = { local_var:mnt_merge_is_fprod = 1 }
+				change_local_variable = { name = mnt_merge_fprod_mov add = local_var:mnt_merge_xfer_lvl }
+			}
+			scope:mnt_merge_loc = {
+				change_building_level_in_location = {
+					building = scope:mnt_merge_bldg_type
+					value = local_var:mnt_merge_xfer_lvl
+					owner = scope:mnt_merge_acquirer
+				}
+			}
+			change_local_variable = { name = mnt_merge_bldgs_moved add = local_var:mnt_merge_xfer_lvl }
+		}
+	}
+	change_building_level = { value = local_var:mnt_merge_bldg_lvl multiply = -1 }
+}
+
+# Scope: location (expects scope:mnt_merge_target, scope:mnt_merge_acquirer)
+# In/Out: transfers cap-clamped target buildings in this location to acquirer and strips target levels
+mnt_merge_transfer_loc_buildings = {
+	save_temporary_scope_as = mnt_merge_loc
+	set_local_variable = { name = mnt_merge_host_ok value = 1 }
+	if = {
+		limit = { owner = { mnt_host_blocks_company = { CO = scope:mnt_merge_acquirer } } }
+		set_local_variable = { name = mnt_merge_host_ok value = 0 }
+	}
+	else_if = {
+		limit = {
+			scope:mnt_merge_acquirer = { mnt_co_is_closed_burgher_monopoly = yes }
+			owner = { mnt_host_outside_company_realm = { CO = scope:mnt_merge_acquirer } }
+		}
+		set_local_variable = { name = mnt_merge_host_ok value = 0 }
+	}
+	clear_local_variable_list = mnt_merge_bldgs
+	every_foreign_buildings_in_location = {
+		limit = { is_building_owned_by = scope:mnt_merge_target building_level > 0 }
+		add_to_local_variable_list = { name = mnt_merge_bldgs target = this }
+	}
+	every_in_local_list = {
+		variable = mnt_merge_bldgs
+		limit = { is_building_owned_by = scope:mnt_merge_target building_level > 0 }
+		mnt_merge_transfer_one_building = yes
+	}
+	clear_local_variable_list = mnt_merge_bldgs
+}
+
+# Scope: country (target; expects scope:mnt_merge_acquirer, scope:mnt_merge_payer)
+# In/Out: transfers portfolio, charters, human alerts, overlord tracking, buildings, and target fprod totals
+mnt_merge_transfer_target_assets = {
+	save_temporary_scope_as = mnt_stock_port_from
+	scope:mnt_merge_acquirer = { save_temporary_scope_as = mnt_stock_port_to }
+	mnt_stock_transfer_country_portfolio = yes
+	mnt_co_zero3_lvar = { A = mnt_merge_fprod_tot B = mnt_merge_fprod_mov C = mnt_merge_had_owner_sc }
+	# Inherit Commercial Charters BEFORE stripping buildings (building tags may dissolve upon losing last building).
+	scope:mnt_merge_acquirer = { set_variable = { name = mnt_cc_skip_offer_cb value = 1 } }
+	if = {
+		limit = { scope:mnt_merge_acquirer = { NOT = { mnt_co_is_closed_burgher_monopoly = yes } } }
+		every_related_country = {
+			type = mnt_commercial_charter
+			limit = { mnt_merge_charter_host_inheritable = yes }
+			mnt_merge_inherit_one_charter = yes
+		}
+	}
+	scope:mnt_merge_acquirer = { remove_variable = mnt_cc_skip_offer_cb }
+	mnt_merge_notify_humans_and_prune_orders = yes
+	# Clean up overlord trade_company_subjects / trade_company_regions BEFORE stripping buildings.
+	if = {
+		limit = { overlord ?= { country_exists = this } }
+		overlord = { save_temporary_scope_as = mnt_tc_old_ovl }
+		mnt_co_remove_tc_subject_and_region = yes
+	}
+	# Hoist scope:owner = acquirer once across all transferred buildings instead of per building.
+	mnt_co_save_opt_scope = { SC = owner BAK = mnt_merge_prev_owner FLAG = mnt_merge_had_owner_sc }
+	scope:mnt_merge_acquirer = { save_temporary_scope_as = owner }
+	# Snapshot locations into a local list before mutating buildings so iteration stays safe.
+	clear_local_variable_list = mnt_merge_locs
+	every_owned_foreign_building_location = {
+		limit = { exists = owner }
+		add_to_local_variable_list = { name = mnt_merge_locs target = this }
+	}
+	every_in_local_list = {
+		variable = mnt_merge_locs
+		limit = { exists = owner }
+		mnt_merge_transfer_loc_buildings = yes
+	}
+	clear_local_variable_list = mnt_merge_locs
+	mnt_co_restore_opt_scope = { SC = owner BAK = mnt_merge_prev_owner FLAG = mnt_merge_had_owner_sc }
+	# Pro-rate target monthly remittance by the fraction of fprod levels that actually fit under caps.
+	if = {
+		limit = {
+			local_var:mnt_merge_fprod_tot > 0
+			local_var:mnt_merge_fprod_mov > 0
+			local_var:mnt_merge_tgt_repat > 0
+		}
+		change_local_variable = {
+			name = mnt_fprod_repat_mo
+			add = {
+				value = local_var:mnt_merge_tgt_repat multiply = local_var:mnt_merge_fprod_mov
+				divide = local_var:mnt_merge_fprod_tot min = 0
+			}
+		}
+	}
+}
+
+# ==============================================================================
+# 2. Step 3: Acquirer Remittance Merge, Annexation & Sheet Refresh
+# ==============================================================================
+
+# Scope: country (acquirer; expects local_var:mnt_merge_fprod_mov, local_var:mnt_merge_fprod_tot)
+# In/Out: ensures $VAR$ exists (0 default) and adds scaled local_var:$SRC$ * fprod_mov / fprod_tot
+mnt_merge_add_scaled_var = {
+	mnt_bank_ensure_var_zero = { VAR = $VAR$ }
+	if = {
+		limit = { local_var:$SRC$ > 0 }
+		change_variable = {
+			name = $VAR$
+			add = {
+				value = local_var:$SRC$ multiply = local_var:mnt_merge_fprod_mov
+				divide = local_var:mnt_merge_fprod_tot min = 0
+			}
+		}
+	}
+}
+
+# Scope: country (acquirer; expects scope:mnt_merge_target)
+# In/Out: annexes absorbed tag, merges remittance/costs & financial sheets, logs COMPANY-MERGER
+mnt_merge_finalize_acquirer = {
+	set_variable = { name = mnt_company_merger_cd value = 1 days = 360 }
+	if = {
+		limit = { scope:mnt_merge_target = { country_exists = this } }
+		annex_country = { country = scope:mnt_merge_target reason = Diplomatic }
+	}
+	set_variable = { name = mnt_stock_bldg_nav_dirty value = 1 }
+	mnt_company_sync_factory_remittance_ledger = yes
+	if = {
+		limit = { local_var:mnt_merge_fprod_tot > 0 local_var:mnt_merge_fprod_mov > 0 }
+		mnt_bank_ensure_var_zero = { VAR = mnt_co_fprod_levels_cached }
+		change_variable = { name = mnt_co_fprod_levels_cached add = local_var:mnt_merge_fprod_mov }
+		mnt_merge_add_scaled_var = { VAR = mnt_co_fprod_gross_mo SRC = mnt_merge_tgt_gross }
+		if = {
+			limit = {
+				has_variable = mnt_co_foreign_prod_profit_cached
+				var:mnt_co_fprod_gross_mo < var:mnt_co_foreign_prod_profit_cached
+			}
+			set_variable = { name = mnt_co_fprod_gross_mo value = var:mnt_co_foreign_prod_profit_cached }
+		}
+		# Re-clamp merged drag breakdown against merged gross minus net remittance.
+		mnt_merge_add_scaled_var = { VAR = mnt_remit_live_charter_cut SRC = mnt_merge_tgt_charter }
+		mnt_merge_add_scaled_var = { VAR = mnt_remit_live_dist_drag SRC = mnt_merge_tgt_dist }
+		mnt_merge_add_scaled_var = { VAR = mnt_remit_live_war_block SRC = mnt_merge_tgt_war }
+		set_local_variable = { name = mnt_rw_gross value = var:mnt_co_fprod_gross_mo }
+		set_local_variable = { name = mnt_rw_repat value = local_var:mnt_fprod_repat_mo }
+		set_local_variable = { name = mnt_rw_charter value = var:mnt_remit_live_charter_cut }
+		set_local_variable = { name = mnt_rw_dist value = var:mnt_remit_live_dist_drag }
+		set_local_variable = { name = mnt_rw_war value = var:mnt_remit_live_war_block }
+		mnt_company_clamp_remit_drag_waterfall = yes
+		mnt_merge_add_scaled_var = { VAR = mnt_co_live_mat_cost SRC = mnt_merge_tgt_mat }
+		mnt_merge_add_scaled_var = { VAR = mnt_co_live_wage_cost SRC = mnt_merge_tgt_wage }
+	}
+	set_variable = {
+		name = mnt_stock_market_cap
+		value = {
+			value = mnt_stock_current_share_price
+			multiply = { value = var:mnt_stock_total_shares min = 1 }
+			max = 100000000
+		}
+	}
+	mnt_stock_refresh_financial_sheets = yes
+	mnt_stock_refresh_investor_summary = yes
+	if = {
+		limit = { mnt_stock_market_debug_logging = yes }
+		debug_log = "MNT-Company [GetCurrentYear] COMPANY-MERGER mode=[SCOPE.GetLocalVariable('mnt_merge_mode').GetValue|0] channel=[SCOPE.GetLocalVariable('mnt_merge_channel').GetValue|0] acquirer=[THIS.GetCountry.GetTag] bldgs=[SCOPE.GetLocalVariable('mnt_merge_bldgs_moved').GetValue|0] charters=[SCOPE.GetLocalVariable('mnt_merge_charters_moved').GetValue|0] cash=[SCOPE.GetLocalVariable('mnt_merge_cash_moved').GetValue|1] loan=[SCOPE.GetLocalVariable('mnt_merge_loan_amt').GetValue|0] eq_sh=[SCOPE.GetLocalVariable('mnt_merge_eq_minted').GetValue|0] payout=[SCOPE.GetLocalVariable('mnt_merge_paid_out').GetValue|1] remit_after=[SCOPE.GetLocalVariable('mnt_fprod_repat_mo').GetValue|2]"
+	}
+}

@@ -1,0 +1,400 @@
+﻿# Domain 3 (Companies & Foreign Production) - Merger Financing & Buyout Helpers (Step 1)
+
+# ==============================================================================
+# 1. Step 1A: Mode 2 Supermajority Merger Minority Buyout
+# ==============================================================================
+
+# Scope: country (target; expects scope:mnt_merge_sh)
+# In/Out: loads scope:mnt_merge_sh share count into local_var:mnt_merge_sh_held and runs $OP$ = yes if present
+mnt_merge_dispatch_ext_sh = {
+	if = {
+		limit = { is_key_in_variable_map = { name = mnt_stock_shares_map target = scope:mnt_merge_sh } }
+		set_local_variable = { name = mnt_merge_sh_held value = "variable_map(mnt_stock_shares_map|scope:mnt_merge_sh)" }
+		$OP$ = yes
+	}
+}
+
+# Scope: country (target; expects scope:mnt_merge_acquirer, scope:mnt_merge_payer)
+# In/Out: runs $OP$ on target per external country shareholder (scope:mnt_merge_sh, local_var:mnt_merge_sh_held)
+mnt_merge_for_ext_country_sh = {
+	if = {
+		limit = { has_variable_map = mnt_stock_shares_map }
+		every_in_list = {
+			variable = mnt_stock_shareholders
+			limit = {
+				country_exists = this
+				NOR = { this = scope:mnt_merge_target this = scope:mnt_merge_acquirer }
+				# Mode 2 (EXCL_PAYER=yes) skips the payer so it does not buy out its own stake.
+				NAND = { always = $EXCL_PAYER$ this = scope:mnt_merge_payer }
+			}
+			save_temporary_scope_as = mnt_merge_sh
+			scope:mnt_merge_target = { mnt_merge_dispatch_ext_sh = { OP = $OP$ } }
+		}
+	}
+}
+
+# Scope: country (target)
+# In/Out: dispatches 3-estate merger helper $OP$ across burgher, noble, and commoner estates
+mnt_merge_for_3_estates = {
+	$OP$ = { PREFIX = burgher ESTATE = estate_type:burghers_estate GETTER = mnt_stock_get_burgher_shares }
+	$OP$ = { PREFIX = noble ESTATE = estate_type:nobles_estate GETTER = mnt_stock_get_noble_shares }
+	$OP$ = { PREFIX = commoner ESTATE = estate_type:peasants_estate GETTER = mnt_stock_get_commoner_shares }
+}
+
+# Scope: country (target)
+# In/Out: adapter counting one estate's shares into local_var:mnt_merge_ext_sh_cnt
+mnt_merge_est_count_op = {
+	mnt_stock_merger_estate_count_shares = { PREFIX = $PREFIX$ ESTATE = $ESTATE$
+		GETTER = $GETTER$ SUM_VAR = mnt_merge_ext_sh_cnt }
+}
+
+# Scope: country (target)
+# In/Out: adapter executing one estate's equity swap via mnt_stock_set_estate_holding_core
+mnt_merge_est_eqswap_op = {
+	mnt_stock_merger_estate_eqswap = { PREFIX = $PREFIX$ ESTATE = $ESTATE$ GETTER = $GETTER$ }
+}
+
+# Scope: country (target; expects local_var:mnt_merge_sh_held)
+# In/Out: adds preloaded country share count to local_var:mnt_merge_ext_sh_cnt
+mnt_merge_add_country_sh = { change_local_variable = { name = mnt_merge_ext_sh_cnt add = local_var:mnt_merge_sh_held } }
+
+# Scope: any
+# In/Out: returns unpaid dust ($POOL$ - $PAID$, if > 0.01) to $RECEIVER$
+mnt_merge_return_unpaid_dust = {
+	set_local_variable = {
+		name = mnt_merge_dust
+		value = { value = local_var:$POOL$ subtract = local_var:$PAID$ min = 0 }
+	}
+	if = {
+		limit = { local_var:mnt_merge_dust > 0.01 }
+		$RECEIVER$ = { add_gold = local_var:mnt_merge_dust }
+	}
+}
+
+# Scope: country (target)
+# In/Out: drains positive target treasury gold into local_var:mnt_merge_cash_moved
+mnt_merge_drain_target_cash = {
+	if = {
+		limit = { gold > 0 }
+		set_local_variable = { name = mnt_merge_cash_moved value = gold }
+		set_gold = 0
+	}
+}
+
+# Scope: any
+# In/Out: records human notification and payout payload ($MAP$ = $VAL$) when $WHO$ is a human country
+mnt_merge_record_human_payout = {
+	if = {
+		limit = { $WHO$ = { is_ai = no } }
+		mnt_co_add_unique_local_list = { LIST = mnt_merge_human_notified TARGET = $WHO$ }
+		add_to_local_variable_map = { name = $MAP$ key = $WHO$ value = $VAL$ }
+	}
+}
+
+# Scope: country (target; expects scope:mnt_merge_acquirer, scope:mnt_merge_payer)
+# In/Out: sums all external country & estate shares into local_var:mnt_merge_ext_sh_cnt
+mnt_merge_count_ext_shares = {
+	set_local_variable = { name = mnt_merge_ext_sh_cnt value = 0 }
+	mnt_merge_for_ext_country_sh = { EXCL_PAYER = $EXCL_PAYER$ OP = mnt_merge_add_country_sh }
+	mnt_merge_for_3_estates = { OP = mnt_merge_est_count_op }
+}
+
+# Scope: country (target; expects scope:mnt_merge_sh, local_var:mnt_merge_sh_held, local_var:mnt_merge_pps)
+# In/Out: pays market-price buyout cash to country shareholder scope:mnt_merge_sh
+mnt_merge_mode2_pay_one_country_sh = {
+	set_local_variable = {
+		name = mnt_merge_sh_pay
+		value = { value = local_var:mnt_merge_sh_held multiply = local_var:mnt_merge_pps min = 0 }
+	}
+	if = {
+		limit = { local_var:mnt_merge_sh_pay > 0 }
+		change_local_variable = { name = mnt_merge_paid_out add = local_var:mnt_merge_sh_pay }
+		scope:mnt_merge_sh = { add_gold = local_var:mnt_merge_sh_pay }
+		mnt_merge_record_human_payout = { WHO = scope:mnt_merge_sh MAP = mnt_merge_h_cash VAL = local_var:mnt_merge_sh_pay }
+	}
+}
+
+# Scope: global (expects scope:mnt_merge_acquirer, scope:mnt_merge_target, scope:mnt_merge_payer)
+# In/Out: executes Mode 2 supermajority minority buyout and sets local_var:mnt_merge_proceed = 1 on success
+mnt_merge_exec_mode2 = {
+	scope:mnt_merge_target = {
+		set_local_variable = { name = mnt_merge_pps value = mnt_stock_current_share_price }
+		mnt_merge_count_ext_shares = { EXCL_PAYER = yes }
+		# Unplaced public_float shares retire at 0g (never burn real gold).
+		set_local_variable = {
+			name = mnt_merge_min_cost
+			value = { value = local_var:mnt_merge_ext_sh_cnt multiply = local_var:mnt_merge_pps min = 0 }
+		}
+	}
+	if = {
+		limit = { scope:mnt_merge_payer = { gold >= local_var:mnt_merge_min_cost } }
+		set_local_variable = { name = mnt_merge_proceed value = 1 }
+		if = {
+			limit = { local_var:mnt_merge_min_cost > 0 }
+			scope:mnt_merge_payer = { add_gold = { value = local_var:mnt_merge_min_cost multiply = -1 } }
+			scope:mnt_merge_target = {
+				mnt_merge_for_ext_country_sh = { EXCL_PAYER = yes OP = mnt_merge_mode2_pay_one_country_sh }
+				mnt_merge_for_3_estates = { OP = mnt_stock_merger_estate_pay_shares }
+			}
+			mnt_merge_return_unpaid_dust = {
+				POOL = mnt_merge_min_cost PAID = mnt_merge_paid_out
+				RECEIVER = scope:mnt_merge_payer
+			}
+		}
+		scope:mnt_merge_target = {
+			mnt_merge_drain_target_cash = yes
+			if = {
+				limit = { local_var:mnt_merge_cash_moved > 0 }
+				scope:mnt_merge_acquirer = { add_gold = local_var:mnt_merge_cash_moved }
+			}
+			# Run buyout teardown with pool=0 to clear share maps after direct cash payouts above.
+			set_local_variable = { name = mnt_stock_buyout_pool value = 0 }
+			mnt_stock_distribute_buyout_proceeds = yes
+		}
+	}
+}
+
+# ==============================================================================
+# 2. Step 1B: Mode 1 Distressed Acquisition (Cash / Bank LBO / Equity Swap)
+# ==============================================================================
+
+# Scope: country (LBO bank; expects scope:mnt_merge_acquirer,
+# local_var:mnt_lbo_need/rate/pre_gold, local_var:mnt_merge_offer)
+# In/Out: recalls liquidity if needed, issues tranched LBO loan, and records outcome
+mnt_merge_mode1_lbo_bank_lend = {
+	mnt_co_bank_ensure_gold_silent = { NEED = local_var:mnt_lbo_need BUF = 50 }
+	if = {
+		limit = { gold >= local_var:mnt_lbo_need }
+		scope:mnt_merge_acquirer = { save_temporary_scope_as = mnt_tl_borrower }
+		set_local_variable = { name = mnt_tl_total_amt value = local_var:mnt_lbo_need }
+		set_local_variable = { name = mnt_tl_rate value = local_var:mnt_lbo_rate }
+		mnt_bank_give_tranched_loan = yes
+		set_local_variable = { name = mnt_lbo_post_gold value = scope:mnt_merge_acquirer.gold }
+		if = {
+			limit = { local_var:mnt_lbo_post_gold > local_var:mnt_lbo_pre_gold }
+			mnt_bank_ai_init_telemetry = yes
+			change_variable = { name = mnt_bank_ytd_loans add = 1 }
+			set_local_variable = { name = mnt_lbo_loan_given value = 1 }
+			set_local_variable = {
+				name = mnt_merge_loan_amt
+				value = { value = local_var:mnt_lbo_post_gold subtract = local_var:mnt_lbo_pre_gold min = 0 }
+			}
+			# Only commit Channel 2 when full buyout gold was delivered; if partial, allow Channel 3 fallback.
+			if = {
+				limit = { local_var:mnt_lbo_post_gold >= local_var:mnt_merge_offer }
+				set_local_variable = { name = mnt_merge_channel value = 2 }
+			}
+		}
+	}
+}
+
+# Scope: global (expects scope:mnt_merge_acquirer, local_var:mnt_merge_offer)
+# In/Out: attempts Bank-Syndicated LBO financing via richest eligible independent bank
+mnt_merge_mode1_try_lbo = {
+	# Borrow offer + 80g operating buffer minus cash on hand, clamped to [40, 400] (min=floor, max=ceiling).
+	set_local_variable = {
+		name = mnt_lbo_need
+		value = {
+			value = local_var:mnt_merge_offer add = 80 subtract = scope:mnt_merge_acquirer.gold
+			min = 40 max = 400
+		}
+	}
+	set_local_variable = { name = mnt_lbo_bank_ok value = 0 }
+	mnt_ensure_all_banks_list = yes
+	ordered_in_global_list = {
+		variable = mnt_all_banks
+		limit = {
+			mnt_co_solvent_independent_ai_bank = yes
+			NOT = { is_at_war_with = scope:mnt_merge_acquirer }
+			# Require >= 400g bank capital headroom above the LBO loan.
+			mnt_bank_total_capital >= { value = local_var:mnt_lbo_need add = 400 }
+			within_diplomatic_range = scope:mnt_merge_acquirer
+		}
+		order_by = mnt_bank_total_capital
+		max = 1 check_range_bounds = no
+		save_temporary_scope_as = mnt_lbo_bank
+		set_local_variable = { name = mnt_lbo_bank_ok value = 1 }
+	}
+	if = {
+		limit = { local_var:mnt_lbo_bank_ok = 1 exists = scope:mnt_lbo_bank }
+		set_local_variable = {
+			name = mnt_lbo_rate
+			value = { value = scope:mnt_merge_acquirer.estate_loan_interest min = 0.02 max = 0.12 }
+		}
+		set_local_variable = { name = mnt_lbo_pre_gold value = scope:mnt_merge_acquirer.gold }
+		set_local_variable = { name = mnt_lbo_loan_given value = 0 }
+		scope:mnt_lbo_bank = { mnt_merge_mode1_lbo_bank_lend = yes }
+		if = {
+			limit = { local_var:mnt_lbo_loan_given = 1 }
+			scope:mnt_lbo_bank = { save_temporary_scope_as = mnt_creditor_bank }
+			scope:mnt_merge_acquirer = { mnt_bank_register_active_creditor = yes }
+		}
+	}
+}
+
+# Scope: country (target; expects scope:mnt_merge_acquirer, local_var:mnt_merge_pool_base)
+# In/Out: drains target cash, distributes buyout pool to shareholders, returns unpaid dust to acquirer
+mnt_merge_mode1_distribute_pool = {
+	mnt_merge_drain_target_cash = yes
+	set_local_variable = {
+		name = mnt_stock_buyout_pool
+		value = { value = local_var:mnt_merge_pool_base add = local_var:mnt_merge_cash_moved min = 0 }
+	}
+	set_local_variable = { name = mnt_stock_buyout_paid value = 0 }
+	set_local_variable = { name = mnt_merge_track_human_payout value = 1 }
+	mnt_stock_distribute_buyout_proceeds = yes
+	remove_local_variable = mnt_merge_track_human_payout
+	set_local_variable = { name = mnt_merge_paid_out value = local_var:mnt_stock_buyout_paid }
+	# Conserve real gold: unpaid founder/float portion returns to acquirer.
+	mnt_merge_return_unpaid_dust = {
+		POOL = mnt_stock_buyout_pool PAID = mnt_stock_buyout_paid
+		RECEIVER = scope:mnt_merge_acquirer
+	}
+}
+
+# Scope: country (target; expects scope:mnt_merge_sh, scope:mnt_merge_acquirer,
+# local_var:mnt_merge_sh_held, local_var:mnt_eq_pool_sh)
+# In/Out: mints proportional acquirer shares for country shareholder scope:mnt_merge_sh
+mnt_merge_mode1_eqswap_grant_country = {
+	if = {
+		limit = { mnt_stock_has_total_shares = yes }
+		set_local_variable = {
+			name = mnt_eq_grant
+			value = {
+				value = local_var:mnt_merge_sh_held multiply = local_var:mnt_eq_pool_sh
+				divide = var:mnt_stock_total_shares floor = yes min = 0
+			}
+		}
+		if = {
+			limit = { local_var:mnt_eq_grant >= 1 }
+			change_local_variable = { name = mnt_merge_eq_minted add = local_var:mnt_eq_grant }
+			scope:mnt_merge_acquirer = {
+				mnt_co_add_holder_shares = { HOLDER = scope:mnt_merge_sh DELTA = local_var:mnt_eq_grant }
+			}
+			mnt_merge_record_human_payout = { WHO = scope:mnt_merge_sh MAP = mnt_merge_h_sh VAL = local_var:mnt_eq_grant }
+			add_to_local_variable_list = { name = mnt_merge_eq_refresh_list target = scope:mnt_merge_sh }
+		}
+	}
+}
+
+# Scope: global (expects scope:mnt_merge_acquirer, scope:mnt_merge_target, local_var:mnt_merge_offer)
+# In/Out: executes Channel 3 Stock-for-Stock Equity Swap (25% cash sweetener + minted acquirer shares)
+mnt_merge_mode1_exec_eqswap = {
+	# Cash sweetener is 25% of acquirer gold, floored at 15g and capped at offer (min=floor, max=ceiling).
+	set_local_variable = {
+		name = mnt_eq_cash_sweet
+		value = {
+			value = scope:mnt_merge_acquirer.gold multiply = 0.25
+			max = local_var:mnt_merge_offer min = 15
+		}
+	}
+	set_local_variable = {
+		name = mnt_eq_val
+		value = { value = local_var:mnt_merge_offer subtract = local_var:mnt_eq_cash_sweet min = 20 }
+	}
+	# Mint shares for remaining offer value at acquirer price (floor 0.5g), clamped to [5, 200] shares.
+	set_local_variable = {
+		name = mnt_eq_pool_sh
+		value = {
+			value = local_var:mnt_eq_val
+			divide = { value = scope:mnt_merge_acquirer.var:mnt_stock_share_price min = 0.5 }
+			round = yes
+			min = 5
+			max = 200
+		}
+	}
+	scope:mnt_merge_target = { mnt_merge_count_ext_shares = { EXCL_PAYER = no } }
+	if = {
+		limit = { scope:mnt_merge_acquirer = { gold >= local_var:mnt_eq_cash_sweet } }
+		set_local_variable = { name = mnt_merge_proceed value = 1 }
+		scope:mnt_merge_acquirer = { add_gold = { value = local_var:mnt_eq_cash_sweet multiply = -1 } }
+		clear_local_variable_list = mnt_merge_eq_refresh_list
+		if = {
+			limit = { local_var:mnt_merge_ext_sh_cnt > 0 }
+			# Defer per-investor summary refreshes until after annexation and market_cap updates.
+			set_local_variable = { name = mnt_stock_defer_inv_refresh value = 1 }
+			scope:mnt_merge_target = {
+				mnt_merge_for_ext_country_sh = { EXCL_PAYER = no OP = mnt_merge_mode1_eqswap_grant_country }
+				mnt_merge_for_3_estates = { OP = mnt_merge_est_eqswap_op }
+			}
+			remove_local_variable = mnt_stock_defer_inv_refresh
+		}
+		if = {
+			limit = { local_var:mnt_merge_eq_minted > 0 }
+			scope:mnt_merge_acquirer = {
+				change_variable = { name = mnt_stock_total_shares add = local_var:mnt_merge_eq_minted }
+				mnt_stock_refresh_shareholder_pcts = yes
+				mnt_stock_sort_shareholders_and_pie = yes
+			}
+		}
+		set_local_variable = { name = mnt_merge_pool_base value = local_var:mnt_eq_cash_sweet }
+		scope:mnt_merge_target = { mnt_merge_mode1_distribute_pool = yes }
+	}
+}
+
+# Scope: global (expects scope:mnt_merge_acquirer, scope:mnt_merge_target)
+# In/Out: executes Mode 1 distressed acquisition across Cash (1), Bank LBO (2), or Equity Swap (3)
+mnt_merge_exec_mode1 = {
+	scope:mnt_merge_target = {
+		set_local_variable = { name = mnt_merge_tgt_lvls value = 0 }
+		every_owned_foreign_building = {
+			limit = { building_level > 0 NOT = { building_type = building_type:mnt_company_factory_remittance } }
+			change_local_variable = { name = mnt_merge_tgt_lvls add = building_level }
+		}
+		# Offer is 15g/level clamped to [60, 450], raised to 15% of market cap if higher (still capped at 450g).
+		set_local_variable = {
+			name = mnt_merge_offer
+			value = {
+				value = local_var:mnt_merge_tgt_lvls multiply = 15
+				min = 60 max = 450
+			}
+		}
+		if = {
+			limit = { has_variable = mnt_stock_market_cap var:mnt_stock_market_cap > 0 }
+			set_local_variable = {
+				name = mnt_merge_offer
+				value = {
+					value = var:mnt_stock_market_cap multiply = 0.15
+					min = local_var:mnt_merge_offer max = 450
+				}
+			}
+		}
+	}
+
+	# Channel 1: Direct Cash Buyout (acquirer keeps >= 80g operating buffer).
+	if = {
+		limit = {
+			scope:mnt_merge_acquirer = {
+				gold >= { value = local_var:mnt_merge_offer add = 80 }
+			}
+		}
+		set_local_variable = { name = mnt_merge_channel value = 1 }
+	}
+	# Channel 2: Bank-Syndicated LBO when credit < 12% and Channel 3 fallback is viable.
+	else_if = {
+		limit = {
+			scope:mnt_merge_acquirer = {
+				is_during_bankruptcy = no
+				estate_loan_interest < 0.12
+				mnt_merge_acquirer_eqswap_ready = yes
+			}
+		}
+		mnt_merge_mode1_try_lbo = yes
+	}
+	# Channel 3 Fallback: Stock-for-Stock Equity Swap.
+	if = {
+		limit = { local_var:mnt_merge_channel = 0 scope:mnt_merge_acquirer = { mnt_merge_acquirer_eqswap_ready = yes } }
+		set_local_variable = { name = mnt_merge_channel value = 3 }
+	}
+	if = {
+		limit = {
+			OR = { local_var:mnt_merge_channel = 1 local_var:mnt_merge_channel = 2 }
+			scope:mnt_merge_acquirer = { gold >= local_var:mnt_merge_offer }
+		}
+		set_local_variable = { name = mnt_merge_proceed value = 1 }
+		scope:mnt_merge_acquirer = { add_gold = { value = local_var:mnt_merge_offer multiply = -1 } }
+		set_local_variable = { name = mnt_merge_pool_base value = local_var:mnt_merge_offer }
+		scope:mnt_merge_target = { mnt_merge_mode1_distribute_pool = yes }
+	}
+	else_if = { limit = { local_var:mnt_merge_channel = 3 } mnt_merge_mode1_exec_eqswap = yes }
+}

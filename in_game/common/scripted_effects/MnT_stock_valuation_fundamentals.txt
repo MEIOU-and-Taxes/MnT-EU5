@@ -1,0 +1,323 @@
+﻿# MnT Stock Market - Valuation Fundamentals (P&L, EMA, Balance-Sheet NAV & Gordon-Growth DCF)
+
+# Scope: country (company)
+# In/Out: VAR (var name), NEW (new value), ALPHA / ONE_MINUS -> initializes or blends EMA
+mnt_stock_update_ema = {
+	if = {
+		limit = { NOT = { has_variable = $VAR$ } }
+		set_variable = { name = $VAR$ value = $NEW$ }
+	}
+	else = {
+		set_variable = {
+			name = $VAR$
+			value = {
+				value = var:$VAR$ multiply = $ONE_MINUS$
+				add = { value = $NEW$ multiply = $ALPHA$ }
+			}
+		}
+	}
+}
+
+# Scope: country (company)
+# In/Out: computes building count & asset value (foreign cached scan + O(1) domestic book value)
+mnt_stock_val_scan_buildings = {
+	save_temporary_scope_as = mnt_nav_company
+	set_local_variable = { name = mnt_stock_was_bldg_dirty value = 0 }
+	set_local_variable = { name = mnt_stock_building_count value = 0 }
+	set_local_variable = { name = mnt_stock_building_asset_value value = 0 }
+	set_local_variable = { name = mnt_val_do_bscan value = 0 }
+	# Only re-scan foreign buildings on init, dirty flag, bankruptcy, or quarterly for non-BBCs.
+	if = {
+		limit = {
+			OR = {
+				has_local_variable = mnt_stock_is_init_val
+				has_variable = mnt_stock_bldg_nav_dirty
+				is_during_bankruptcy = yes
+				NOT = { has_variable = mnt_stock_fprod_bldg_val_cached }
+				NOT = { has_variable = mnt_stock_fprod_bldg_cnt_cached }
+			}
+		}
+		set_local_variable = { name = mnt_val_do_bscan value = 1 }
+	}
+	else_if = {
+		limit = {
+			NOR = { mnt_stock_market_is_commercial_company = yes has_reform = government_reform:banking_country }
+			OR = {
+				current_month = 1
+				current_month = 4
+				current_month = 7
+				current_month = 10
+			}
+		}
+		set_local_variable = { name = mnt_val_do_bscan value = 1 }
+	}
+	if = {
+		limit = { local_var:mnt_val_do_bscan = 1 }
+		if = {
+			limit = { has_variable = mnt_stock_bldg_nav_dirty }
+			set_local_variable = { name = mnt_stock_was_bldg_dirty value = 1 }
+			remove_variable = mnt_stock_bldg_nav_dirty
+		}
+		# Exclude factory remittance dummy buildings; clamp base cost per level to [40, 1500].
+		every_owned_foreign_building = {
+			limit = { building_level > 0 NOT = { building_type = building_type:mnt_company_factory_remittance } }
+			change_local_variable = { name = mnt_stock_building_count add = building_level }
+			change_local_variable = {
+				name = mnt_stock_building_asset_value
+				add = {
+					value = building_type.building_base_cost_in_gold min = 40 max = 1500
+					multiply = building_level
+				}
+			}
+		}
+		set_variable = { name = mnt_stock_fprod_bldg_cnt_cached value = local_var:mnt_stock_building_count }
+		set_variable = { name = mnt_stock_fprod_bldg_val_cached value = local_var:mnt_stock_building_asset_value }
+	}
+	else = {
+		set_local_variable = { name = mnt_stock_building_count value = var:mnt_stock_fprod_bldg_cnt_cached }
+		set_local_variable = { name = mnt_stock_building_asset_value value = var:mnt_stock_fprod_bldg_val_cached }
+	}
+	if = {
+		limit = { NOT = { country_type = building } num_locations > 0 }
+		change_local_variable = { name = mnt_stock_building_count add = num_locations }
+		change_local_variable = {
+			name = mnt_stock_building_asset_value
+			add = {
+				value = country_tax_base multiply = 30
+				add = { value = num_locations multiply = 10 }
+				min = 0 max = 50000000
+			}
+		}
+	}
+	set_variable = { name = mnt_stock_branch_count value = local_var:mnt_stock_building_count }
+}
+
+# Scope: country (company)
+# In/Out: computes colonial land book value, domestic wealth memo, and external-ownership colonial cap scale [0..1]
+mnt_stock_val_colonial_book = {
+	set_local_variable = { name = mnt_stock_colonial_land_asset value = 0 }
+	set_local_variable = { name = mnt_stock_colonial_locs_tmp value = 0 }
+	set_local_variable = { name = mnt_stock_est_gold_memo value = 0 }
+	set_local_variable = { name = mnt_stock_loc_wealth_memo value = 0 }
+	set_local_variable = { name = mnt_stock_col_do_cap value = 0 }
+	if = {
+		limit = { is_subject_type = colonial_nation }
+		mnt_stock_calc_colonial_land_and_wealth = {
+			LOCS_OUT = mnt_stock_colonial_locs_tmp
+			LAND_OUT = mnt_stock_colonial_land_asset
+			TAX_OUT = mnt_stock_loc_wealth_memo
+			EST_OUT = mnt_stock_est_gold_memo
+		}
+		if = {
+			limit = { has_local_variable = mnt_stock_batch_bdiv }
+			mnt_stock_fs_add_pos = { LOCAL = mnt_stock_est_gold_memo VAR = mnt_stock_burgher_batch_dividends }
+			mnt_stock_fs_add_pos = { LOCAL = mnt_stock_est_gold_memo VAR = mnt_stock_noble_batch_dividends }
+			mnt_stock_fs_add_pos = { LOCAL = mnt_stock_est_gold_memo VAR = mnt_stock_commoner_batch_dividends }
+		}
+		if = {
+			limit = { has_variable = mnt_stock_is_listed var:mnt_stock_is_listed = 1 }
+			set_local_variable = { name = mnt_stock_col_do_cap value = 1 }
+		}
+		else = { set_variable = { name = mnt_stock_colonial_cap_scale value = 0 } }
+	}
+	else_if = {
+		limit = { has_variable = mnt_stock_colonial_cap_scale }
+		set_variable = { name = mnt_stock_colonial_cap_scale value = 0 }
+	}
+	if = {
+		limit = { local_var:mnt_stock_col_do_cap = 1 }
+		set_local_variable = { name = mnt_stock_ovl_pct_tmp value = 100 }
+		if = {
+			limit = {
+				exists = overlord
+				mnt_stock_has_map_key = { MAP = mnt_stock_shares_pct_map KEY = overlord }
+			}
+			set_local_variable = { name = mnt_stock_ovl_pct_tmp value = "variable_map(mnt_stock_shares_pct_map|overlord)" }
+		}
+		else_if = {
+			limit = { exists = overlord }
+			set_local_variable = { name = mnt_stock_ovl_pct_tmp value = 0 }
+		}
+		set_local_variable = { name = mnt_stock_self_pct_tmp value = 0 }
+		if = {
+			limit = { mnt_stock_has_map_key = { MAP = mnt_stock_shares_pct_map KEY = this } }
+			set_local_variable = { name = mnt_stock_self_pct_tmp value = "variable_map(mnt_stock_shares_pct_map|this)" }
+		}
+		set_local_variable = { name = mnt_stock_float_pct_tmp value = 0 }
+		if = {
+			limit = {
+				has_variable = mnt_stock_public_float
+				var:mnt_stock_public_float > 0
+				mnt_stock_has_total_shares = yes
+			}
+			set_local_variable = {
+				name = mnt_stock_float_pct_tmp
+				value = {
+					value = var:mnt_stock_public_float divide = var:mnt_stock_total_shares multiply = 100
+					min = 0 max = 100
+				}
+			}
+		}
+		# External ownership share (excluding overlord, self, and float) caps colonial market-cap scaling at 65% (+35% on fresh issuance).
+		set_local_variable = {
+			name = mnt_stock_col_cap_tmp
+			value = {
+				value = 100
+				subtract = local_var:mnt_stock_ovl_pct_tmp
+				subtract = local_var:mnt_stock_self_pct_tmp
+				subtract = local_var:mnt_stock_float_pct_tmp
+				divide = 100
+				min = 0
+				max = 0.65
+			}
+		}
+		if = {
+			limit = { has_variable = mnt_stock_issue_cd }
+			change_local_variable = { name = mnt_stock_col_cap_tmp add = 0.35 }
+		}
+		set_variable = {
+			name = mnt_stock_colonial_cap_scale
+			value = { value = local_var:mnt_stock_col_cap_tmp min = 0 max = 1 }
+		}
+	}
+}
+
+# Scope: country (company)
+# In/Out: sums external equity portfolio (25% haircut), total assets, and caches Balance-Sheet % shares
+mnt_stock_val_assets_and_bs_pcts = {
+	set_variable = { name = mnt_stock_building_value_cached value = local_var:mnt_stock_building_asset_value }
+	set_variable = { name = mnt_stock_loans_receivable_cached value = local_var:mnt_stock_loans_receivable }
+	set_local_variable = {
+		name = mnt_fs_cash
+		value = { value = gold min = 0 }
+	}
+	mnt_bank_read_pos = { LOCAL = mnt_fs_vault VAR = mnt_bank_staked_capital }
+	set_local_variable = { name = mnt_fs_loans value = local_var:mnt_stock_loans_receivable }
+	set_local_variable = { name = mnt_fs_bldg value = local_var:mnt_stock_building_asset_value }
+	set_local_variable = { name = mnt_fs_land value = local_var:mnt_stock_colonial_land_asset }
+	set_local_variable = { name = mnt_fs_locs value = local_var:mnt_stock_colonial_locs_tmp }
+	set_local_variable = {
+		name = mnt_fs_dom_wealth
+		value = { value = local_var:mnt_stock_est_gold_memo add = local_var:mnt_stock_loc_wealth_memo min = 0 }
+	}
+	set_local_variable = { name = mnt_fs_eq value = 0 }
+	# Mark external equity holdings at 75% (25% cross-holding haircut) to dampen valuation feedback loops.
+	if = {
+		limit = { has_variable_list = mnt_stock_portfolio }
+		every_in_list = {
+			variable = mnt_stock_portfolio
+			limit = {
+				country_exists = this
+				NOT = { this = scope:mnt_nav_company }
+				mnt_stock_has_map_key = { MAP = mnt_stock_shares_map KEY = scope:mnt_nav_company }
+			}
+			mnt_stock_fs_read_pos_or = { LOCAL = mnt_nav_pos_px VAR = mnt_stock_share_price DEFAULT = 1 }
+			change_local_variable = {
+				name = mnt_fs_eq
+				add = {
+					value = "variable_map(mnt_stock_shares_map|scope:mnt_nav_company)"
+					multiply = local_var:mnt_nav_pos_px multiply = 0.75
+				}
+			}
+		}
+	}
+	set_variable = { name = mnt_stock_equity_book_cached value = local_var:mnt_fs_eq }
+	mnt_stock_commit_bs_assets_and_pcts = yes
+}
+
+# Scope: country (company)
+# In/Out: local_var:mnt_stock_credit_price -> computes CAPM r_f, r, g (+ host-city adj), and Gordon P/E multiple
+mnt_stock_val_compute_capm_pe = {
+	# Risk-free rate r_f pivots around baseline 13.5 credit price (steeper slope above 13.5), clamped to [4%, 26%].
+	set_local_variable = { name = mnt_val_rf_slope value = 0.18 }
+	if = {
+		limit = { local_var:mnt_stock_credit_price < 13.5 }
+		set_local_variable = { name = mnt_val_rf_slope value = 0.12 }
+	}
+	set_local_variable = {
+		name = mnt_stock_rf
+		value = {
+			value = local_var:mnt_stock_credit_price
+			subtract = 13.5
+			divide = 13.5
+			multiply = local_var:mnt_val_rf_slope
+			add = 0.10
+			min = 0.04
+			max = 0.26
+		}
+	}
+	# Discount rate r = r_f + 4% equity premium (+5% distress premium at war or negative balance), clamped to [7%, 40%].
+	set_local_variable = {
+		name = mnt_stock_r
+		value = { value = local_var:mnt_stock_rf add = 0.04 }
+	}
+	if = {
+		limit = { OR = { at_war = yes monthly_balance < 0 } }
+		change_local_variable = { name = mnt_stock_r add = 0.05 }
+	}
+	set_local_variable = {
+		name = mnt_stock_r
+		value = { value = local_var:mnt_stock_r min = 0.07 max = 0.40 }
+	}
+	set_local_variable = { name = mnt_stock_g value = 0 }
+	if = {
+		limit = { var:mnt_stock_smoothed_income > 0.05 }
+		set_local_variable = {
+			name = mnt_stock_g
+			value = {
+				value = local_var:mnt_stock_net_profit subtract = var:mnt_stock_smoothed_income
+				divide = var:mnt_stock_smoothed_income multiply = 0.15 min = -0.04
+				max = 0.05
+			}
+		}
+	}
+	mnt_stock_compute_host_city_growth_adj = yes
+	# Gordon growth P/E = (1 + g) / max(r - g, 0.04), clamped to [2.5, 22].
+	set_local_variable = {
+		name = mnt_stock_pe
+		value = {
+			value = 1 add = local_var:mnt_stock_g
+			divide = { value = local_var:mnt_stock_r subtract = local_var:mnt_stock_g min = 0.04 }
+			min = 2.5 max = 22
+		}
+	}
+	set_variable = {
+		name = mnt_stock_discount_rate
+		value = { value = local_var:mnt_stock_r multiply = 100 }
+	}
+	set_variable = {
+		name = mnt_stock_growth_rate
+		value = { value = local_var:mnt_stock_g multiply = 100 }
+	}
+	set_variable = { name = mnt_stock_pe_cached value = local_var:mnt_stock_pe }
+}
+
+# Scope: country (company)
+# In/Out: computes Gordon DCF and commits NAV, NetLiq, Intrinsic EV, damped sentiment & var:mnt_stock_fair_price
+mnt_stock_val_compute_dcf_and_fair_price = {
+	if = {
+		limit = { NOT = { has_variable = mnt_stock_total_shares } }
+		set_variable = { name = mnt_stock_total_shares value = 100 }
+		set_variable = { name = mnt_stock_pcts_dirty value = 1 }
+		mnt_stock_mark_audit_dirty = yes
+	}
+	set_local_variable = {
+		name = mnt_stock_dcf_ps
+		value = {
+			value = var:mnt_stock_smoothed_income
+			divide = { value = var:mnt_stock_total_shares min = 1 }
+			multiply = { value = local_var:mnt_stock_pe multiply = 12 }
+			min = 0
+		}
+	}
+	set_local_variable = {
+		name = mnt_stock_dcf
+		value = {
+			value = var:mnt_stock_smoothed_income min = 0 max = 400000
+			multiply = { value = local_var:mnt_stock_pe multiply = 12 }
+			min = 0 max = 100000000
+		}
+	}
+	set_variable = { name = mnt_stock_dcf_cached value = local_var:mnt_stock_dcf }
+	mnt_stock_commit_bs_and_intrinsic = { UPDATE_FAIR_PRICE = yes }
+}

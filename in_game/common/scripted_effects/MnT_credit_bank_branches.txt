@@ -1,0 +1,849 @@
+﻿# ==============================================================================
+# Banking Country Reactive Branch AI (Expansion, Upgrades, Retreats & Trade Offices)
+# ==============================================================================
+
+# Scope: any
+# In/Out: $VAR$, $VAL$ -> initializes var:$VAR$ to $VAL$ if unset
+mnt_ensure_var_val = {
+	if = {
+		limit = { NOT = { has_variable = $VAR$ } }
+		set_variable = { name = $VAR$ value = $VAL$ }
+	}
+}
+
+# Scope: any
+# In/Out: $GVAR$, $VAL$ -> initializes global_var:$GVAR$ to $VAL$ if unset
+mnt_ensure_gvar_val = {
+	if = {
+		limit = { NOT = { has_global_variable = $GVAR$ } }
+		set_global_variable = { name = $GVAR$ value = $VAL$ }
+	}
+}
+
+# Scope: any
+# In/Out: $VAR$ -> initializes variable to 0 if unset
+mnt_bank_ensure_var_zero = {
+	mnt_ensure_var_val = { VAR = $VAR$ VAL = 0 }
+}
+
+# Scope: any
+# In/Out: $LOCAL$, $VAR$ -> reads var:$VAR$ if set and > 0, else 0
+mnt_bank_read_pos = {
+	set_local_variable = { name = $LOCAL$ value = 0 }
+	if = {
+		limit = { has_variable = $VAR$ var:$VAR$ > 0 }
+		set_local_variable = { name = $LOCAL$ value = var:$VAR$ }
+	}
+}
+
+# Scope: any
+# In/Out: $LOCAL$, $VAR$, $DEFAULT$ -> reads var:$VAR$ if set, else $DEFAULT$
+mnt_bank_read_var_or = {
+	set_local_variable = { name = $LOCAL$ value = $DEFAULT$ }
+	if = {
+		limit = { has_variable = $VAR$ }
+		set_local_variable = { name = $LOCAL$ value = var:$VAR$ }
+	}
+}
+
+# Scope: any
+# In/Out: $MAP$ -> clears variable map if present
+mnt_bank_clear_var_map = {
+	if = { limit = { has_variable_map = $MAP$ } clear_variable_map = $MAP$ }
+}
+
+# Scope: any
+# In/Out: $MAP$, $KEY$ -> removes $KEY$ from variable map $MAP$ if present
+mnt_remove_map_key = {
+	if = {
+		limit = {
+			has_variable_map = $MAP$
+			is_key_in_variable_map = { name = $MAP$ target = $KEY$ }
+		}
+		remove_from_variable_map = { name = $MAP$ key = $KEY$ }
+	}
+}
+
+# Scope: any
+# In/Out: $VAR$, $DELTA$ -> subtracts $DELTA$ from var:$VAR$ with floor 0
+mnt_bank_sub_var_floor0 = {
+	set_variable = {
+		name = $VAR$
+		value = { value = var:$VAR$ subtract = $DELTA$ min = 0 }
+	}
+}
+
+# Scope: any
+# In/Out: $VAR$, $FAC$ -> scales var:$VAR$ by $FAC$ if set and > 0
+mnt_bank_scale_pos_var = {
+	if = {
+		limit = { has_variable = $VAR$ var:$VAR$ > 0 }
+		change_variable = { name = $VAR$ multiply = $FAC$ }
+	}
+}
+
+# Scope: any
+# In/Out: $VAR$, $DELTA$ -> initializes var:$VAR$ to 0 if unset and adds $DELTA$
+mnt_bank_add_var_safe = {
+	mnt_bank_ensure_var_zero = { VAR = $VAR$ }
+	change_variable = { name = $VAR$ add = $DELTA$ }
+}
+
+# Scope: any
+# In/Out: $LIST$, $TARGET$ -> adds $TARGET$ to variable list $LIST$ if not already present
+mnt_add_unique_var_list = {
+	if = {
+		limit = {
+			NOT = { is_target_in_variable_list = { name = $LIST$ target = $TARGET$ } }
+		}
+		add_to_variable_list = { name = $LIST$ target = $TARGET$ }
+	}
+}
+
+# Scope: any
+# In/Out: $LIST$, $TARGET$ -> adds $TARGET$ to global variable list $LIST$ if not already present
+mnt_add_unique_gvar_list = {
+	if = {
+		limit = {
+			NOT = { is_target_in_global_variable_list = { name = $LIST$ target = $TARGET$ } }
+		}
+		add_to_global_variable_list = { name = $LIST$ target = $TARGET$ }
+	}
+}
+
+# Scope: any
+# In/Out: $LIST$, $TARGET$ -> removes $TARGET$ from variable list $LIST$ if present
+mnt_remove_list_member = {
+	if = {
+		limit = { is_target_in_variable_list = { name = $LIST$ target = $TARGET$ } }
+		remove_list_variable = { name = $LIST$ target = $TARGET$ }
+	}
+}
+
+# Scope: any
+# In/Out: $LIST$, $SNAP$, $EFFECT$ -> snapshots living countries in var list $LIST$ into $SNAP$ and runs $EFFECT$ on each
+mnt_for_each_living_var_list_snap = {
+	if = {
+		limit = { has_variable_list = $LIST$ }
+		clear_local_variable_list = $SNAP$
+		every_in_list = {
+			variable = $LIST$
+			limit = { country_exists = this }
+			add_to_local_variable_list = { name = $SNAP$ target = this }
+		}
+		every_in_local_list = {
+			variable = $SNAP$
+			$EFFECT$ = yes
+		}
+		clear_local_variable_list = $SNAP$
+	}
+}
+
+# Scope: country (bank)
+# In/Out: $WANT$, $LIQ_CAP$, $VAULT_FLOOR$, $MIN_TOTAL$, $OUT_LIQ$, $OUT_STK$ -> debits liquid up to $LIQ_CAP$, then vault above $VAULT_FLOOR$
+mnt_bank_debit_liq_then_vault = {
+	set_local_variable = {
+		name = $OUT_LIQ$
+		value = { value = $WANT$ min = 0 max = $LIQ_CAP$ }
+	}
+	set_local_variable = {
+		name = mnt_dlv_shortfall
+		value = { value = $WANT$ subtract = local_var:$OUT_LIQ$ min = 0 }
+	}
+	set_local_variable = { name = $OUT_STK$ value = 0 }
+	if = {
+		limit = {
+			local_var:mnt_dlv_shortfall > 0
+			has_variable = mnt_bank_staked_capital
+			var:mnt_bank_staked_capital > $VAULT_FLOOR$
+		}
+		set_local_variable = {
+			name = mnt_dlv_stk_avail
+			value = { value = var:mnt_bank_staked_capital subtract = $VAULT_FLOOR$ min = 0 }
+		}
+		set_local_variable = {
+			name = $OUT_STK$
+			value = { value = local_var:mnt_dlv_shortfall min = 0 max = local_var:mnt_dlv_stk_avail }
+		}
+	}
+	set_local_variable = {
+		name = mnt_dlv_total
+		value = { value = local_var:$OUT_LIQ$ add = local_var:$OUT_STK$ }
+	}
+	# All-or-nothing commit: debit liquid gold and vault only if combined funds meet MIN_TOTAL.
+	if = {
+		limit = { local_var:mnt_dlv_total >= $MIN_TOTAL$ }
+		if = {
+			limit = { local_var:$OUT_LIQ$ > 0 }
+			add_gold = { value = local_var:$OUT_LIQ$ multiply = -1 }
+		}
+		if = {
+			limit = { local_var:$OUT_STK$ > 0 }
+			mnt_bank_drain_staked_capital = { AMOUNT = local_var:$OUT_STK$ }
+		}
+	}
+	else = {
+		set_local_variable = { name = $OUT_LIQ$ value = 0 }
+		set_local_variable = { name = $OUT_STK$ value = 0 }
+	}
+}
+
+# Scope: any
+# In/Out: $VAR$ -> decrements positive counter variable by 1
+mnt_bank_dec_pos_var = {
+	if = {
+		limit = { has_variable = $VAR$ var:$VAR$ > 0 }
+		change_variable = { name = $VAR$ subtract = 1 }
+	}
+}
+
+# Scope: country (banking country)
+# In/Out: $VAR$ -> resets one YTD telemetry counter to 0
+mnt_bank_zero_var = {
+	set_variable = { name = $VAR$ value = 0 }
+}
+
+# Scope: country (banking country)
+# In/Out: $EFFECT$ -> invokes $EFFECT$ = { VAR = ... } across all 7 YTD bank telemetry counters
+mnt_bank_for_each_ytd_var = {
+	$EFFECT$ = { VAR = mnt_bank_ytd_builds }
+	$EFFECT$ = { VAR = mnt_bank_ytd_upgrades }
+	$EFFECT$ = { VAR = mnt_bank_ytd_retreats }
+	$EFFECT$ = { VAR = mnt_bank_ytd_charters }
+	$EFFECT$ = { VAR = mnt_bank_ytd_loans }
+	$EFFECT$ = { VAR = mnt_bank_ytd_concessions }
+	$EFFECT$ = { VAR = mnt_bank_ytd_defaults_hit }
+}
+
+# Scope: country (banking country)
+# In/Out: ensures all YTD telemetry counters exist before incrementing
+mnt_bank_ai_init_telemetry = {
+	mnt_bank_for_each_ytd_var = { EFFECT = mnt_bank_ensure_var_zero }
+}
+
+# Scope: country (banking country)
+# In/Out: saves highest unlocked & buildable foreign bank tier into scope:mnt_credit_ai_bank_type & caches mnt_bank_best_tier
+mnt_bank_ai_pick_best_tier = {
+	set_local_variable = { name = mnt_bt_tier value = mnt_bank_live_best_tier }
+	set_variable = { name = mnt_bank_best_tier value = local_var:mnt_bt_tier }
+	switch = {
+		trigger = local_var:mnt_bt_tier
+		5 = { building_type:mnt_clearing_bank = { save_temporary_scope_as = mnt_credit_ai_bank_type } }
+		4 = { building_type:mnt_joint_stock_bank = { save_temporary_scope_as = mnt_credit_ai_bank_type } }
+		3 = { building_type:mnt_public_exchange_bank = { save_temporary_scope_as = mnt_credit_ai_bank_type } }
+		2 = { building_type:mnt_deposit_bank = { save_temporary_scope_as = mnt_credit_ai_bank_type } }
+		fallback = { building_type:banking_office = { save_temporary_scope_as = mnt_credit_ai_bank_type } }
+	}
+}
+
+# Scope: any
+# In/Out: $EFFECT$ -> ensures mnt_all_banks exists and invokes $EFFECT$ = yes on every living bank
+mnt_for_each_living_bank = {
+	mnt_ensure_all_banks_list = yes
+	every_in_global_list = {
+		variable = mnt_all_banks
+		limit = { mnt_is_living_bank = yes }
+		$EFFECT$ = yes
+	}
+}
+
+# Scope: country (with optional burghers_estate)
+# In/Out: $VAL$ -> applies estate satisfaction bonus/penalty to burghers_estate if present
+mnt_add_burgher_satisfaction = {
+	if = {
+		limit = { country_has_estate = estate_type:burghers_estate }
+		add_estate_satisfaction = { type = estate_type:burghers_estate value = $VAL$ }
+	}
+}
+
+# Scope: country (bank)
+# In/Out: $OUT$ -> saves current vault into local_var:$OUT$, zeroes staked vault & resets calm_months
+mnt_bank_forfeit_vault_core = {
+	set_local_variable = { name = $OUT$ value = var:mnt_bank_staked_capital }
+	set_variable = { name = mnt_bank_staked_capital value = 0 }
+	set_variable = { name = mnt_bank_stake_calm_months value = 0 }
+}
+
+# Scope: country (company)
+# In/Out: $INV$, $SHARES$ -> sets $INV$'s holding in this company to $SHARES$
+mnt_bank_set_stock_holding = {
+	save_temporary_scope_as = mnt_stock_company
+	$INV$ = { save_temporary_scope_as = mnt_stock_investor }
+	set_local_variable = { name = mnt_stock_new_shares value = $SHARES$ }
+	mnt_stock_set_holding = yes
+}
+
+# Scope: country (AI bank)
+# In/Out: $YTD$ -> initializes telemetry if needed, decrements build budget & increments var:$YTD$
+mnt_bank_ai_finish_bldg_action = {
+	mnt_bank_dec_pos_var = { VAR = mnt_bank_ai_build_budget }
+	change_variable = { name = $YTD$ add = 1 }
+}
+
+# Scope: country (banking country)
+# In/Out: marks cached building NAV & branch profitability dirty
+mnt_bank_mark_bldg_dirty = {
+	set_variable = { name = mnt_stock_bldg_nav_dirty value = 1 }
+	set_variable = { name = mnt_bank_bprof_dirty value = 1 }
+}
+
+# Scope: any
+# In/Out: $LIST$, $TARGET$ -> appends $TARGET$ to local variable list $LIST$ if not already present
+mnt_add_unique_local_target = {
+	if = {
+		limit = {
+			NOT = { is_target_in_local_variable_list = { name = $LIST$ target = $TARGET$ } }
+		}
+		add_to_local_variable_list = { name = $LIST$ target = $TARGET$ }
+	}
+}
+
+# Scope: location
+# In/Out: $OWNER$, $OUT$ -> sums all mnt_foreign_bank_building levels owned by $OWNER$ here into local_var:$OUT$
+mnt_bank_count_owner_branches_in_loc = {
+	set_local_variable = { name = $OUT$ value = 0 }
+	every_foreign_buildings_in_location = {
+		limit = { owner ?= $OWNER$ mnt_is_live_bank_branch = yes }
+		change_local_variable = { name = $OUT$ add = building_level }
+	}
+}
+
+# Scope: location
+# In/Out: $BTYPE$, $OWNER$, $FLAG$ -> removes 1 level of $BTYPE$ owned by $OWNER$ if local_var:$FLAG$ == 0
+mnt_bank_try_remove_tier_in_loc = {
+	if = {
+		limit = {
+			local_var:$FLAG$ = 0
+			location_building_level = { building_type = building_type:$BTYPE$ owner = $OWNER$ value > 0 }
+		}
+		change_building_level_in_location = { building = building_type:$BTYPE$ value = -1 owner = $OWNER$ }
+		set_local_variable = { name = $FLAG$ value = 1 }
+	}
+}
+
+# Scope: location
+# In/Out: expects scope:mnt_bank_owner -> removes 1 level of highest owned bank tier, sets local_var:mnt_bank_removed_level
+mnt_bank_downgrade_one_branch_in_location = {
+	set_local_variable = { name = mnt_bank_removed_level value = 0 }
+	mnt_bank_try_remove_tier_in_loc = {
+		BTYPE = mnt_clearing_bank
+		OWNER = scope:mnt_bank_owner
+		FLAG = mnt_bank_removed_level
+	}
+	mnt_bank_try_remove_tier_in_loc = {
+		BTYPE = mnt_joint_stock_bank
+		OWNER = scope:mnt_bank_owner
+		FLAG = mnt_bank_removed_level
+	}
+	mnt_bank_try_remove_tier_in_loc = {
+		BTYPE = mnt_public_exchange_bank
+		OWNER = scope:mnt_bank_owner
+		FLAG = mnt_bank_removed_level
+	}
+	mnt_bank_try_remove_tier_in_loc = {
+		BTYPE = mnt_deposit_bank
+		OWNER = scope:mnt_bank_owner
+		FLAG = mnt_bank_removed_level
+	}
+	mnt_bank_try_remove_tier_in_loc = {
+		BTYPE = banking_office
+		OWNER = scope:mnt_bank_owner
+		FLAG = mnt_bank_removed_level
+	}
+	if = {
+		limit = {
+			local_var:mnt_bank_removed_level = 1
+			exists = scope:mnt_bank_owner
+			scope:mnt_bank_owner = { country_exists = this }
+		}
+		scope:mnt_bank_owner = { mnt_bank_mark_bldg_dirty = yes }
+	}
+}
+
+# Scope: location
+# In/Out: expects scope:mnt_credit_ai_bank_builder, scope:mnt_credit_ai_bank_type -> adds 1 level of best tier
+mnt_bank_add_one_best_tier_level = {
+	change_building_level_in_location = {
+		building = scope:mnt_credit_ai_bank_type
+		value = 1
+		owner = scope:mnt_credit_ai_bank_builder
+	}
+	if = {
+		limit = {
+			exists = scope:mnt_credit_ai_bank_builder
+			scope:mnt_credit_ai_bank_builder = { country_exists = this }
+		}
+		scope:mnt_credit_ai_bank_builder = { mnt_bank_mark_bldg_dirty = yes }
+	}
+}
+
+# Scope: country (AI bank, balanced monthly pulse)
+# In/Out: runs Step 1 hostile retreat, sets worker-action build budget, and sets capital-scaled cooldown
+mnt_bank_ai_branch_turn = {
+	mnt_bank_ai_init_telemetry = yes
+	save_temporary_scope_as = mnt_credit_ai_bank_builder
+	save_temporary_scope_as = mnt_bank_owner
+	set_local_variable = { name = mnt_bank_retreat_world_lvls value = 0 }
+	if = {
+		limit = { has_variable = mnt_bank_stake_total_branches }
+		set_local_variable = { name = mnt_bank_retreat_world_lvls value = var:mnt_bank_stake_total_branches }
+	}
+	else = {
+		every_owned_foreign_building = {
+			limit = { mnt_is_live_bank_branch = yes }
+			change_local_variable = { name = mnt_bank_retreat_world_lvls add = building_level }
+		}
+	}
+	# Retreat at most 2 levels per tick and always keep at least 1 branch alive worldwide.
+	set_local_variable = {
+		name = mnt_bank_retreat_cap
+		value = {
+			value = local_var:mnt_bank_retreat_world_lvls subtract = 1
+			min = 0 max = 2
+		}
+	}
+	set_local_variable = { name = mnt_bank_retreats_this_tick value = 0 }
+	if = {
+		limit = { local_var:mnt_bank_retreat_cap > 0 }
+		every_owned_foreign_building_location = {
+			limit = { exists = owner }
+			mnt_bank_branch_eval_retreat_loc = yes
+		}
+		clear_local_variable_list = mnt_bank_hosts_seen
+		clear_local_variable_list = mnt_bank_hosts_hostile
+	}
+	set_variable = { name = mnt_bank_ai_build_budget value = 0 }
+	set_local_variable = { name = mnt_bank_turn_cap value = mnt_bank_total_capital }
+	if = {
+		limit = {
+			is_during_bankruptcy = no
+			at_war = no
+			NOT = { has_country_modifier = mnt_bank_run_crisis }
+			OR = {
+				gold >= 250
+				AND = { has_variable = mnt_bank_staked_capital var:mnt_bank_staked_capital >= 500 }
+			}
+			local_var:mnt_bank_turn_cap >= 400
+			local_var:mnt_bank_turn_cap >= { value = monthly_income_total multiply = 6 }
+		}
+		set_variable = { name = mnt_bank_ai_build_budget value = mnt_bank_turn_build_budget }
+	}
+	# Capital-scaled build cooldowns let large banks expand faster without spamming small banks.
+	if = {
+		limit = { local_var:mnt_bank_turn_cap >= 10000 }
+		set_variable = { name = mnt_credit_ai_bank_build_cooldown value = 1 days = 55 }
+	}
+	else_if = {
+		limit = { local_var:mnt_bank_turn_cap >= 4000 }
+		set_variable = { name = mnt_credit_ai_bank_build_cooldown value = 1 days = 85 }
+	}
+	else_if = {
+		limit = { local_var:mnt_bank_turn_cap >= 1500 }
+		set_variable = { name = mnt_credit_ai_bank_build_cooldown value = 1 days = 115 }
+	}
+	else = {
+		set_variable = { name = mnt_credit_ai_bank_build_cooldown value = 1 days = 175 }
+	}
+}
+
+# ==============================================================================
+# Hostile Retreat, Worker-Action Source Lists & On-Demand Execution Helpers
+# ==============================================================================
+
+# Scope: location (owned branch location)
+# In/Out: executes capped retreat on a confirmed hostile branch location
+mnt_bank_branch_exec_retreat_loc = {
+	save_scope_as = mnt_bank_retreat_loc
+	owner = { save_scope_as = mnt_bank_retreat_host }
+	mnt_bank_downgrade_one_branch_in_location = yes
+	if = {
+		limit = { local_var:mnt_bank_removed_level = 1 }
+		change_local_variable = { name = mnt_bank_retreats_this_tick add = 1 }
+		scope:mnt_credit_ai_bank_builder = {
+			change_variable = { name = mnt_bank_ytd_retreats add = 1 }
+			if = {
+				limit = { mnt_bank_ai_debug_enabled = yes }
+				debug_log = "MNT-BankAI [GetCurrentYear] BRANCH-RETREAT bank=[THIS.GetCountry.GetTag] host=[PREV.GetLocation.GetOwner.GetTag] loc=[PREV.GetLocation.GetNameWithNoTooltip]"
+			}
+		}
+	}
+	if = {
+		limit = {
+			local_var:mnt_bank_removed_level = 1
+			exists = scope:mnt_bank_retreat_host
+			scope:mnt_bank_retreat_host = {
+				country_exists = this
+				is_ai = no
+				NOT = { has_variable = mnt_bank_retreat_notif_cd }
+			}
+		}
+		scope:mnt_credit_ai_bank_builder = { save_scope_as = mnt_flight_bank }
+		save_scope_as = mnt_flight_loc
+		scope:mnt_bank_retreat_host = {
+			set_variable = { name = mnt_bank_retreat_notif_cd value = 1 days = 730 }
+			trigger_event_non_silently = { id = mnt_bank_ai.42 }
+		}
+	}
+}
+
+# Scope: location (expects scope:actor = bank)
+# In/Out: adds actor's urban foreign branch locations with upgradeable obsolete tiers to `source`
+mnt_bank_ai_add_upgrade_locs = {
+	scope:actor = {
+		every_owned_foreign_building_location = {
+			limit = {
+				exists = owner
+				exists = market
+				mnt_loc_is_urban_rank = yes
+				mnt_loc_has_any_obsolete_bank = yes
+			}
+			add_to_list = source
+		}
+	}
+}
+
+# Scope: any (expects scope:target_host)
+# In/Out: adds host's non-rural locations with market and free civil construction slots to `source`
+mnt_bank_ai_add_host_non_rural_locs = {
+	scope:target_host = {
+		every_owned_non_rural_location = {
+			limit = { num_civil_constructions < 4 exists = market }
+			add_to_list = source
+		}
+	}
+}
+
+# Scope: any (expects scope:actor, scope:target_host)
+# In/Out: adds host's eligible non-rural branch locations to `source` so pre-evaluation only sorts buildable cities
+mnt_bank_ai_add_build_locs = {
+	scope:target_host = {
+		every_owned_non_rural_location = {
+			limit = {
+				num_civil_constructions < 4
+				exists = market
+				mnt_credit_ai_bank_build_loc_visible = yes
+			}
+			add_to_list = source
+		}
+	}
+}
+
+# Scope: location (owned branch location)
+# In/Out: evaluates host hostility (memoized) & executes capped retreat if hostile
+mnt_bank_branch_eval_retreat_loc = {
+	# Memoize host hostility once per owner per tick instead of re-checking on every branch.
+	owner = {
+		if = {
+			limit = { is_target_in_local_variable_list = { name = mnt_bank_hosts_seen target = this } }
+		}
+		else = {
+			add_to_local_variable_list = { name = mnt_bank_hosts_seen target = this }
+			if = {
+				limit = { mnt_bank_branch_host_is_hostile = yes }
+				add_to_local_variable_list = { name = mnt_bank_hosts_hostile target = this }
+			}
+		}
+	}
+	if = {
+		limit = {
+			owner = { is_target_in_local_variable_list = { name = mnt_bank_hosts_hostile target = this } }
+			local_var:mnt_bank_retreats_this_tick < local_var:mnt_bank_retreat_cap
+		}
+		mnt_bank_branch_exec_retreat_loc = yes
+	}
+}
+
+# Scope: country (candidate host)
+# In/Out: appends peacetime solvent non-blacklisted country to worker `source`
+mnt_bank_ai_try_add_host = {
+	if = {
+		limit = {
+			mnt_bank_ai_host_vote_valid = yes
+			NOT = { has_country_modifier = mnt_bank_credit_blacklist }
+		}
+		add_to_list = source
+	}
+}
+
+# Scope: country (authorizing host)
+# In/Out: appends host and its direct non-building subjects to worker `source`
+mnt_bank_ai_add_host_and_subjects = {
+	mnt_bank_ai_try_add_host = yes
+	every_subject = { mnt_bank_ai_try_add_host = yes }
+}
+
+# Scope: country (AI bank)
+# In/Out: strictly read-only source list for worker-thread generic actions (charters, patrons, state_bank overlord)
+mnt_bank_ai_add_branch_hosts = {
+	every_related_country = {
+		type = mnt_banking_charter
+		mnt_bank_ai_add_host_and_subjects = yes
+	}
+	every_related_country = {
+		type = mnt_bank_patronage
+		mnt_bank_ai_add_host_and_subjects = yes
+	}
+	if = {
+		limit = { is_subject_type = state_bank exists = overlord }
+		overlord = { mnt_bank_ai_add_host_and_subjects = yes }
+	}
+}
+
+# Scope: country (AI bank)
+# In/Out: $TIER$, $BTYPE$, $BUF$ -> selects unlocked fallback tier if affordable directly or via 30% vault draw
+mnt_bank_branch_try_fallback_tier = {
+	if = {
+		limit = {
+			local_var:mnt_bank_fb_picked = 0
+			local_var:mnt_bank_build_cost_buf > $BUF$
+			mnt_bank_ai_tier_unlocked_affordable = { TIER = $TIER$ BTYPE = $BTYPE$ BUF = $BUF$ }
+		}
+		building_type:$BTYPE$ = { save_temporary_scope_as = mnt_credit_ai_bank_type }
+		set_local_variable = { name = mnt_bank_build_cost_buf value = $BUF$ }
+		set_local_variable = { name = mnt_bank_fb_picked value = 1 }
+	}
+}
+
+# Scope: country (AI bank)
+# In/Out: $OUT$ -> draws up to 30% of staked vault to meet local_var:mnt_bank_build_cost_buf when capital >= 1.4x buffer
+mnt_bank_branch_draw_vault_shortfall = {
+	set_local_variable = { name = $OUT$ value = 0 }
+	# Allow drawing up to 30% of Lent Vault (+250g cash cushion) when total capital >= 1.4x tier buffer.
+	if = {
+		limit = {
+			gold < local_var:mnt_bank_build_cost_buf
+			has_variable = mnt_bank_staked_capital
+			var:mnt_bank_staked_capital >= 500
+			mnt_bank_total_capital >= { value = local_var:mnt_bank_build_cost_buf multiply = 1.4 }
+		}
+		set_local_variable = {
+			name = mnt_bank_vdraw_max
+			value = { value = var:mnt_bank_staked_capital multiply = 0.30 }
+		}
+		if = {
+			limit = { local_var:mnt_bank_build_cost_buf <= { value = gold add = local_var:mnt_bank_vdraw_max } }
+			set_local_variable = {
+				name = $OUT$
+				value = {
+					value = local_var:mnt_bank_build_cost_buf add = 250 subtract = gold
+					min = 0 max = local_var:mnt_bank_vdraw_max
+				}
+			}
+			if = {
+				limit = { local_var:$OUT$ >= 50 }
+				mnt_bank_drain_staked_capital = { AMOUNT = local_var:$OUT$ }
+				add_gold = local_var:$OUT$
+			}
+		}
+	}
+}
+
+# Scope: country (AI bank)
+# In/Out: steps down greenfield branch tier T4->T3->T2->T1 when gold < best tier buffer
+mnt_bank_branch_step2b_tier_fallback = {
+	if = {
+		limit = {
+			gold < local_var:mnt_bank_build_cost_buf
+			NOT = { scope:mnt_credit_ai_bank_type = building_type:banking_office }
+		}
+		set_local_variable = { name = mnt_bank_fb_picked value = 0 }
+		mnt_bank_branch_try_fallback_tier = { TIER = 4 BTYPE = mnt_joint_stock_bank BUF = 2500 }
+		mnt_bank_branch_try_fallback_tier = { TIER = 3 BTYPE = mnt_public_exchange_bank BUF = 1900 }
+		mnt_bank_branch_try_fallback_tier = { TIER = 2 BTYPE = mnt_deposit_bank BUF = 1000 }
+		mnt_bank_branch_try_fallback_tier = { TIER = 1 BTYPE = banking_office BUF = 550 }
+		set_local_variable = { name = mnt_bank_fb_draw value = 0 }
+		if = {
+			limit = { local_var:mnt_bank_fb_picked = 1 }
+			mnt_bank_branch_draw_vault_shortfall = { OUT = mnt_bank_fb_draw }
+		}
+	}
+}
+
+# Scope: location (chosen target of mnt_bank_ai_upgrade_branch)
+# In/Out: $MIN_TIER$, $BTYPE$ -> removes 1 obsolete level of $BTYPE$ if actor's best tier >= $MIN_TIER$
+mnt_bank_try_remove_obsolete = {
+	if = {
+		limit = { scope:actor.var:mnt_bank_best_tier >= $MIN_TIER$ }
+		mnt_bank_try_remove_tier_in_loc = {
+			BTYPE = $BTYPE$
+			OWNER = scope:actor
+			FLAG = mnt_bank_removed_obsolete
+		}
+	}
+}
+
+# Scope: country (AI bank; expects local_var:mnt_bank_upgrade_cost)
+# In/Out: draws up to 30% of Lent Vault when liquid gold is below upgrade cost
+mnt_bank_ai_draw_upgrade_shortfall = {
+	if = {
+		limit = {
+			mnt_bank_has_build_budget = yes
+			gold < local_var:mnt_bank_upgrade_cost
+			has_variable = mnt_bank_staked_capital
+			var:mnt_bank_staked_capital >= 200
+		}
+		set_local_variable = {
+			name = mnt_bank_upg_draw
+			value = {
+				value = local_var:mnt_bank_upgrade_cost subtract = gold min = 0
+				max = { value = var:mnt_bank_staked_capital multiply = 0.30 }
+			}
+		}
+		if = {
+			limit = { local_var:mnt_bank_upg_draw >= 25 }
+			mnt_bank_drain_staked_capital = { AMOUNT = local_var:mnt_bank_upg_draw }
+			add_gold = local_var:mnt_bank_upg_draw
+		}
+	}
+}
+
+# Scope: location (chosen target of mnt_bank_ai_upgrade_branch)
+# In/Out: expects scope:actor -> swaps 1 obsolete branch for best tier, deducts cost & budget
+mnt_bank_ai_exec_upgrade_action = {
+	save_temporary_scope_as = mnt_bank_build_loc
+	scope:actor = {
+		mnt_bank_ai_init_telemetry = yes
+		save_temporary_scope_as = mnt_credit_ai_bank_builder
+		mnt_bank_ai_pick_best_tier = yes
+		set_local_variable = {
+			name = mnt_bank_upgrade_cost
+			value = {
+				value = scope:mnt_credit_ai_bank_type.building_base_cost_in_gold multiply = 0.5
+				min = 50 max = 400
+			}
+		}
+	}
+	set_local_variable = { name = mnt_bank_removed_obsolete value = 0 }
+	scope:actor = { mnt_bank_ai_draw_upgrade_shortfall = yes }
+	if = {
+		limit = {
+			scope:actor = { mnt_bank_has_build_budget = yes gold >= local_var:mnt_bank_upgrade_cost }
+		}
+		# Suppress stock-market branch-collapse shock while swapping an obsolete tier for a higher tier.
+		scope:actor = { set_variable = { name = mnt_stock_suppress_bldg_collapse value = 1 } }
+		mnt_bank_try_remove_obsolete = { MIN_TIER = 2 BTYPE = banking_office }
+		mnt_bank_try_remove_obsolete = { MIN_TIER = 3 BTYPE = mnt_deposit_bank }
+		mnt_bank_try_remove_obsolete = { MIN_TIER = 4 BTYPE = mnt_public_exchange_bank }
+		mnt_bank_try_remove_obsolete = { MIN_TIER = 5 BTYPE = mnt_joint_stock_bank }
+	}
+	if = {
+		limit = { local_var:mnt_bank_removed_obsolete = 1 }
+		mnt_bank_add_one_best_tier_level = yes
+		scope:actor = {
+			mnt_bank_mark_bldg_dirty = yes
+			add_gold = { value = local_var:mnt_bank_upgrade_cost multiply = -1 }
+			mnt_bank_ai_finish_bldg_action = { YTD = mnt_bank_ytd_upgrades }
+			if = {
+				limit = { mnt_bank_ai_debug_enabled = yes }
+				set_local_variable = { name = mnt_dbg_gold value = gold }
+				set_local_variable = {
+					name = mnt_dbg_deficit
+					value = scope:mnt_bank_build_loc.market.mnt_bank_market_credit_deficit
+				}
+				debug_log = "MNT-BankAI [GetCurrentYear] BRANCH-UPGRADE bank=[THIS.GetCountry.GetTag] host=[PREV.GetLocation.GetOwner.GetTag] loc=[PREV.GetLocation.GetNameWithNoTooltip] cost=[SCOPE.GetLocalVariable('mnt_bank_upgrade_cost').GetValue|1] deficit=[SCOPE.GetLocalVariable('mnt_dbg_deficit').GetValue] gold_after=[SCOPE.GetLocalVariable('mnt_dbg_gold').GetValue]"
+			}
+		}
+	}
+	scope:actor = { mnt_clear_var = { VAR = mnt_stock_suppress_bldg_collapse } }
+}
+
+# Scope: country (AI bank; expects scope:mnt_credit_ai_bank_type)
+# In/Out: sets local_var:mnt_bank_build_cost_buf from selected foreign bank building tier
+mnt_bank_set_tier_build_buf = {
+	set_local_variable = { name = mnt_bank_build_cost_buf value = 550 }
+	switch = {
+		trigger = scope:mnt_credit_ai_bank_type
+		building_type:mnt_clearing_bank = { set_local_variable = { name = mnt_bank_build_cost_buf value = 3200 } }
+		building_type:mnt_joint_stock_bank = { set_local_variable = { name = mnt_bank_build_cost_buf value = 2500 } }
+		building_type:mnt_public_exchange_bank = { set_local_variable = { name = mnt_bank_build_cost_buf value = 1900 } }
+		building_type:mnt_deposit_bank = { set_local_variable = { name = mnt_bank_build_cost_buf value = 1000 } }
+	}
+}
+
+# Scope: location (chosen target of mnt_bank_ai_build_branch)
+# In/Out: expects scope:actor -> prepares liquidity on demand, constructs branch, decrements budget
+mnt_bank_ai_exec_build_branch_action = {
+	save_temporary_scope_as = mnt_bank_build_loc
+	if = {
+		limit = {
+			mnt_credit_ai_bank_location_open = yes
+			scope:actor = { mnt_bank_has_build_budget = yes mnt_bank_total_capital >= 400 }
+		}
+		set_local_variable = { name = mnt_bank_is_short_mkt value = 0 }
+		if = {
+			limit = { market = { mnt_credit_ai_bank_market_short = yes } }
+			set_local_variable = { name = mnt_bank_is_short_mkt value = 1 }
+		}
+		scope:actor = {
+			mnt_bank_ai_init_telemetry = yes
+			save_temporary_scope_as = mnt_credit_ai_bank_builder
+			mnt_bank_ai_pick_best_tier = yes
+			mnt_bank_set_tier_build_buf = yes
+			# Deficit markets can tap the Lent Vault and step down tiers; surplus markets need +150g liquid cushion.
+			if = {
+				limit = { local_var:mnt_bank_is_short_mkt = 1 is_during_bankruptcy = no }
+				mnt_bank_branch_draw_vault_shortfall = { OUT = mnt_bank_vault_cap_draw }
+				mnt_bank_branch_step2b_tier_fallback = yes
+			}
+			else_if = {
+				limit = { local_var:mnt_bank_is_short_mkt = 0 }
+				change_local_variable = { name = mnt_bank_build_cost_buf add = 150 }
+			}
+		}
+		if = {
+			limit = {
+				scope:actor.gold >= local_var:mnt_bank_build_cost_buf
+				can_build_building = scope:mnt_credit_ai_bank_type
+			}
+			construct_building = {
+				building_type = scope:mnt_credit_ai_bank_type
+				owner = scope:actor
+				payer = scope:actor
+			}
+			scope:actor = {
+				mnt_bank_ai_finish_bldg_action = { YTD = mnt_bank_ytd_builds }
+				mnt_bank_mark_bldg_dirty = yes
+			}
+			if = {
+				limit = { mnt_bank_ai_debug_enabled = yes }
+				set_local_variable = { name = mnt_dbg_gold value = scope:actor.gold }
+				set_local_variable = {
+					name = mnt_dbg_deficit
+					value = scope:mnt_bank_build_loc.market.mnt_bank_market_credit_deficit
+				}
+				debug_log = "MNT-BankAI [GetCurrentYear] BRANCH-BUILT bank=[SCOPE.sCountry('actor').GetTag] host=[THIS.GetLocation.GetOwner.GetTag] loc=[THIS.GetLocation.GetNameWithNoTooltip] deficit=[SCOPE.GetLocalVariable('mnt_dbg_deficit').GetValue] gold_after=[SCOPE.GetLocalVariable('mnt_dbg_gold').GetValue]"
+			}
+		}
+	}
+}
+
+# Scope: location (chosen target of mnt_bank_ai_build_trade_office)
+# In/Out: expects scope:actor -> constructs 1 Trade Office, sets 5y loc cooldown, decrements budget
+mnt_bank_ai_exec_trade_office_action = {
+	if = {
+		limit = {
+			mnt_credit_ai_trade_office_location = yes
+			scope:actor = {
+				mnt_bank_has_build_budget = yes
+				mnt_bank_total_capital >= 1250
+				gold >= 1250
+			}
+		}
+		save_temporary_scope_as = mnt_bank_to_loc
+		set_variable = { name = mnt_bank_to_build_cd value = 1 days = 1825 }
+		construct_building = {
+			building_type = building_type:trade_office
+			owner = scope:actor
+			payer = scope:actor
+		}
+		scope:actor = {
+			mnt_bank_ai_init_telemetry = yes
+			mnt_bank_ai_finish_bldg_action = { YTD = mnt_bank_ytd_builds }
+			if = {
+				limit = { mnt_bank_ai_debug_enabled = yes }
+				set_local_variable = { name = mnt_dbg_gold value = gold }
+				debug_log = "MNT-BankAI [GetCurrentYear] TRADE-OFFICE-BUILT bank=[THIS.GetCountry.GetTag] host=[SCOPE.sLocation('mnt_bank_to_loc').GetOwner.GetTag] loc=[SCOPE.sLocation('mnt_bank_to_loc').GetNameWithNoTooltip] gold_after=[SCOPE.GetLocalVariable('mnt_dbg_gold').GetValue]"
+			}
+		}
+	}
+}

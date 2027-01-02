@@ -1,0 +1,462 @@
+﻿# ==============================================================================
+# Credit & Bank Loan Pricing Script Values (Unified Standard + War Loan Stack)
+# Helpers are strictly defined above callers for hot-reload safety.
+# ==============================================================================
+
+# Scope: market
+# In/Out: positive when true credit demand exceeds supply (adds back staking negative demand)
+mnt_bank_market_credit_deficit = {
+	value = "goods_demand_in_market(goods:credit)"
+	if = { limit = { mnt_credit_market_has_active_neg_demand = yes } add = "location.var:mnt_bank_stake_mkt_neg_dem" }
+	subtract = "goods_supply_in_market(goods:credit)"
+}
+
+# Scope: country
+# In/Out: economic scale = max(monthly_income_total, country_tax_base) for AI debt & repayment gates
+mnt_credit_ai_economic_scale = { value = monthly_income_total min = country_tax_base }
+
+# Scope: country (bank)
+# In/Out: liquid gold plus allowable 30% staked vault draw (when vault >= 500)
+mnt_bank_ai_effective_gold = {
+	value = gold
+	if = {
+		limit = { has_variable = mnt_bank_staked_capital var:mnt_bank_staked_capital >= 500 }
+		add = { value = var:mnt_bank_staked_capital multiply = 0.30 }
+	}
+}
+
+# Scope: location (market center)
+# In/Out: staking credit rate elasticity from rate EMA (clamped [0.65, 1.80])
+mnt_stk_rate_elasticity = {
+	value = 0.10
+	if = {
+		limit = { has_variable = mnt_bank_stake_mkt_rate_ema }
+		value = var:mnt_bank_stake_mkt_rate_ema min = 0.01 max = 0.50
+	}
+	divide = 0.10 min = 0.65 max = 1.80
+}
+
+# Scope: country (bank)
+# In/Out: expects scope:mnt_stk_mloc -> effective staking leverage risk multiplier in [0.70, 1.80]
+mnt_stk_leverage_risk_mult = {
+	value = 0.70
+	if = { limit = { has_variable = mnt_bank_stake_leverage } value = var:mnt_bank_stake_leverage }
+	multiply = scope:mnt_stk_mloc.mnt_stk_rate_elasticity min = 0.35 max = 14.0
+	multiply = 0.15 add = 0.65 min = 0.70 max = 1.80
+}
+
+# Scope: location (market center)
+# In/Out: expects scope:mnt_stk_target_bank -> null-safe gold entry from mnt_bank_stake_mkt_gold_map
+mnt_stk_mkt_get_gold = {
+	value = 0
+	if = {
+		limit = { mnt_has_map_entry = { MAP = mnt_bank_stake_mkt_gold_map KEY = scope:mnt_stk_target_bank } }
+		value = "variable_map(mnt_bank_stake_mkt_gold_map|scope:mnt_stk_target_bank)"
+	}
+}
+
+# Scope: location (market center)
+# In/Out: expects scope:mnt_stk_target_bank -> null-safe credit entry from mnt_bank_stake_mkt_credit_map
+mnt_stk_mkt_get_credit = {
+	value = 0
+	if = {
+		limit = { mnt_has_map_entry = { MAP = mnt_bank_stake_mkt_credit_map KEY = scope:mnt_stk_target_bank } }
+		value = "variable_map(mnt_bank_stake_mkt_credit_map|scope:mnt_stk_target_bank)"
+	}
+}
+
+# Scope: location (market center)
+# In/Out: expects scope:mnt_stk_target_bank -> null-safe branch count from mnt_bank_stake_mkt_branches_map
+mnt_stk_mkt_get_branches = {
+	value = 0
+	if = {
+		limit = { mnt_has_map_entry = { MAP = mnt_bank_stake_mkt_branches_map KEY = scope:mnt_stk_target_bank } }
+		value = "variable_map(mnt_bank_stake_mkt_branches_map|scope:mnt_stk_target_bank)"
+	}
+}
+
+# Scope: country (bank)
+# In/Out: personality-dependent share (15%-35%) of bank capital for loan offers
+mnt_bank_offer_capital_cap = {
+	value = mnt_bank_total_capital
+	if = { limit = { is_ai = no } multiply = 0.30 }
+	else_if = { limit = { mnt_pers_is_relationship_lender = yes } multiply = 0.35 }
+	else_if = { limit = { mnt_pers_is_vault = yes } multiply = 0.20 }
+	else_if = { limit = { mnt_pers_is_guild = yes } multiply = 0.15 }
+	else = { multiply = 0.30 }
+}
+
+# Scope: country (borrower)
+# In/Out: monthly trade+tax income, falling back to monthly_income_total when <= 0
+mnt_borrower_income_base = {
+	value = monthly_income_trade_and_tax
+	if = { limit = { monthly_income_trade_and_tax <= 0 } value = monthly_income_total }
+}
+
+# Scope: any (with scope:actor = bank, scope:recipient = borrower)
+# In/Out: 8 months borrower trade+tax income, capped by bank personality capital share
+mnt_bank_offer_loan_amount = {
+	value = scope:recipient.mnt_borrower_income_base multiply = 8
+	min = 50 max = scope:actor.mnt_bank_offer_capital_cap
+	max = 1000000 min = 25 round = yes
+}
+
+# Scope: country (bank)
+# In/Out: opportunity-cost floor (higher of 45% home funding cost or unlevered staking yield + 1%, in [2.2%, 10%])
+mnt_bank_country_opportunity_cost_rate = {
+	value = 0.09 add = mnt_credit_live_rate_adj min = 0.025
+	multiply = 0.45 min = 0.022 max = 0.10
+	# Use unlevered staking APR + 1pp if higher than 45% of home market rate (min = floor, max = ceiling).
+	if = {
+		limit = { has_variable = mnt_bank_stake_avg_rate_pct var:mnt_bank_stake_avg_rate_pct > 0 }
+		save_temporary_value_as = mnt_opp_home
+		value = var:mnt_bank_stake_avg_rate_pct divide = 100
+		if = {
+			limit = { has_variable = mnt_bank_stake_leverage var:mnt_bank_stake_leverage > 1 }
+			divide = var:mnt_bank_stake_leverage
+		}
+		add = 0.01 min = scope:mnt_opp_home max = 0.10
+	}
+}
+
+# ==============================================================================
+# Unified Loan Risk Spread Factor Stack
+# Expects scope:mnt_pr_lender (bank), scope:mnt_pr_borrower (borrower),
+# and scope:mnt_pr_use_war_opp (0 = standard, 1 = war-loan opponent checks).
+# ==============================================================================
+
+# Scope: location (lender capital)
+# In/Out: expects scope:mnt_pr_borrower, scope:mnt_presence_tier -> capital-to-capital distance spread
+mnt_bank_pricing_distance_spread_loc = {
+	# +1pp per 1000 distance past 200 (cap +2.5pp); quartered for patrons/state banks, halved for local branches.
+	value = "distance_to(scope:mnt_pr_borrower.capital)" subtract = 200 divide = 1000
+	multiply = 0.010 min = 0 max = 0.025
+	if = { limit = { scope:mnt_presence_tier = 3 } multiply = 0.25 }
+	else_if = { limit = { scope:mnt_presence_tier >= 1 } multiply = 0.50 }
+}
+
+# Scope: country (borrower)
+# In/Out: expects scope:mnt_pr_use_war_opp -> wartime, deficit, inflation, stability, default spread
+mnt_bank_pricing_borrower_macro_spread = {
+	value = 0
+	if = {
+		limit = { mnt_bank_pricing_borrower_in_war_strain = yes }
+		add = 0.005
+		if = { limit = { lowest_war_score < -15 } add = 0.0125 }
+	}
+	if = { limit = { monthly_balance < 0 } add = 0.005 }
+	if = {
+		limit = { inflation > 0.05 }
+		add = {
+			value = inflation subtract = 0.05 multiply = 0.20 max = 0.03
+		}
+	}
+	if = {
+		limit = { stability < 0 }
+		add = { value = stability multiply = -0.0004 max = 0.025 }
+	}
+	if = { limit = { has_country_modifier = recently_defaulted } add = 0.035 }
+}
+
+# Scope: country (borrower)
+# In/Out: expects scope:mnt_pr_lender -> debt leverage/loan-count spread minus credibility discount
+mnt_bank_pricing_borrower_credit_spread = {
+	value = 0
+	if = {
+		limit = { total_debt > 0 }
+		add = {
+			value = total_debt divide = mnt_credit_country_annual_revenue_base subtract = 1.0
+			multiply = 0.012 min = 0 max = 0.05
+		}
+	}
+	if = { limit = { num_loans >= 10 } add = 0.010 }
+	else_if = { limit = { num_loans >= 6 } add = 0.005 }
+	if = { limit = { has_embraced_institution = institution:banking } subtract = 0.0075 }
+	if = { limit = { mnt_credit_is_constitutional_or_republic = yes } subtract = 0.0075 }
+	if = { limit = { stability >= 30 } subtract = 0.005 }
+	if = { limit = { mnt_bank_pricing_lender_remembers_repaid = yes } subtract = 0.005 }
+}
+
+# Scope: country (lender bank)
+# In/Out: combined bank capital scale efficiency + AI bank personality pricing margin
+mnt_bank_pricing_lender_spread = {
+	value = 0
+	save_temporary_value_as = { name = mnt_bk_cap value = mnt_bank_total_capital }
+	if = { limit = { scope:mnt_bk_cap < 1000 } add = 0.004 }
+	else_if = { limit = { scope:mnt_bk_cap >= 40000 } add = -0.005 }
+	else_if = { limit = { scope:mnt_bk_cap >= 15000 } add = -0.0025 }
+	if = { limit = { is_ai = no } }
+	else_if = { limit = { mnt_pers_is_patron = yes } add = -0.005 }
+	else_if = { limit = { mnt_pers_is_syndicate = yes } add = -0.0025 }
+	else_if = { limit = { mnt_pers_is_speculator = yes } add = 0.0025 }
+	else_if = { limit = { mnt_pers_is_vault = yes } add = 0.005 }
+	else_if = { limit = { mnt_pers_is_guild = yes } add = 0.0075 }
+	else_if = { limit = { mnt_pers_is_predator = yes } add = 0.010 }
+}
+
+# Scope: any (with scope:mnt_pr_lender, scope:mnt_pr_borrower, scope:mnt_pr_use_war_opp, scope:mnt_presence_tier)
+# In/Out: unified risk spread combining enforcement, distance, faith, macro, debt & credibility factors
+mnt_bank_pricing_risk_spread_core = {
+	value = 0
+	if = { limit = { scope:mnt_presence_tier = 3 } subtract = 0.010 }
+	else_if = { limit = { scope:mnt_presence_tier = 2 } subtract = 0.005 }
+	else_if = { limit = { scope:mnt_presence_tier = 1 } add = 0.004 }
+	else_if = {
+		limit = { scope:mnt_pr_lender = { mnt_bank_has_branch_in_host_capital_market = yes } }
+		add = 0.010
+	}
+	else = { add = 0.020 }
+	if = {
+		limit = {
+			exists = scope:mnt_pr_lender.capital exists = scope:mnt_pr_borrower.capital
+			NOT = { scope:mnt_pr_lender.capital = scope:mnt_pr_borrower.capital }
+		}
+		add = scope:mnt_pr_lender.capital.mnt_bank_pricing_distance_spread_loc
+	}
+	if = {
+		limit = {
+			exists = scope:mnt_pr_lender.religion exists = scope:mnt_pr_borrower.religion
+			NOT = { scope:mnt_pr_lender.religion.group ?= scope:mnt_pr_borrower.religion.group }
+		}
+		if = { limit = { scope:mnt_presence_tier >= 1 } add = 0.005 }
+		else = { add = 0.015 }
+	}
+	else_if = {
+		limit = {
+			scope:mnt_presence_tier = 0
+			exists = scope:mnt_pr_lender.religion
+			exists = scope:mnt_pr_borrower.religion
+			NOT = { scope:mnt_pr_lender.religion ?= scope:mnt_pr_borrower.religion }
+		}
+		add = 0.005
+	}
+	if = {
+		limit = {
+			scope:mnt_presence_tier < 3
+			scope:mnt_pr_lender = { mnt_bank_pricing_patron_opposes_borrower = yes }
+		}
+		add = 0.015
+	}
+	add = scope:mnt_pr_borrower.mnt_bank_pricing_borrower_macro_spread
+	add = scope:mnt_pr_borrower.mnt_bank_pricing_borrower_credit_spread
+}
+
+# ==============================================================================
+# Unified Underwriting Floor & Offer Interest Rate Stack
+# ==============================================================================
+
+# Scope: any (with scope:mnt_pr_lender, scope:mnt_pr_borrower, scope:mnt_pr_use_war_opp)
+# In/Out: risk-adjusted floor anchored to opportunity cost (single grudge scan, clamped [2%, 35%])
+mnt_bank_pricing_offer_floor_core = {
+	# Presence tiers: 3 = patron/state bank, 2 = chartered, 1 = local branch, 0 = remote.
+	value = 0
+	if = {
+		limit = { mnt_bank_pair_is_patron_or_state_bank = { BANK = scope:mnt_pr_lender HOST = scope:mnt_pr_borrower } }
+		value = 3
+	}
+	else_if = {
+		limit = { mnt_bank_has_charter_from = { BANK = scope:mnt_pr_lender HOST = scope:mnt_pr_borrower } }
+		value = 2
+	}
+	else_if = {
+		limit = { mnt_bank_pair_has_branch = { BANK = scope:mnt_pr_lender HOST = scope:mnt_pr_borrower } }
+		value = 1
+	}
+	save_temporary_value_as = mnt_presence_tier
+	save_temporary_value_as = { name = mnt_opp_val value = scope:mnt_pr_lender.mnt_bank_country_opportunity_cost_rate }
+	value = scope:mnt_opp_val
+	add = mnt_bank_pricing_risk_spread_core
+	add = scope:mnt_pr_lender.mnt_bank_pricing_lender_spread
+	# Grudge financing (borrower fighting a defaulter who burned this bank) cuts floor by 1.25pp.
+	if = {
+		limit = { scope:mnt_pr_lender = { mnt_bank_pricing_grudge_financing_eligible = yes } }
+		subtract = 0.0125
+		min = { value = scope:mnt_opp_val subtract = 0.0125 min = 0.02 }
+	}
+	else_if = {
+		limit = { scope:mnt_presence_tier = 3 }
+		min = { value = scope:mnt_opp_val subtract = 0.0125 min = 0.02 }
+	}
+	else = {
+		min = { value = scope:mnt_opp_val subtract = 0.005 min = 0.02 }
+	}
+	max = 0.35
+}
+
+# Scope: any (with scope:mnt_war_lender = bank, scope:mnt_war_borrower = borrower)
+# In/Out: risk-adjusted underwriting floor rate for war loans
+mnt_bank_war_offer_floor_rate = {
+	value = 0.05
+	if = {
+		limit = { exists = scope:mnt_war_lender exists = scope:mnt_war_borrower }
+		scope:mnt_war_lender = { save_temporary_scope_as = mnt_pr_lender }
+		scope:mnt_war_borrower = { save_temporary_scope_as = mnt_pr_borrower }
+		save_temporary_value_as = { name = mnt_pr_use_war_opp value = 1 }
+		value = mnt_bank_pricing_offer_floor_core
+	}
+}
+
+# Scope: any (with scope:mnt_floor_r, scope:mnt_est_r)
+# In/Out: competitive rate capturing 25% of spread below borrower estate rate when profitable (clamped [2%, 35%])
+mnt_bank_pricing_offer_interest_core = {
+	# Quote floor + 25% of spread below estate rate, capped at estate_rate - 0.5pp so bank undercuts estates.
+	save_temporary_value_as = {
+		name = mnt_est_undercut
+		value = { value = scope:mnt_est_r subtract = 0.005 }
+	}
+	if = {
+		limit = { scope:mnt_floor_r < scope:mnt_est_undercut }
+		value = scope:mnt_est_r subtract = scope:mnt_floor_r multiply = 0.25 add = scope:mnt_floor_r
+		max = { value = scope:mnt_est_undercut min = 0.02 }
+	}
+	else = { value = scope:mnt_floor_r }
+	min = 0.02 max = 0.35
+}
+
+# Scope: any (with scope:actor = bank, scope:recipient = borrower)
+# In/Out: competitive annual interest rate offered by bank to borrower
+mnt_bank_offer_loan_interest = {
+	value = 0.05
+	if = {
+		limit = { exists = scope:actor exists = scope:recipient }
+		scope:actor = { save_temporary_scope_as = mnt_pr_lender }
+		scope:recipient = { save_temporary_scope_as = mnt_pr_borrower }
+		save_temporary_value_as = { name = mnt_pr_use_war_opp value = 0 }
+		save_temporary_value_as = { name = mnt_floor_r value = mnt_bank_pricing_offer_floor_core }
+		save_temporary_value_as = { name = mnt_est_r value = scope:recipient.estate_loan_interest }
+		value = mnt_bank_pricing_offer_interest_core
+	}
+}
+
+# Scope: any (with scope:mnt_war_lender = bank, scope:mnt_war_borrower = borrower)
+# In/Out: competitive annual interest rate for war-loan offer
+mnt_bank_war_offer_loan_interest = {
+	value = 0.05
+	if = {
+		limit = { exists = scope:mnt_war_lender exists = scope:mnt_war_borrower }
+		save_temporary_value_as = { name = mnt_floor_r value = mnt_bank_war_offer_floor_rate }
+		save_temporary_value_as = { name = mnt_est_r value = scope:mnt_war_borrower.estate_loan_interest }
+		value = mnt_bank_pricing_offer_interest_core
+	}
+}
+
+# Scope: any (expects local_var:mnt_war_floor_rate & local_var:mnt_war_est_rate)
+# In/Out: computes competitive war-loan offer rate reusing already-evaluated floor (avoids double pricing pass)
+mnt_bank_war_rate_from_local_floor = {
+	save_temporary_value_as = { name = mnt_floor_r value = local_var:mnt_war_floor_rate }
+	save_temporary_value_as = { name = mnt_est_r value = local_var:mnt_war_est_rate }
+	value = mnt_bank_pricing_offer_interest_core
+}
+
+# Scope: any (with scope:actor, scope:recipient)
+# In/Out: single-evaluation interest-spread acceptance score for mnt_offer_bank_loan
+mnt_bank_offer_loan_interest_accept_score = {
+	value = -60
+	if = {
+		limit = { exists = scope:actor exists = scope:recipient }
+		save_temporary_value_as = { name = mnt_acc_offer value = mnt_bank_offer_loan_interest }
+		if = {
+			limit = { scope:recipient.estate_loan_interest > scope:mnt_acc_offer }
+			value = scope:recipient.estate_loan_interest subtract = scope:mnt_acc_offer
+			multiply = 600 max = 45
+		}
+	}
+}
+
+mnt_bank_offer_recipient_estate_interest = { value = scope:recipient.estate_loan_interest }
+
+# ==============================================================================
+# Direct Loan Sizes, Distressed Pricing & Takeover Floors
+# ==============================================================================
+
+# Loan scope: discounted cash price paid when a rival bank buys a distressed bank's sovereign loan (80% of principal).
+mnt_bank_distressed_loan_price = { value = loan_amount multiply = 0.80 min = 25 }
+
+# Scope: country (borrower)
+# In/Out: minimum free liquid gold a bank needs to issue a direct bank loan (75% of 1 estate loan, [50, 1000])
+mnt_bank_direct_min_free_gold = {
+	value = country_estate_loan_size multiply = 0.75 min = 50 max = 1000
+}
+
+# Scope: country (borrower)
+# In/Out: minimum total bank capital (liquid + staked) for AI auto-draw direct bank loan
+mnt_bank_direct_min_total_capital = { value = mnt_bank_direct_min_free_gold add = 100 }
+
+# Actor-scoped wrapper for localization `[SCOPE.ScriptValue('mnt_actor_bank_direct_min_free_gold')|0]`
+mnt_actor_bank_direct_min_free_gold = {
+	value = 50
+	if = { limit = { exists = scope:actor } value = scope:actor.mnt_bank_direct_min_free_gold }
+}
+
+# Scope: country (lender bank)
+# In/Out: maximum direct loan tranche permitted by bank capital / liquid gold
+mnt_bank_lender_direct_loan_cap = {
+	# AI cap: min(50% total capital, max(total_capital - 100, liquid gold)) to keep 100g reserve; human: 75% liquid gold.
+	if = {
+		limit = { is_ai = yes }
+		save_temporary_value_as = { name = mnt_bk_cap value = mnt_bank_total_capital }
+		value = scope:mnt_bk_cap multiply = 0.50
+		max = { value = scope:mnt_bk_cap subtract = 100 min = gold }
+	}
+	else = { value = gold multiply = 0.75 }
+}
+
+# Scope: country (borrower)
+# In/Out: remaining borrower loan capacity above current total debt
+mnt_borrower_remaining_loan_capacity = { value = country_loan_capacity subtract = total_debt min = 0 }
+
+# Scope: any (with scope:mnt_war_lender = bank, scope:mnt_war_borrower = borrower)
+# In/Out: direct bank loan tranche amount
+mnt_bank_direct_loan_amount = {
+	value = scope:mnt_war_borrower.country_estate_loan_size
+	max = scope:mnt_war_lender.mnt_bank_lender_direct_loan_cap
+	max = scope:mnt_war_borrower.mnt_borrower_remaining_loan_capacity
+	min = 0 floor = yes
+}
+
+# Scope: any (with scope:actor = borrower, scope:recipient = bank)
+# In/Out: diplomacy request_loan tranche amount
+mnt_request_loan_amount = {
+	value = scope:actor.country_estate_loan_size
+	if = { limit = { exists = scope:recipient } max = scope:recipient.mnt_bank_lender_direct_loan_cap }
+	max = scope:actor.mnt_borrower_remaining_loan_capacity
+	min = 0 floor = yes
+}
+
+# Scope: any (with scope:actor = bank, scope:recipient = borrower)
+# In/Out: minimum Estate loan_interest required for banking country to buy out an Estate loan at face terms
+mnt_bank_takeover_min_interest = {
+	if = {
+		limit = { mnt_is_banking_country_scope = { TARGET = scope:actor } }
+		value = scope:actor.mnt_bank_country_opportunity_cost_rate add = 0.005
+		if = { limit = { mnt_bank_actor_lacks_presence_in_recipient = yes } add = 0.015 }
+		min = 0.025 max = 0.14
+	}
+	else_if = { limit = { exists = scope:actor } value = scope:actor.modifier:bank_interest }
+	else = { value = 0.05 }
+}
+
+# Scope: any (with scope:actor = bank)
+# In/Out: minimum Estate loan_interest required for mnt_refinance_estate_loan
+mnt_bank_refinance_min_interest = {
+	if = {
+		limit = { mnt_is_banking_country_scope = { TARGET = scope:actor } }
+		value = scope:actor.mnt_bank_country_opportunity_cost_rate add = 0.02
+		min = 0.04 max = 0.14
+	}
+	else = { value = mnt_bank_takeover_min_interest add = 0.015 }
+}
+
+# Scope: loan (with scope:actor)
+# In/Out: banking countries buy out Estate loans at par principal; non-banks retain vanilla formula
+REPLACE:bank_loan_takeover_cost = {
+	value = loan_amount
+	if = { limit = { mnt_is_banking_country_scope = { TARGET = scope:actor } } }
+	else_if = {
+		limit = { exists = scope:actor }
+		add = {
+			value = loan_amount multiply = scope:actor.modifier:bank_interest
+			multiply = months_left divide = 12
+		}
+	}
+}

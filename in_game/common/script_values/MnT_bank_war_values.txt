@@ -1,0 +1,390 @@
+﻿# ==============================================================================
+# MnT Bank Warfare - Shared Script Values (Capital, Unwind Cap & Patron Scoring)
+# ==============================================================================
+
+# Scope: country (bank) | max(gold, 0) + positive staked vault capital (negative liquid gold never erodes vault)
+mnt_bw_nonneg_total_capital = {
+	# min = floor in value blocks: ignore negative liquid gold when adding vault capital.
+	value = gold
+	min = 0
+	if = {
+		limit = { has_variable = mnt_bank_staked_capital var:mnt_bank_staked_capital > 0 }
+		add = var:mnt_bank_staked_capital
+	}
+}
+
+# Scope: country (bank) | expects scope:mnt_bw_sh_holder; share fraction (0..1) held by scope:mnt_bw_sh_holder
+mnt_bw_patron_share_frac = {
+	value = 0
+	if = {
+		limit = {
+			exists = scope:mnt_bw_sh_holder
+			mnt_stock_has_map_key = { MAP = mnt_stock_shares_map KEY = scope:mnt_bw_sh_holder }
+			has_variable = mnt_stock_total_shares
+			var:mnt_stock_total_shares > 0
+		}
+		value = "variable_map(mnt_stock_shares_map|scope:mnt_bw_sh_holder)"
+		divide = var:mnt_stock_total_shares
+	}
+}
+
+# Scope: country (company) | max acceptable unwind ask price = max(share_price * 0.95, 0.5) * 1.01
+mnt_bw_unwind_ask_cap = {
+	# min = floor; 1.01 factor gives 1% float tolerance so existing -5% asks are not re-posted.
+	value = var:mnt_stock_share_price
+	multiply = 0.95
+	min = 0.5
+	multiply = 1.01
+}
+
+# Scope: country (AI candidate patron) | expects scope:actor (bank); scores candidate across 9 patronage factors
+mnt_bw_match_patron_score = {
+	save_temporary_scope_as = mnt_bw_cand
+	save_temporary_scope_as = mnt_bw_sh_holder
+	value = 15
+	if = { limit = { is_great_power = yes } value = 40 }
+	else_if = { limit = { country_rank_level >= 4 } value = 25 }
+	if = {
+		limit = { scope:actor = { exists = capital capital.owner ?= scope:mnt_bw_cand } }
+		add = 35
+	}
+	if = {
+		limit = {
+			scope:actor = { has_variable_map = mnt_bank_stake_co_branches_map }
+			exists = capital.market.location
+			capital.market.location = { save_temporary_scope_as = mnt_bw_mloc }
+			scope:actor = { mnt_bw_bank_has_stake_in = yes }
+		}
+		# Branch presence in candidate's capital market (max = ceiling 45, min = floor 0).
+		add = {
+			value = "scope:actor.variable_map(mnt_bank_stake_co_branches_map|scope:mnt_bw_mloc)"
+			multiply = 3
+			max = 45
+			min = 0
+		}
+	}
+	if = {
+		limit = { scope:actor = { has_variable_map = mnt_stock_shares_map } }
+		# Equity stake held by candidate in the bank (ceiling 40, floor 0).
+		add = {
+			value = scope:actor.mnt_bw_patron_share_frac
+			multiply = 60
+			max = 40
+			min = 0
+		}
+	}
+	if = {
+		limit = { mnt_bw_giving_rel = { REL = mnt_banking_charter TARGET = scope:actor } }
+		add = 15
+	}
+	add = {
+		value = "scope:actor.opinion(scope:mnt_bw_cand)"
+		divide = 5
+		max = 30
+		min = -40
+	}
+	add = {
+		value = country_tax_base
+		divide = 5
+		max = 25
+		min = 0
+	}
+	# Slight penalty if candidate already patronizes another private bank.
+	if = {
+		limit = { has_variable = mnt_patron_bank_count var:mnt_patron_bank_count >= 1 }
+		subtract = 12
+	}
+	if = { limit = { religion ?= scope:actor.religion } add = 10 }
+}
+
+# Scope: country (bank) | combined AI war-entry score from exposure, spoils, capital, odds & personality
+mnt_bw_war_score_tail = {
+	value = local_var:mnt_bw_sc_bond
+	add = local_var:mnt_bw_sc_asset
+	# Patron equity ownership in the bank.
+	if = { limit = { local_var:mnt_bw_pat_sh_frac > 0.50 } add = 35 }
+	else_if = { limit = { local_var:mnt_bw_pat_sh_frac >= 0.25 } add = 18 }
+	else_if = { limit = { local_var:mnt_bw_pat_sh_frac >= 0.10 } add = 8 }
+	# Patron-side wartime loan exposure as a share of NAV.
+	if = { limit = { local_var:mnt_bw_loan_frac > 0.15 } add = 25 }
+	else_if = { limit = { local_var:mnt_bw_loan_frac >= 0.05 } add = 10 }
+	# Commercial rival / enemy bank spoils incentive.
+	if = { limit = { local_var:mnt_bw_opp_has_rival = 1 } add = 25 }
+	else_if = {
+		limit = {
+			local_var:mnt_bw_has_cached_riv = 1
+			scope:mnt_bw_sb_rival = { has_variable = mnt_bank_patron var:mnt_bank_patron ?= scope:mnt_bw_opponent }
+		}
+		add = 18
+	}
+	else_if = {
+		limit = { scope:mnt_bw_opponent = { mnt_bank_has_private_patron = yes } }
+		add = 10
+	}
+	if = { limit = { local_var:mnt_bw_opp_bank_br >= 5 } add = 15 }
+	# Seizure Compact bonus/penalty: 1=Bank-Favored (+10), 2=Standard (0), 3=Crown-Favored (-15).
+	if = { limit = { local_var:mnt_bw_compact_tier = 1 } add = 10 }
+	else_if = { limit = { local_var:mnt_bw_compact_tier = 3 } subtract = 15 }
+	# Bank capital reserves and monthly staking run-loss drag.
+	if = { limit = { local_var:mnt_bw_tot_cap >= 8000 } add = 15 }
+	else_if = { limit = { local_var:mnt_bw_tot_cap >= 3500 } add = 8 }
+	else_if = { limit = { local_var:mnt_bw_tot_cap < 1000 } subtract = 15 }
+	else_if = { limit = { local_var:mnt_bw_tot_cap < 2000 } subtract = 8 }
+	if = {
+		limit = {
+			has_variable = mnt_bank_stake_monthly_loss
+			has_variable = mnt_bank_staked_capital var:mnt_bank_staked_capital > 100
+			var:mnt_bank_stake_monthly_loss > { value = var:mnt_bank_staked_capital multiply = 0.02 }
+		}
+		subtract = 20
+	}
+	# Patron-to-opponent army ratio and 10-year war-fatigue cooldown.
+	if = { limit = { local_var:mnt_bw_mil_ratio >= 2.0 } add = 28 }
+	else_if = { limit = { local_var:mnt_bw_mil_ratio >= 1.4 } add = 18 }
+	else_if = { limit = { local_var:mnt_bw_mil_ratio >= 1.15 } add = 10 }
+	else_if = { limit = { local_var:mnt_bw_mil_ratio < 0.5 } subtract = 35 }
+	else_if = { limit = { local_var:mnt_bw_mil_ratio < 0.7 } subtract = 15 }
+	if = {
+		limit = {
+			has_variable = mnt_bank_last_war_year
+			var:mnt_bank_last_war_year > { value = current_year subtract = 10 }
+		}
+		subtract = 15
+	}
+	# Banking house AI personality modifier.
+	if = { limit = { mnt_pers_is_predator = yes } add = 22 }
+	else_if = { limit = { mnt_pers_is_syndicate = yes } add = 14 }
+	else_if = { limit = { mnt_pers_is_speculator = yes } add = 10 }
+	else_if = { limit = { mnt_pers_is_patron = yes } add = 4 }
+	else_if = { limit = { mnt_pers_is_vault = yes } subtract = 16 }
+	else_if = { limit = { mnt_pers_is_guild = yes } subtract = 28 }
+}
+
+# Scope: country | highest unlocked bank building tier (1..5)
+mnt_bw_get_unlocked_bank_tier = {
+	value = 1
+	if = { limit = { has_advance = clearing_house_advance } value = 5 }
+	else_if = { limit = { has_advance = stock_exchange_advance } value = 4 }
+	else_if = { limit = { has_advance = global_trade_advance } value = 3 }
+	else_if = { limit = { has_advance = basic_financial_instruments } value = 2 }
+}
+
+# Scope: location | highest existing domestic burgher bank tier (0..5)
+mnt_bw_detect_burgher_bank_tier = {
+	value = 0
+	if = { limit = { has_building_with_at_least_one_level = mnt_burgher_clearing_bank } value = 5 }
+	else_if = { limit = { has_building_with_at_least_one_level = mnt_burgher_joint_stock_bank } value = 4 }
+	else_if = { limit = { has_building_with_at_least_one_level = mnt_burgher_public_exchange_bank } value = 3 }
+	else_if = { limit = { has_building_with_at_least_one_level = mnt_burgher_deposit_bank } value = 2 }
+	else_if = { limit = { has_building_with_at_least_one_level = mnt_burgher_banking_office } value = 1 }
+}
+
+# Scope: location | expects scope:mnt_bw_tier_owner; highest existing foreign branch tier (0..5)
+mnt_bw_detect_foreign_branch_tier = {
+	value = 0
+	if = {
+		limit = { mnt_bw_loc_has_tier = { BTYPE = mnt_clearing_bank } }
+		value = 5
+	}
+	else_if = {
+		limit = { mnt_bw_loc_has_tier = { BTYPE = mnt_joint_stock_bank } }
+		value = 4
+	}
+	else_if = {
+		limit = { mnt_bw_loc_has_tier = { BTYPE = mnt_public_exchange_bank } }
+		value = 3
+	}
+	else_if = {
+		limit = { mnt_bw_loc_has_tier = { BTYPE = mnt_deposit_bank } }
+		value = 2
+	}
+	else_if = {
+		limit = { mnt_bw_loc_has_tier = { BTYPE = banking_office } }
+		value = 1
+	}
+}
+
+# Scope: country (bank) | bullion seizure cap = min(mnt_seize_bk_lvls * 150, 15% of nonneg total capital)
+mnt_bw_seize_vault_cap = {
+	# max = ceiling, min = floor in value blocks.
+	value = local_var:mnt_seize_bk_lvls
+	multiply = 150
+	max = { value = mnt_bw_nonneg_total_capital multiply = 0.15 min = 0 }
+	min = 0
+}
+
+# Scope: country (seized bank) | reason code vs scope:mnt_seize_host (1=war, 2=bankrupt, 3=war debt, 4=hostile)
+mnt_bw_seize_reason = {
+	value = 4
+	if = { limit = { is_at_war_with = scope:mnt_seize_host } value = 1 }
+	else_if = {
+		limit = {
+			has_variable = mnt_bank_patron
+			var:mnt_bank_patron ?= { country_exists = this is_at_war_with = scope:mnt_seize_host }
+		}
+		value = 1
+	}
+	else_if = {
+		limit = { scope:mnt_seize_host = { is_during_bankruptcy = yes } }
+		value = 2
+	}
+	else_if = {
+		limit = {
+			scope:mnt_seize_host = { at_war = yes }
+			scope:mnt_seize_host.total_debt > { value = scope:mnt_seize_host.monthly_income_trade_and_tax multiply = 18 }
+		}
+		value = 3
+	}
+}
+
+# Scope: country (bank) | standing mercenary retainer minimum capital gate (480 in Age 5-6, else 450)
+mnt_bw_retainer_min_cap = {
+	value = 450
+	if = { limit = { mnt_bw_is_late_age = yes } value = 480 }
+}
+
+# Scope: country (patron) | private bank patronage slot cap (2 GP, 1 rank>=3, 0 otherwise)
+mnt_bw_calc_patron_slot_cap = {
+	value = 1
+	if = { limit = { is_great_power = yes } value = 2 }
+	else_if = { limit = { country_rank_level < 3 } value = 0 }
+}
+
+# Scope: any | clamped burgher buyout base cost from local_var:mnt_buy_price_tier (1..5)
+mnt_bw_buyout_base_cost = {
+	# min = floor, max = ceiling per branch tier.
+	value = building_type:banking_office.building_base_cost_in_gold
+	if = {
+		limit = { local_var:mnt_buy_price_tier = 5 }
+		value = building_type:mnt_clearing_bank.building_base_cost_in_gold min = 360 max = 1400
+	}
+	else_if = {
+		limit = { local_var:mnt_buy_price_tier = 4 }
+		value = building_type:mnt_joint_stock_bank.building_base_cost_in_gold min = 280 max = 1150
+	}
+	else_if = {
+		limit = { local_var:mnt_buy_price_tier = 3 }
+		value = building_type:mnt_public_exchange_bank.building_base_cost_in_gold min = 220 max = 950
+	}
+	else_if = {
+		limit = { local_var:mnt_buy_price_tier = 2 }
+		value = building_type:mnt_deposit_bank.building_base_cost_in_gold min = 170 max = 750
+	}
+	else = { min = 120 max = 550 }
+}
+
+# Scope: country (bank) | age merc cost multiplier (war: 1.0/1.3/1.6; retainer when mnt_bw_age_ret=1: 1.0/1.35/1.75)
+mnt_bw_calc_age_mult = {
+	value = 1.0
+	if = {
+		limit = { mnt_bw_is_late_age = yes }
+		value = 1.6
+		if = { limit = { local_var:mnt_bw_age_ret = 1 } value = 1.75 }
+	}
+	else_if = {
+		limit = { OR = { current_age = age_3_discovery current_age = age_4_reformation } }
+		value = 1.3
+		if = { limit = { local_var:mnt_bw_age_ret = 1 } value = 1.35 }
+	}
+}
+
+# Scope: country (candidate rival bank B) | tight upper bound on overlap score vs bank A (+25 only if patrons hostile)
+mnt_bw_rival_upper_bound = {
+	value = 999999
+	if = {
+		limit = {
+			local_var:mnt_bw_best_ov_score > 0
+			local_var:mnt_bw_a_tot_br >= 0
+			has_variable = mnt_bank_stake_total_branches
+		}
+		# max = ceiling in value blocks -> min(B_branches, A_branches)
+		value = var:mnt_bank_stake_total_branches
+		max = local_var:mnt_bw_a_tot_br
+		if = {
+			limit = { local_var:mnt_bw_a_has_pat = 1 mnt_bw_b_patron_hostile_to_a = yes }
+			add = 25
+		}
+	}
+}
+
+# Scope: location | final burgher buyout offer price (rank mult + credit/tax premiums, clamped [120, 3000])
+mnt_bw_buyout_final_price = {
+	value = 1.15
+	if = { limit = { location_rank ?= location_rank:megalopolis } value = 1.35 }
+	else_if = { limit = { location_rank ?= location_rank:city } value = 1.25 }
+	# Credit price premium above 10 (up to +0.15) and tax-base premium (up to +0.15).
+	if = {
+		limit = { exists = market "market.market_price(goods:credit)" > 10 }
+		add = {
+			value = "market.market_price(goods:credit)"
+			subtract = 10
+			multiply = 0.025
+			min = 0
+			max = 0.15
+		}
+	}
+	add = {
+		value = location_tax_base
+		multiply = 0.004
+		min = 0
+		max = 0.15
+	}
+	multiply = local_var:mnt_buy_base_cost
+	# min = floor 120, max = ceiling 3000.
+	min = 120
+	max = 3000
+	round = yes
+}
+
+# Scope: war | priority score for mnt_call_patron_bank_to_war (prefers war leader + strongest opponent)
+mnt_bw_call_war_priority = {
+	value = 0
+	# +10000 ensures wars where actor is war leader always outrank secondary wars.
+	if = {
+		limit = { OR = { attacker_leader ?= scope:actor defender_leader ?= scope:actor } }
+		add = 10000
+	}
+	if = {
+		limit = { is_an_attacker = scope:actor exists = defender_leader }
+		add = defender_leader.military_strength
+	}
+	else_if = {
+		limit = { is_a_defender = scope:actor exists = attacker_leader }
+		add = attacker_leader.military_strength
+	}
+}
+
+# Scope: country (bank) | ranks allied T2 bank in scope:mnt_bw_war (winner's patron bank beats fallback)
+mnt_bw_allied_bank_rank = {
+	value = mnt_bw_nonneg_total_capital
+	# +100M ensures winner's own patronized Tier-2 bank always beats same-side allied banks.
+	if = {
+		limit = { has_variable = mnt_bank_active_war_patron var:mnt_bank_active_war_patron ?= scope:mnt_bw_winner }
+		add = 100000000
+	}
+}
+
+# Scope: any | ratio max(patron.army_size, 1) / max(opponent.army_size, 1)
+mnt_bw_calc_mil_ratio = {
+	# min = 1 floors both army sizes to prevent division by zero.
+	value = scope:mnt_bw_patron.army_size
+	min = 1
+	divide = { value = scope:mnt_bw_opponent.army_size min = 1 }
+}
+
+# Scope: country (bank) | personality bonus for AI Lobby War ai_will_do
+mnt_bw_lobby_pers_bonus = {
+	value = 0
+	if = { limit = { mnt_pers_is_predator = yes } value = 35 }
+	else_if = { limit = { mnt_pers_is_syndicate = yes } value = 25 }
+	else_if = { limit = { mnt_pers_is_speculator = yes } value = 25 }
+	else_if = { limit = { mnt_pers_is_patron = yes } value = -20 }
+	else_if = { limit = { mnt_pers_is_risk_averse = yes } value = -20 }
+}
+
+# Scope: any | allied bank's gold share by Compact tier (1=70% Bank, 2=50% Standard, 3=20% Crown)
+mnt_bw_compact_bank_frac = {
+	value = 0.50
+	if = { limit = { local_var:mnt_bw_ally_compact = 1 } value = 0.70 }
+	else_if = { limit = { local_var:mnt_bw_ally_compact = 3 } value = 0.20 }
+}

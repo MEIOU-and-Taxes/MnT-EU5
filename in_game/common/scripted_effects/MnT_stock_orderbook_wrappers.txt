@@ -1,0 +1,142 @@
+﻿# MnT Stock Market Orderbook - Place-and-Match Wrappers (Crown, Burgher, Noble, Commoner)
+
+# ==============================================================================
+# Parameterized Core Helpers
+# ==============================================================================
+
+# Scope: country (company). Shared post-commit match dispatch for Bid & Ask orders.
+# Expects local_var:mnt_place_is_ask (0=bid, 1=ask), local_var:mnt_place_log_qty, local_var:mnt_ob_order_crosses (when deferred).
+mnt_stock_ob_match_dispatch = {
+	if = {
+		limit = { mnt_stock_market_debug_logging = yes }
+		scope:mnt_stock_order_actor = {
+			debug_log = "MNT-Stock [GetCurrentYear] ORDER-POST is_ask=[SCOPE.GetLocalVariable('mnt_place_is_ask').GetValue|0] wallet=[SCOPE.GetLocalVariable('mnt_stock_order_is_burgher').GetValue|0] actor=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_place_log_qty').GetValue] price=[SCOPE.GetLocalVariable('mnt_stock_order_price').GetValue]"
+		}
+	}
+	if = {
+		limit = { NOT = { has_local_variable = mnt_stock_defer_order_match } }
+		mnt_stock_match_order_book = yes
+	}
+	else_if = {
+		limit = { local_var:mnt_ob_order_crosses = 1 }
+		if = {
+			limit = { mnt_stock_market_debug_logging = yes }
+			mnt_bank_read_pos = { LOCAL = mnt_place_dbg_bb VAR = mnt_stock_best_bid }
+			mnt_bank_read_pos = { LOCAL = mnt_place_dbg_ba VAR = mnt_stock_best_ask }
+			mnt_bank_read_pos = { LOCAL = mnt_place_dbg_flt VAR = mnt_stock_public_float }
+			scope:mnt_stock_order_actor = {
+				debug_log = "MNT-Stock [GetCurrentYear] CROSS-MATCH-ARRIVAL is_ask=[SCOPE.GetLocalVariable('mnt_place_is_ask').GetValue|0] wallet=[SCOPE.GetLocalVariable('mnt_stock_order_is_burgher').GetValue|0] actor=[THIS.GetCountry.GetTag] company=[PREV.GetCountry.GetTag] qty=[SCOPE.GetLocalVariable('mnt_place_log_qty').GetValue|0] price=[SCOPE.GetLocalVariable('mnt_stock_order_price').GetValue|2] best_bid=[SCOPE.GetLocalVariable('mnt_place_dbg_bb').GetValue|2] best_ask=[SCOPE.GetLocalVariable('mnt_place_dbg_ba').GetValue|2] float=[SCOPE.GetLocalVariable('mnt_place_dbg_flt').GetValue|0]"
+			}
+		}
+		scope:mnt_stock_order_actor = { save_temporary_scope_as = mnt_place_saved_actor }
+		set_local_variable = { name = mnt_place_saved_qty value = local_var:mnt_stock_order_qty }
+		if = {
+			limit = { always = $SAVE_CLAMPED$ }
+			set_local_variable = { name = mnt_place_saved_clamped value = local_var:mnt_stock_ask_clamped_qty }
+		}
+		set_local_variable = { name = mnt_place_saved_px value = local_var:mnt_stock_order_price }
+		mnt_stock_ob_push_local_flag = { FLAG = mnt_stock_defer_inv_refresh HAD = mnt_place_had_defer_inv }
+		mnt_stock_ob_push_local_flag = { FLAG = mnt_stock_skip_case_c HAD = mnt_place_had_skip_c }
+		mnt_stock_match_order_book = yes
+		mnt_stock_ob_pop_local_flag = { FLAG = mnt_stock_defer_inv_refresh HAD = mnt_place_had_defer_inv }
+		mnt_stock_ob_pop_local_flag = { FLAG = mnt_stock_skip_case_c HAD = mnt_place_had_skip_c }
+		scope:mnt_place_saved_actor = { save_temporary_scope_as = mnt_stock_order_actor }
+		set_local_variable = { name = mnt_stock_order_qty value = local_var:mnt_place_saved_qty }
+		if = {
+			limit = { always = $SAVE_CLAMPED$ }
+			set_local_variable = { name = mnt_stock_ask_clamped_qty value = local_var:mnt_place_saved_clamped }
+		}
+		set_local_variable = { name = mnt_stock_order_price value = local_var:mnt_place_saved_px }
+	}
+}
+
+# Scope: country (company). Sets local_var:mnt_ob_order_crosses = 1 if a deferred order crosses opposite book or float.
+mnt_stock_ob_check_deferred_cross = {
+	if = {
+		limit = {
+			local_var:mnt_place_is_ask = 1
+			has_variable = mnt_stock_best_bid
+			var:mnt_stock_best_bid > 0
+			local_var:mnt_stock_order_price <= var:mnt_stock_best_bid
+		}
+		set_local_variable = { name = mnt_ob_order_crosses value = 1 }
+	}
+	else_if = {
+		limit = {
+			local_var:mnt_place_is_ask = 0
+			has_variable = mnt_stock_best_ask
+			var:mnt_stock_best_ask > 0
+			local_var:mnt_stock_order_price >= var:mnt_stock_best_ask
+		}
+		set_local_variable = { name = mnt_ob_order_crosses value = 1 }
+	}
+	else_if = {
+		limit = {
+			local_var:mnt_place_is_ask = 0
+			NOT = { this = scope:mnt_stock_order_actor }
+			has_variable = mnt_stock_public_float
+			var:mnt_stock_public_float >= 1
+			has_variable = mnt_stock_share_price
+			local_var:mnt_stock_order_price >= var:mnt_stock_share_price
+		}
+		set_local_variable = { name = mnt_ob_order_crosses value = 1 }
+	}
+}
+
+# Scope: country (company). Unified Bid/Ask placement + deferred/immediate crossing dispatch.
+# Params: $WALLET$ (0..3), $IS_ASK$ (yes/no).
+mnt_stock_ob_place_order_core = {
+	set_local_variable = { name = mnt_place_committed value = 0 }
+	set_local_variable = { name = mnt_ob_order_crosses value = 0 }
+	if = {
+		limit = { mnt_stock_gui_is_listed_company = yes }
+		set_local_variable = { name = mnt_stock_order_is_burgher value = $WALLET$ }
+		if = {
+			limit = { always = $IS_ASK$ }
+			mnt_stock_set_ask = yes
+			if = {
+				limit = {
+					local_var:mnt_stock_ask_blocked_crown = 0
+					local_var:mnt_stock_ask_clamped_qty >= 1
+					local_var:mnt_stock_order_price >= 0.5
+				}
+				set_local_variable = { name = mnt_place_committed value = 1 }
+				set_local_variable = { name = mnt_place_is_ask value = 1 }
+				set_local_variable = { name = mnt_place_log_qty value = local_var:mnt_stock_ask_clamped_qty }
+			}
+		}
+		else = {
+			mnt_stock_set_bid = yes
+			if = {
+				limit = {
+					local_var:mnt_stock_bid_embargoed = 0
+					local_var:mnt_stock_bid_blocked_crown = 0
+					local_var:mnt_stock_bid_skip_estate = 0
+					local_var:mnt_stock_order_qty >= 1
+					local_var:mnt_stock_order_price >= 0.5
+				}
+				set_local_variable = { name = mnt_place_committed value = 1 }
+				set_local_variable = { name = mnt_place_is_ask value = 0 }
+				set_local_variable = { name = mnt_place_log_qty value = local_var:mnt_stock_order_qty }
+			}
+		}
+	}
+	if = {
+		limit = { local_var:mnt_place_committed = 1 }
+		if = { limit = { has_local_variable = mnt_stock_defer_order_match } mnt_stock_ob_check_deferred_cross = yes }
+		mnt_stock_ob_match_dispatch = { SAVE_CLAMPED = $IS_ASK$ }
+	}
+}
+
+# ==============================================================================
+# Public Entry-Point Delegates (Crown, Burgher, Noble, Commoner)
+# ==============================================================================
+
+mnt_stock_place_bid_and_match = { mnt_stock_ob_place_order_core = { WALLET = 0 IS_ASK = no } }
+mnt_stock_place_ask_and_match = { mnt_stock_ob_place_order_core = { WALLET = 0 IS_ASK = yes } }
+mnt_stock_place_burgher_bid_and_match = { mnt_stock_ob_place_order_core = { WALLET = 1 IS_ASK = no } }
+mnt_stock_place_burgher_ask_and_match = { mnt_stock_ob_place_order_core = { WALLET = 1 IS_ASK = yes } }
+mnt_stock_place_noble_bid_and_match = { mnt_stock_ob_place_order_core = { WALLET = 2 IS_ASK = no } }
+mnt_stock_place_noble_ask_and_match = { mnt_stock_ob_place_order_core = { WALLET = 2 IS_ASK = yes } }
+mnt_stock_place_commoner_bid_and_match = { mnt_stock_ob_place_order_core = { WALLET = 3 IS_ASK = no } }
+mnt_stock_place_commoner_ask_and_match = { mnt_stock_ob_place_order_core = { WALLET = 3 IS_ASK = yes } }
