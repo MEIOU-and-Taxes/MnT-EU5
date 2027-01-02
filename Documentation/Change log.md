@@ -6,6 +6,14 @@
   - The Borough Privileges advance, which unlocks generic specialization Urban Rights, has been moved from the Age of Discovery to the Age of Renaissance (banking tree) so it is available earlier
 - Change scaling production efficiency to 1% per additional building level, not modified by current age
 - Buildings that only boost the output of goods in their location, without producing anything themselves, are now Infrastructure buildings: mercury patios, smelters, windmills, sawmills and the special buildings doing the same. They are no longer left unstaffed by employment systems that staff the most profitable buildings first, and they moved out of other building categories, which also affects the categories' triggers.
+- China institutional and Red Turban Rebellions balancing
+  - Added Imperial Literati Administration (Middle Kingdom leader) and Chinese Provincial Administration (independent Chinese-group tags with 40+ locations) auto modifiers to lower court and stability overhead and improve road proximity, at the cost of stronger gentry (Nobles) estate power
+  - Reworked the 4 Chinese bureaucracies so any Middle Kingdom leader can use them, tuned maintenance to 0.3% of economic base, and added court/stability efficiency bonuses when funded
+  - Middle Kingdom tribute gifts now only pay direct members/tributaries (excluding sub-tusi/subjects of subjects) at 25% of monthly income, and require at least 3 tributaries for the positive Celestial Authority bonus
+  - Added 5 historical starting Yuan branch secretariat governors (Kaifeng, Jingzhao, Chengdu, Jiangxia, Nanchang) and opened Zhixian magistrates to 40+ location Chinese states with small monthly control and courier speed bonuses
+  - Exempted Yuan in Age 1 and active Red Turban Rebellions contenders from generic Decline of Empire, added Mongolian language to the Warring State reform, lowered China restoration (`CHI_f`) to 60% of China Proper (for Chinese, Jurchen, and Mongolian cultures), and exiled rump Yuan on RTR timeout so the Mandate can be restored
+#### Bugfixes
+- Fixed a bug where foreign buildings could drain the local population into banks and companies; corporate BBNs now use regional zero-pop corporate cultures
 
 
 ### Initial test-release v0.1
@@ -1137,3 +1145,107 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - New map modes: Ration Wage Rate, and Local Wages for both together. The old Wage Rate map mode is now Standard Wage Rate
 - Building lists show five or six production methods three to a line, so the icons no longer spill out of the row
 - Calculations in tooltips use real multiply and divide signs
+
+## 0.3.3
+
+### Fixes
+
+#### Advances
+- Make Improved Storehouses Age 4 mil focus Advance give global_food_capacity_modifier  instead of obsolete "Local Access to Raw Materials"
+  - Also make some basic edits to its description so that it refers to the new modifier
+
+#### Economy
+- Foreign companies and banks now need a charter (or an overlord/subject relationship) to construct buildings in another country
+  - State banks can now also request charters to build abroad
+- Added cooldowns and limits on charter requests from AI companies and banks to avoid spamming the player
+- Add missing local_burghers_desired_pop modifier to Iron Foundry (tier 3 Tools building)
+
+#### Government
+- Restore Legacy of Osman Government Reform fix that somehow got lost in a git merge
+  - Legacy of Osman is not longer invalidated and requires both: 
+  - Be the Ottomans
+  - Either time is before or during the Rise of the Ottomans Situation
+  - To help the AI and prevent confusion this Reform is now automatically activated upon gamestart
+- Kephalai BYZ bureaucracy: Replace useless +1 num_local_governors modifier with road_cost_on_distance_from_capital
+  - M&T has no governor cap so this did nothing
+  - Now scales at max maintenance up to -2 proximity cost for each road travelled between Locations
+- Replaced the remaining unused `+1 Number of Local Governors` modifiers with Proximity Efficiency:
+  - Kingdom rank (`+2.5%`), Empire rank (`+5%`), Breaker of Iberia (`+5%`), and Hegemon of Europe (`+10%`)
+
+#### Stock Market
+- Quick Buy and Quick Sell now fill right away instead of leaving resting orders behind
+- Fixed Chartered Monopolies not inheriting the Plantation Buildings advance from their overlord or host
+- Fixed missing localization on the Charter a State Bank and Bourse alert toggle decisions
+
+### Balance
+
+#### Buildings
+- Nerf Settlement building:
+  - Migration attraction back to Vanilla level (+1)
+  - Pop growth halved (1% to 0.5%)
+- Buff Montly Enslavement of (Rural) Slave Market and Slave Center
+- Removed vanilla's percentage Supported Building Levels age bonuses (+25%/+50%/+100% in Ages 4–6), which caused buildings that are not meant to use urban slots (Provisions Markets, RGOs, rural buildings) to grant extra free building slots
+  - Compensated by raising the Urban Amenities max level in Ages 4–6 (+3 / +8 / +15) and increasing its population scaling (+1 max level per 200k pop, up from 500k)
+
+#### Economy
+- Buffed Sand RGOs and reduced the Sand input needed by Glass workshops
+- Changed Fiscal Hawk (and the burgher privileges that lowered interest) so they no longer reduce interest rates directly, and instead increase Credit production and loan capacity
+
+#### Government
+- Restore global_monthly_control modifier in Legacy of Osman Gov Reform as Vanilla made the values now sensible
+- Nerf global_monthly_control and global_integration_speed_modifier modifiers in Leader of the Turks Reform to mirror Legacy of Osman (was stupidly OP)
+- Make Feudal Administartion Law give some actual and seemingly fitting Modifiers:
+  - Decreased Peasant Enfranchisement
+  - Buff to levy recovery
+  - Levy maintenance cheaper
+- Make Centralization/Decentralization Societal Values affect Cossacks similarly to how it affects Tribes
+
+#### Situations
+- Fixed a vanilla bug preventing the Red Turban Rebellions from releasing historic tags if an earlier tag in the release order has invalid release conditions.
+- Changed the situation action "Declare War of Regional Supremacy" to only target neighboring tags, preventing rebels from stagnating. The CB can still be fabricated on any valid tag using spies. 
+
+#### Warfare
+- Increased reinforcement costs and made unit costs scale up through the ages
+- Recruiting units now uses 2x as many goods
+- Increased mobilized levy upkeep costs
+- Rebalanced fort costs: cheaper in the early ages and more costly in the later ages, to match higher late-game incomes
+- Removed supply and auxiliary unit types from mercenary pools so the AI stops hiring auxiliary-only mercenary stacks
+- Nerf assaulting, still way stronger than in Vanilla but tone it down a bit:
+  - ASSAULT_ATTACKER_MORALE_LOSS 2 -> 2.5
+  - ASSAULT_DEFENDER_LOSS 0.25 -> 0.2
+  - ASSAULT_DEFENDER_MORALE_LOSS 0.5 -> 0.4
+  - ASSAULT_DICE_MODIFIER 3 -> 4
+
+#### Stock Market
+- Share prices now drift toward Estimated Fair Value over time and move when actual trades happen at different prices
+- Raised the Chartered Monopoly cap from 1 to 3 per market (max 1 per primary good)
+- Capped AI hostile takeovers at 1.5x the buyer's market cap, and made AI drop bids if the target grows past 2.5x while under 40% ownership
+- Added 7 historical Burgher monopolies with economy decisions
+
+#### Credit & Banking
+- Market interest discounts now depend on how much Credit is actually in the market, making it harder to get low interest rates in small markets
+- Bank loan rates now depend on the bank's own costs, presence, charters, distance, and borrower risk
+- The debt interest penalty now scales up with how much debt you have
+- State banks now require owning a large share of a bank to convert one diplomatically, or can be formed by decision once you meet the conditions
+- AI banks can now stake up to 99% of their capital on a continuous scale, fixing the issue where they lacked fine control over how much liquidity to keep on hand
+  - Also added cooldowns to stop AI banks from spamming loan offers to the player
+
+#### Locations
+- Migration attraction malus from overpopulation, approaching pop capacity and population above capacity increased
+- Buffed Grand Canal proximity efficiency bonus to +80% to provide an early boost to Chinese proximity.
+
+### Quality of Life
+- Added two separate loan buttons in the UI (one to borrow directly from the estates and one from a bank), so you can choose right away where to take a loan
+- Replaced the basic buy/sell buttons with a UI to set custom bid and ask prices and quantities
+- New Bourse UI for creating companies and chartered monopolies, with a renaming option to make the process more personalized
+- Trade good selector on the Charter Monopoly diplo action and Change Mandate button on monopoly headers
+- Split Estates construction header into local wealth vs national pool with a tooltip
+- Added construction map-marker filters (Crown, Foreign, External locations, Buildings & RGOs, and per estate) in Map Marker Settings and the Outliner header
+- Added an indicator in the Bourse showing what each AI company or bank is currently focused on
+
+## 0.3.4
+
+### Fixes
+
+#### Buildings
+- Fix a typo causing the Slave Center to enslave 10x more people than intended
