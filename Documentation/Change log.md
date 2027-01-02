@@ -1242,3 +1242,10 @@ A full monetary and financial layer built around Credit (a new Good), Banks (BBC
 - Split Estates construction header into local wealth vs national pool with a tooltip
 - Added construction map-marker filters (Crown, Foreign, External locations, Buildings & RGOs, and per estate) in Map Marker Settings and the Outliner header
 - Added an indicator in the Bourse showing what each AI company or bank is currently focused on
+
+## 0.3.4
+
+### Fixes
+
+#### Buildings
+- Fix a typo causing the Slave Center to enslave 10x more people than intended
